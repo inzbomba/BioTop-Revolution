@@ -1,0 +1,14 @@
+numpy
+scipy
+scikit-image
+trimesh
+manifold3d
+fastapi
+uvicorn
+pydantic
+httpx
+python-multipart
+Pillow
+imageio
+pyamg
+mcp

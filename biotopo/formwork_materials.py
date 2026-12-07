@@ -1,0 +1,862 @@
+"""Database of pourable fill materials, fiber/rod reinforcements, and composite formwork engineering helpers.
+
+Supports liquid/semi-liquid casting into 3D-printed formwork shells:
+- Expanding PU foams (rigid & structural)
+- 2K casting resins (epoxy, polyurethane, polyester)
+- Fine/SCC concrete, UHPC, geopolymer, polymer gypsum, silicone elastomer
+- Chopped fibers (carbon, glass, basalt, aramid, steel microfiber) & continuous rods (CFRP, GFRP, steel rebar)
+"""
+
+from __future__ import annotations
+
+import math
+import warnings
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple
+
+from pydantic import BaseModel, Field
+
+from biotopo.materials import Material, get_material
+
+if TYPE_CHECKING:
+    from biotopo.models import BionicSpec
+
+
+class FillMaterial(BaseModel):
+    id: str
+    name: str
+    family: Literal["foam", "resin", "concrete", "gypsum", "elastomer"]
+    density_kg_m3: float = Field(description="Uncured/cured bulk density [kg/m^3]")
+    E_mpa: float = Field(description="Young's modulus of neat cured fill [MPa]")
+    nu: float = Field(default=0.32, description="Poisson ratio [-]")
+    yield_mpa: float = Field(description="Tensile / flexural design yield strength [MPa]")
+    compressive_mpa: float = Field(description="Compressive strength [MPa]")
+    expansion_pressure_kpa: float = Field(
+        default=0.0,
+        description="Internal expansion pressure during foaming/curing [kPa]",
+    )
+    vibration_factor: float = Field(
+        default=1.0,
+        description="Hydrostatic pressure multiplier for concrete vibration/pumping",
+    )
+    exotherm_c: float = Field(
+        default=45.0,
+        description="Peak exothermic cure temperature [deg C] in medium section",
+    )
+    shrinkage_pct: float = Field(default=0.3, description="Linear cure shrinkage [%]")
+    cure_hours: float = Field(default=24.0, description="Full demold/structural cure time [h]")
+    min_channel_mm: float = Field(default=6.0, description="Minimum internal cavity channel for void-free flow [mm]")
+    recommended_pour_mm: float = Field(default=12.0, description="Recommended pour port diameter [mm]")
+    recommended_vent_mm: float = Field(default=3.5, description="Recommended air vent diameter [mm]")
+    cost_per_kg_pln: float = 0.0
+    mix_note: str = ""
+    note: str = ""
+
+
+class ReinforcementAdditive(BaseModel):
+    id: str
+    name: str
+    kind: Literal["none", "chopped_fiber", "continuous_rod"]
+    compatible_families: List[str] = Field(default_factory=list)
+    E_fiber_mpa: float = 0.0
+    tensile_mpa: float = 0.0
+    density_kg_m3: float = 1800.0
+    default_vol_pct: float = 0.0
+    max_vol_pct: float = 30.0
+    efficiency_k: float = Field(
+        default=0.30,
+        description="Krenchel orientation/length efficiency factor (0.25-0.35 chopped 3D, ~0.80 continuous)",
+    )
+    viscosity_penalty: float = Field(
+        default=1.0,
+        description="Multiplier on min_channel_mm and pour_port_mm due to fiber bridging/viscosity",
+    )
+    needs_rebar_channels: bool = False
+    cost_per_kg_pln: float = 0.0
+    note: str = ""
+
+
+FILL_MATERIALS: Dict[str, FillMaterial] = {
+    m.id: m
+    for m in [
+        FillMaterial(
+            id="pu_foam_rigid",
+            name="Pianka PU sztywna zamkniętokomórkowa (100 kg/m³)",
+            family="foam",
+            density_kg_m3=100.0,
+            E_mpa=32.0,
+            nu=0.28,
+            yield_mpa=0.75,
+            compressive_mpa=0.95,
+            expansion_pressure_kpa=60.0,
+            vibration_factor=1.0,
+            exotherm_c=60.0,
+            shrinkage_pct=0.8,
+            cure_hours=2.0,
+            min_channel_mm=8.0,
+            recommended_pour_mm=12.0,
+            recommended_vent_mm=4.0,
+            cost_per_kg_pln=55.0,
+            mix_note="Składnik A+B 1:1 obj., czas żelowania ~90 s; zalać max 35% objętości przed rozprężeniem.",
+            note="Ultralekki rdzeń termoizolacyjny i akustyczny tłumiący drgania skorupy.",
+        ),
+        FillMaterial(
+            id="pu_foam_structural",
+            name="Pianka PU strukturalna wysokiej gęstości (320 kg/m³)",
+            family="foam",
+            density_kg_m3=320.0,
+            E_mpa=185.0,
+            nu=0.30,
+            yield_mpa=3.2,
+            compressive_mpa=5.8,
+            expansion_pressure_kpa=120.0,
+            vibration_factor=1.0,
+            exotherm_c=75.0,
+            shrinkage_pct=0.5,
+            cure_hours=4.0,
+            min_channel_mm=10.0,
+            recommended_pour_mm=16.0,
+            recommended_vent_mm=5.0,
+            cost_per_kg_pln=78.0,
+            mix_note="Wysokie ciśnienie rozprężania (120 kPa) — wymagana sztywna ścianka i odpowietrzniki!",
+            note="Rdzeń sandwich do łopat, ramion dronów i lekkich wsporników kompozytowych.",
+        ),
+        FillMaterial(
+            id="epoxy_resin",
+            name="Żywica epoksydowa odlewnicza 2K",
+            family="resin",
+            density_kg_m3=1150.0,
+            E_mpa=3100.0,
+            nu=0.36,
+            yield_mpa=62.0,
+            compressive_mpa=95.0,
+            expansion_pressure_kpa=0.0,
+            vibration_factor=1.0,
+            exotherm_c=85.0,
+            shrinkage_pct=0.25,
+            cure_hours=24.0,
+            min_channel_mm=4.0,
+            recommended_pour_mm=10.0,
+            recommended_vent_mm=3.5,
+            cost_per_kg_pln=95.0,
+            mix_note="Zalewać warstwami przy grubych przekrojach >40 mm dla ograniczenia egzotermii (~85°C).",
+            note="Znakomita adhezja do PETG/ASA/PA-CF i wysoka wytrzymałość z ciętym włóknem węglowym/szklanym.",
+        ),
+        FillMaterial(
+            id="polyurethane_resin",
+            name="Żywica poliuretanowa odlewnicza (szybka 2K)",
+            family="resin",
+            density_kg_m3=1120.0,
+            E_mpa=1450.0,
+            nu=0.38,
+            yield_mpa=38.0,
+            compressive_mpa=58.0,
+            expansion_pressure_kpa=0.0,
+            vibration_factor=1.0,
+            exotherm_c=70.0,
+            shrinkage_pct=0.45,
+            cure_hours=2.0,
+            min_channel_mm=4.5,
+            recommended_pour_mm=11.0,
+            recommended_vent_mm=3.5,
+            cost_per_kg_pln=85.0,
+            mix_note="Krótki pot-life (4–8 min) — wymieszać dokładnie przed zalaniem; wysoka udarność.",
+            note="Odporna na uderzenia żywica do odlewów mechanicznych i obudów.",
+        ),
+        FillMaterial(
+            id="polyester_resin",
+            name="Żywica poliestrowa konstrukcyjna + MEKP",
+            family="resin",
+            density_kg_m3=1200.0,
+            E_mpa=3600.0,
+            nu=0.35,
+            yield_mpa=50.0,
+            compressive_mpa=105.0,
+            expansion_pressure_kpa=0.0,
+            vibration_factor=1.0,
+            exotherm_c=90.0,
+            shrinkage_pct=1.8,
+            cure_hours=12.0,
+            min_channel_mm=5.0,
+            recommended_pour_mm=12.0,
+            recommended_vent_mm=3.5,
+            cost_per_kg_pln=42.0,
+            mix_note="Silny skurcz (~1.8%) i wysoka egzotermia (~90°C) — zalecane formy ASA/PA-CF lub rozbieralne.",
+            note="Ekonomiczna żywica do laminatów i odlewów z włóknem szklanym.",
+        ),
+        FillMaterial(
+            id="concrete_fine",
+            name="Beton drobnoziarnisty samozagęszczalny (SCC C40/50)",
+            family="concrete",
+            density_kg_m3=2350.0,
+            E_mpa=34000.0,
+            nu=0.20,
+            yield_mpa=4.2,
+            compressive_mpa=50.0,
+            expansion_pressure_kpa=0.0,
+            vibration_factor=1.35,
+            exotherm_c=40.0,
+            shrinkage_pct=0.06,
+            cure_hours=72.0,
+            min_channel_mm=18.0,
+            recommended_pour_mm=28.0,
+            recommended_vent_mm=6.0,
+            cost_per_kg_pln=0.9,
+            mix_note="Kruszywo max 2–4 mm + superplastyfikator PCE; odpowietrzyć wibratorem lub stolikiem wibracyjnym.",
+            note="Klasyczny beton architektoniczny i konstrukcyjny do szalunków traconych i form 2-częściowych.",
+        ),
+        FillMaterial(
+            id="uhpc_concrete",
+            name="Beton ultrawytrzymały UHPC (140 MPa)",
+            family="concrete",
+            density_kg_m3=2450.0,
+            E_mpa=48000.0,
+            nu=0.21,
+            yield_mpa=11.0,
+            compressive_mpa=140.0,
+            expansion_pressure_kpa=0.0,
+            vibration_factor=1.35,
+            exotherm_c=45.0,
+            shrinkage_pct=0.04,
+            cure_hours=72.0,
+            min_channel_mm=12.0,
+            recommended_pour_mm=22.0,
+            recommended_vent_mm=5.0,
+            cost_per_kg_pln=5.5,
+            mix_note="Mieszanka proszkowa o niskim w/c (~0.20); znakomita ciągliwość z mikrowłóknem stalowym/bazaltowym.",
+            note="Ekstremalna wytrzymałość na ściskanie i cienkościenne profile bioniczne.",
+        ),
+        FillMaterial(
+            id="geopolymer_cast",
+            name="Geopolimer odlewniczy niskowęglowy",
+            family="concrete",
+            density_kg_m3=2050.0,
+            E_mpa=22000.0,
+            nu=0.20,
+            yield_mpa=3.8,
+            compressive_mpa=45.0,
+            expansion_pressure_kpa=0.0,
+            vibration_factor=1.25,
+            exotherm_c=42.0,
+            shrinkage_pct=0.08,
+            cure_hours=48.0,
+            min_channel_mm=14.0,
+            recommended_pour_mm=24.0,
+            recommended_vent_mm=5.0,
+            cost_per_kg_pln=2.2,
+            mix_note="Aktywator krzemianowy + metakaolin/popiół; bardzo odporny termicznie i chemicznie.",
+            note="Ekologiczna alternatywa dla cementu portlandzkiego.",
+        ),
+        FillMaterial(
+            id="gypsum_polymer",
+            name="Gips polimerowy / Jesmonite AC730",
+            family="gypsum",
+            density_kg_m3=1800.0,
+            E_mpa=8500.0,
+            nu=0.25,
+            yield_mpa=14.0,
+            compressive_mpa=42.0,
+            expansion_pressure_kpa=0.0,
+            vibration_factor=1.1,
+            exotherm_c=48.0,
+            shrinkage_pct=0.10,
+            cure_hours=4.0,
+            min_channel_mm=8.0,
+            recommended_pour_mm=16.0,
+            recommended_vent_mm=4.0,
+            cost_per_kg_pln=28.0,
+            mix_note="Baza mineralna + dyspersja akrylowa; łatwy w obróbce, bezwonny, szybko wiąże.",
+            note="Idealny do szybkich prototypów, mebli i form z włóknem szklanym.",
+        ),
+        FillMaterial(
+            id="pu_foam_mounting_low_exp",
+            name="Pianka montażowa PU niskoprężna (pistolet/słomka)",
+            family="foam",
+            density_kg_m3=28.0,
+            E_mpa=18.0,
+            nu=0.30,
+            yield_mpa=0.28,
+            compressive_mpa=0.32,
+            expansion_pressure_kpa=12.0,
+            vibration_factor=1.0,
+            exotherm_c=42.0,
+            shrinkage_pct=0.2,
+            cure_hours=2.0,
+            min_channel_mm=6.0,
+            recommended_pour_mm=9.0,
+            recommended_vent_mm=4.0,
+            cost_per_kg_pln=48.0,
+            mix_note="Aplikować warstwami z pistoletu/słomki; zwilżyć wnętrze mgiełką wody dla szybszej polimeryzacji.",
+            note="Ultralekkie szybkie wypełnienie warsztatowe skorup 3D (wygłuszające, usztywniające przeciw wgnieceniu).",
+        ),
+        FillMaterial(
+            id="glue_epoxy_2k",
+            name="Klej epoksydowy konstrukcyjny 2K (strzykawka/mieszacz)",
+            family="resin",
+            density_kg_m3=1180.0,
+            E_mpa=3100.0,
+            nu=0.35,
+            yield_mpa=58.0,
+            compressive_mpa=85.0,
+            expansion_pressure_kpa=0.0,
+            vibration_factor=1.0,
+            exotherm_c=65.0,
+            shrinkage_pct=0.25,
+            cure_hours=12.0,
+            min_channel_mm=3.5,
+            recommended_pour_mm=6.0,
+            recommended_vent_mm=3.0,
+            cost_per_kg_pln=165.0,
+            mix_note="Dozować z podwójnej strzykawki lub mieszacza statycznego 1:1 bez pęcherzy powietrza.",
+            note="Wysoka wytrzymałość na ścinanie i bardzo dobra adhezja do PETG/PLA/PA-CF.",
+        ),
+        FillMaterial(
+            id="glue_pu_expanding",
+            name="Klej poliuretanowy konstrukcyjny (pęczniejący)",
+            family="resin",
+            density_kg_m3=650.0,
+            E_mpa=850.0,
+            nu=0.33,
+            yield_mpa=18.0,
+            compressive_mpa=24.0,
+            expansion_pressure_kpa=18.0,
+            vibration_factor=1.0,
+            exotherm_c=48.0,
+            shrinkage_pct=0.1,
+            cure_hours=4.0,
+            min_channel_mm=4.5,
+            recommended_pour_mm=6.5,
+            recommended_vent_mm=3.5,
+            cost_per_kg_pln=95.0,
+            mix_note="Lekko pęcznieje w trakcie wiązania, dokładnie wypełniając szczeliny i żebra kotwiące.",
+            note="Kompromis między sztywnością kleju epoksydowego a ekspansją pianki PU.",
+        ),
+        FillMaterial(
+            id="hot_melt_polyamide",
+            name="Klej termotopliwy / masa zalewowa na gorąco",
+            family="resin",
+            density_kg_m3=980.0,
+            E_mpa=420.0,
+            nu=0.38,
+            yield_mpa=12.0,
+            compressive_mpa=16.0,
+            expansion_pressure_kpa=0.0,
+            vibration_factor=1.0,
+            exotherm_c=135.0,
+            shrinkage_pct=0.8,
+            cure_hours=0.2,
+            min_channel_mm=5.0,
+            recommended_pour_mm=8.0,
+            recommended_vent_mm=3.5,
+            cost_per_kg_pln=72.0,
+            mix_note="Aplikacja na gorąco (~135°C) — wymaga powłoki z PETG-HT / ABS / ASA / PA-CF (nie PLA!).",
+            note="Błyskawiczne zastyganie w kilka minut, wysoka udarność i elastyczność.",
+        ),
+        FillMaterial(
+            id="silicone_cast",
+            name="Silikon addycyjny Shore 40A (elastyczny rdzeń)",
+            family="elastomer",
+            density_kg_m3=1180.0,
+            E_mpa=3.2,
+            nu=0.49,
+            yield_mpa=5.5,
+            compressive_mpa=12.0,
+            expansion_pressure_kpa=0.0,
+            vibration_factor=1.0,
+            exotherm_c=28.0,
+            shrinkage_pct=0.10,
+            cure_hours=12.0,
+            min_channel_mm=5.0,
+            recommended_pour_mm=12.0,
+            recommended_vent_mm=3.5,
+            cost_per_kg_pln=110.0,
+            mix_note="Zalecane odpowietrzenie próżniowe przed wylaniem; brak skurczu i brak egzotermii.",
+            note="Do wibroizolatorów, elastycznych przegubów i tłumików drgań wewnątrz skorupy TPU/PETG.",
+        ),
+    ]
+}
+
+
+REINFORCEMENTS: Dict[str, ReinforcementAdditive] = {
+    r.id: r
+    for r in [
+        ReinforcementAdditive(
+            id="none",
+            name="Brak zbrojenia (czysty materiał zalewowy)",
+            kind="none",
+            compatible_families=["foam", "resin", "concrete", "gypsum", "elastomer"],
+            E_fiber_mpa=0.0,
+            tensile_mpa=0.0,
+            density_kg_m3=1000.0,
+            default_vol_pct=0.0,
+            max_vol_pct=0.0,
+            efficiency_k=0.0,
+            viscosity_penalty=1.0,
+            needs_rebar_channels=False,
+            cost_per_kg_pln=0.0,
+            note="Jednorodny odlew bez dodatków zbrojących.",
+        ),
+        ReinforcementAdditive(
+            id="chopped_carbon_fiber",
+            name="Włókno węglowe cięte (3–6 mm)",
+            kind="chopped_fiber",
+            compatible_families=["resin", "foam", "concrete", "gypsum"],
+            E_fiber_mpa=230000.0,
+            tensile_mpa=3800.0,
+            density_kg_m3=1780.0,
+            default_vol_pct=10.0,
+            max_vol_pct=25.0,
+            efficiency_k=0.32,
+            viscosity_penalty=1.35,
+            needs_rebar_channels=False,
+            cost_per_kg_pln=180.0,
+            note="Radykalnie zwiększa sztywność i wytrzymałość na rozciąganie żywic epoksydowych i PU.",
+        ),
+        ReinforcementAdditive(
+            id="chopped_glass_fiber",
+            name="Włókno szklane cięte E-Glass / AR (6–12 mm)",
+            kind="chopped_fiber",
+            compatible_families=["resin", "foam", "concrete", "gypsum"],
+            E_fiber_mpa=72000.0,
+            tensile_mpa=2400.0,
+            density_kg_m3=2550.0,
+            default_vol_pct=12.0,
+            max_vol_pct=30.0,
+            efficiency_k=0.30,
+            viscosity_penalty=1.30,
+            needs_rebar_channels=False,
+            cost_per_kg_pln=35.0,
+            note="Ekonomiczne zbrojenie rozproszone odporne na alkalia (AR) do betonu, gipsu i żywic.",
+        ),
+        ReinforcementAdditive(
+            id="basalt_fiber",
+            name="Włókno bazaltowe cięte (6–12 mm)",
+            kind="chopped_fiber",
+            compatible_families=["concrete", "resin", "gypsum"],
+            E_fiber_mpa=89000.0,
+            tensile_mpa=3000.0,
+            density_kg_m3=2650.0,
+            default_vol_pct=8.0,
+            max_vol_pct=25.0,
+            efficiency_k=0.32,
+            viscosity_penalty=1.30,
+            needs_rebar_channels=False,
+            cost_per_kg_pln=48.0,
+            note="Naturalne włókno mineralne — wyższa wytrzymałość i odporność na alkalia w betonie/UHPC.",
+        ),
+        ReinforcementAdditive(
+            id="aramid_kevlar",
+            name="Włókno aramidowe / Kevlar cięte (3–6 mm)",
+            kind="chopped_fiber",
+            compatible_families=["resin", "foam", "elastomer"],
+            E_fiber_mpa=120000.0,
+            tensile_mpa=3400.0,
+            density_kg_m3=1440.0,
+            default_vol_pct=8.0,
+            max_vol_pct=20.0,
+            efficiency_k=0.30,
+            viscosity_penalty=1.45,
+            needs_rebar_channels=False,
+            cost_per_kg_pln=260.0,
+            note="Najwyższa udarność i odporność na pękanie zmęczeniowe w kompozytach żywicznych.",
+        ),
+        ReinforcementAdditive(
+            id="steel_microfiber",
+            name="Mikrowłókno stalowe mosiężnowane (13 mm)",
+            kind="chopped_fiber",
+            compatible_families=["concrete", "gypsum"],
+            E_fiber_mpa=210000.0,
+            tensile_mpa=2200.0,
+            density_kg_m3=7850.0,
+            default_vol_pct=3.0,
+            max_vol_pct=8.0,
+            efficiency_k=0.35,
+            viscosity_penalty=1.40,
+            needs_rebar_channels=False,
+            cost_per_kg_pln=22.0,
+            note="Standard zbrojenia rozproszonego UHPC — ogranicza kruche pękanie betonu.",
+        ),
+        ReinforcementAdditive(
+            id="carbon_rods",
+            name="Pręty węglowe ciągłe CFRP (w kanałach nośnych)",
+            kind="continuous_rod",
+            compatible_families=["resin", "concrete", "foam", "gypsum"],
+            E_fiber_mpa=145000.0,
+            tensile_mpa=2400.0,
+            density_kg_m3=1600.0,
+            default_vol_pct=6.0,
+            max_vol_pct=25.0,
+            efficiency_k=0.82,
+            viscosity_penalty=1.10,
+            needs_rebar_channels=True,
+            cost_per_kg_pln=340.0,
+            note="Generuje przelotowe kanały wzdłuż ścieżek sił dla prętów CFRP wklejanych przy zalewaniu.",
+        ),
+        ReinforcementAdditive(
+            id="glass_rebar",
+            name="Pręty kompozytowe GFRP (szklano-epoksydowe)",
+            kind="continuous_rod",
+            compatible_families=["concrete", "resin", "gypsum"],
+            E_fiber_mpa=50000.0,
+            tensile_mpa=1000.0,
+            density_kg_m3=2100.0,
+            default_vol_pct=6.0,
+            max_vol_pct=25.0,
+            efficiency_k=0.78,
+            viscosity_penalty=1.10,
+            needs_rebar_channels=True,
+            cost_per_kg_pln=38.0,
+            note="Nierdzewne pręty zbrojeniowe do betonu i geopolimerów (generuje kanały zbrojeniowe).",
+        ),
+        ReinforcementAdditive(
+            id="steel_rebar",
+            name="Pręty stalowe żebrowane B500 (w kanałach nośnych)",
+            kind="continuous_rod",
+            compatible_families=["concrete"],
+            E_fiber_mpa=205000.0,
+            tensile_mpa=500.0,
+            density_kg_m3=7850.0,
+            default_vol_pct=5.0,
+            max_vol_pct=20.0,
+            efficiency_k=0.80,
+            viscosity_penalty=1.15,
+            needs_rebar_channels=True,
+            cost_per_kg_pln=6.0,
+            note="Klasyczne pręty stalowe żelbetowe wsuwane w kanały przed zalaniem betonu.",
+        ),
+    ]
+}
+
+
+SHELL_HDT_C: Dict[str, float] = {
+    "pla": 55.0,
+    "petg": 75.0,
+    "asa": 95.0,
+    "pa_cf": 140.0,
+    "tpu": 70.0,
+    "resin_tough": 65.0,
+    "pa12_sls": 160.0,
+    "wood_composite": 60.0,
+    "alsi10mg": 450.0,
+    "ti64": 600.0,
+    "ss316l": 650.0,
+    "concrete_3dp": 300.0,
+    "concrete": 300.0,
+    "reinforced_concrete": 300.0,
+    "geopolymer": 300.0,
+}
+
+
+def get_fill_material(fill_id: str) -> FillMaterial:
+    key = str(fill_id or "epoxy_resin").lower().strip()
+    if key in FILL_MATERIALS:
+        return FILL_MATERIALS[key]
+    warnings.warn(f"Nieznany materiał zalewowy '{fill_id}' — użyto 'epoxy_resin'.", RuntimeWarning, stacklevel=2)
+    return FILL_MATERIALS["epoxy_resin"]
+
+
+def get_reinforcement(reinf_id: str) -> ReinforcementAdditive:
+    key = str(reinf_id or "none").lower().strip()
+    if key in REINFORCEMENTS:
+        return REINFORCEMENTS[key]
+    warnings.warn(f"Nieznane zbrojenie '{reinf_id}' — użyto 'none'.", RuntimeWarning, stacklevel=2)
+    return REINFORCEMENTS["none"]
+
+
+def compute_composite_fill_properties(
+    fill_id: str,
+    reinf_id: str,
+    reinf_vol_pct: float,
+) -> Dict[str, Any]:
+    """Compute effective composite core properties using modified Rule of Mixtures + Krenchel factor."""
+    fill = get_fill_material(fill_id)
+    reinf = get_reinforcement(reinf_id)
+
+    compat_ok = fill.family in reinf.compatible_families or reinf.kind == "none"
+    compat_note = ""
+    if not compat_ok:
+        compat_note = (
+            f"Zbrojenie '{reinf.name}' jest zwykle niezalecane dla rodziny '{fill.family}' "
+            f"(zalecane: {', '.join(reinf.compatible_families)})."
+        )
+
+    if reinf.kind == "none" or reinf.max_vol_pct <= 0.0:
+        vf_pct = 0.0
+    else:
+        vf_pct = float(min(max(0.0, reinf_vol_pct), reinf.max_vol_pct))
+    vf = vf_pct / 100.0
+
+    # Modified Rule of Mixtures with Krenchel orientation/length efficiency factor
+    e_eff = (1.0 - vf) * fill.E_mpa + reinf.efficiency_k * vf * reinf.E_fiber_mpa
+    # Matrix-interface-bounded tensile/flexural transfer
+    sigma_transfer = min(reinf.tensile_mpa * 0.35, fill.yield_mpa * 12.0 + 0.18 * reinf.tensile_mpa)
+    yield_eff = (1.0 - vf) * fill.yield_mpa + reinf.efficiency_k * vf * sigma_transfer
+    rho_eff = (1.0 - vf) * fill.density_kg_m3 + vf * reinf.density_kg_m3
+
+    # Viscosity & fiber-bridging adjustment for ports and internal channels
+    visc_mult = 1.0 + max(0.0, reinf.viscosity_penalty - 1.0) * (0.4 + 0.6 * (vf_pct / max(reinf.max_vol_pct, 1.0)))
+    min_channel_mm = round(fill.min_channel_mm * visc_mult, 1)
+    rec_pour_mm = round(fill.recommended_pour_mm * visc_mult, 1)
+    rec_vent_mm = round(fill.recommended_vent_mm * (1.0 + 0.15 * (visc_mult - 1.0)), 1)
+
+    # Mass fraction for accurate costing
+    mass_reinf = vf * reinf.density_kg_m3
+    mass_matrix = (1.0 - vf) * fill.density_kg_m3
+    total_mass_per_m3 = max(1e-6, mass_reinf + mass_matrix)
+    reinf_mass_frac = mass_reinf / total_mass_per_m3
+    cost_per_kg = (1.0 - reinf_mass_frac) * fill.cost_per_kg_pln + reinf_mass_frac * reinf.cost_per_kg_pln
+
+    return {
+        "fill_id": fill.id,
+        "reinforcement_id": reinf.id,
+        "reinforcement_kind": reinf.kind,
+        "effective_vol_pct": round(vf_pct, 1),
+        "reinf_mass_frac": round(reinf_mass_frac, 4),
+        "E_mpa": round(float(e_eff), 1),
+        "nu": float(fill.nu),
+        "yield_mpa": round(float(yield_eff), 2),
+        "compressive_mpa": round(float(fill.compressive_mpa * (1.0 + 0.35 * vf)), 1),
+        "density_kg_m3": round(float(rho_eff), 1),
+        "min_channel_mm": min_channel_mm,
+        "recommended_pour_mm": rec_pour_mm,
+        "recommended_vent_mm": rec_vent_mm,
+        "cost_per_kg_pln": round(float(cost_per_kg), 2),
+        "compatibility_ok": compat_ok,
+        "compatibility_note": compat_note,
+    }
+
+
+def get_effective_structural_material(spec: "BionicSpec") -> Material:
+    """Return effective structural Material for FEM: composite fill+shell when formwork FEM coupling is active."""
+    base_mat = get_material(spec.material)
+    fw = getattr(spec.bionic, "formwork", None)
+    if fw is None or not fw.enabled or not fw.use_composite_in_fem:
+        return base_mat
+
+    comp = compute_composite_fill_properties(fw.fill_material, fw.reinforcement, fw.reinforcement_pct)
+    shell_mat = get_material(spec.print_material)
+
+    if fw.mode == "stay_in_place":
+        # Approximate sandwich/composite contribution of permanent outer shell (~18% stiffness share) + core (~82%)
+        w_shell = 0.18
+        w_core = 0.82
+        E_blend = w_shell * shell_mat.E_mpa + w_core * float(comp["E_mpa"])
+        yield_blend = w_shell * shell_mat.allowable_mpa + w_core * float(comp["yield_mpa"])
+        rho_blend = w_shell * shell_mat.density_kg_m3 + w_core * float(comp["density_kg_m3"])
+        nu_blend = w_shell * shell_mat.nu + w_core * float(comp["nu"])
+    else:
+        # Peel-away or removable mold: finished structural part is purely the cured composite fill
+        E_blend = float(comp["E_mpa"])
+        yield_blend = float(comp["yield_mpa"])
+        rho_blend = float(comp["density_kg_m3"])
+        nu_blend = float(comp["nu"])
+
+    fill = get_fill_material(fw.fill_material)
+    reinf = get_reinforcement(fw.reinforcement)
+    reinf_label = f" + {reinf.name}" if reinf.kind != "none" else ""
+    return Material(
+        id=f"fw_{fill.id}_{reinf.id}",
+        name=f"{fill.name}{reinf_label}",
+        process=f"Szalunek ({fw.mode})",
+        E_mpa=max(1.0, round(E_blend, 1)),
+        nu=float(min(0.49, max(0.1, nu_blend))),
+        density_kg_m3=max(50.0, round(rho_blend, 1)),
+        yield_mpa=max(0.2, round(yield_blend, 2)),
+        z_strength_factor=0.92 if fw.mode != "stay_in_place" else 0.85,
+        min_feature_mm=float(comp["min_channel_mm"]),
+        max_overhang_deg=shell_mat.max_overhang_deg,
+        cost_per_kg_pln=float(comp["cost_per_kg_pln"]),
+        color_hex=shell_mat.color_hex,
+        note="Efektywny kompozyt zalewowy obliczony dla MES.",
+    )
+
+
+def compute_recommended_wall_mm(
+    spec: "BionicSpec",
+    part_height_mm: float,
+    voxel_mm: float = 1.0,
+) -> Tuple[float, float]:
+    """Estimate peak hydrostatic + foaming pressure [kPa] and safe formwork shell wall thickness [mm]."""
+    fw = spec.bionic.formwork
+    fill = get_fill_material(fw.fill_material)
+    comp = compute_composite_fill_properties(fw.fill_material, fw.reinforcement, fw.reinforcement_pct)
+    shell_mat = get_material(spec.print_material)
+
+    h_m = max(0.02, float(part_height_mm) / 1000.0)
+    hydro_kpa = float(comp["density_kg_m3"]) * 9.81 * h_m * float(fill.vibration_factor) / 1000.0
+    peak_kpa = hydro_kpa + float(fill.expansion_pressure_kpa)
+
+    nozzle = float(getattr(spec.bionic, "nozzle_mm", 0.4) or 0.4)
+    min_print_wall = max(shell_mat.min_feature_mm, 3.0 * nozzle, 1.4)
+
+    # Pressure-based wall heuristic scaled to typical unsupported span (~30-80 mm) and shell strength
+    allow_mpa = max(4.0, shell_mat.allowable_mpa)
+    pressure_wall = 1.2 + math.sqrt(max(0.0, peak_kpa) / allow_mpa) * 1.15
+    if fw.internal_ties:
+        pressure_wall *= 0.78
+
+    if fw.mode == "peel_away":
+        # Peel-away needs to be thick enough to hold shape yet thin enough to crack along V-groove
+        rec_wall = max(min_print_wall, min(3.6, pressure_wall))
+    elif fw.mode == "removable_mold":
+        rec_wall = max(4.5, float(fw.mold_wall_mm), pressure_wall * 1.6)
+    else:
+        rec_wall = max(min_print_wall, pressure_wall)
+
+    rec_wall = max(rec_wall, float(voxel_mm) * 1.45)
+    return round(float(rec_wall), 2), round(float(peak_kpa), 2)
+
+
+def compute_formwork_engineering_report(
+    spec: "BionicSpec",
+    shell_volume_mm3: float,
+    cavity_volume_mm3: float,
+    part_height_mm: float,
+    effective_wall_mm: float,
+    pour_ports_count: int,
+    vents_count: int,
+    rebar_channels_count: int,
+    mold_parts_count: int = 1,
+    mold_zip_available: bool = False,
+    min_cavity_span_mm: Optional[float] = None,
+    extra_warnings: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Build complete casting, dosing, pressure, thermal, and cost report for BioTopo UI & API."""
+    fw = spec.bionic.formwork
+    fill = get_fill_material(fw.fill_material)
+    reinf = get_reinforcement(fw.reinforcement)
+    shell_mat = get_material(spec.print_material)
+    comp = compute_composite_fill_properties(fw.fill_material, fw.reinforcement, fw.reinforcement_pct)
+    rec_wall_mm, peak_kpa = compute_recommended_wall_mm(spec, part_height_mm)
+
+    shell_vol_cm3 = max(0.0, float(shell_volume_mm3) / 1000.0)
+    cavity_vol_cm3 = max(0.0, float(cavity_volume_mm3) / 1000.0)
+    # Expanding foams should be poured to ~45% nominal cavity charge or full cured density mass
+    shell_mass_g = shell_vol_cm3 * (shell_mat.density_kg_m3 / 1000.0)
+    fill_total_mass_g = cavity_vol_cm3 * (float(comp["density_kg_m3"]) / 1000.0)
+    reinf_frac = float(comp["reinf_mass_frac"])
+    reinf_mass_g = fill_total_mass_g * reinf_frac
+    matrix_mass_g = fill_total_mass_g - reinf_mass_g
+    total_mass_g = fill_total_mass_g if fw.mode != "stay_in_place" else (shell_mass_g + fill_total_mass_g)
+
+    shell_cost = (shell_mass_g / 1000.0) * shell_mat.cost_per_kg_pln
+    matrix_cost = (matrix_mass_g / 1000.0) * fill.cost_per_kg_pln
+    reinf_cost = (reinf_mass_g / 1000.0) * reinf.cost_per_kg_pln
+    total_cost = shell_cost + matrix_cost + reinf_cost
+
+    from biotopo.models import resolve_effective_pour_port_mm
+
+    eff_pour_port_mm = resolve_effective_pour_port_mm(fw)
+    shell_hdt_c = float(SHELL_HDT_C.get(shell_mat.id, 65.0))
+    thermal_ok = fill.exotherm_c <= shell_hdt_c + 5.0
+    wall_pressure_ok = float(effective_wall_mm) >= rec_wall_mm * 0.88
+    flowability_ok = float(eff_pour_port_mm) >= float(comp["recommended_pour_mm"]) * 0.78
+
+    warnings_list: List[str] = list(extra_warnings or [])
+    if not comp["compatibility_ok"]:
+        warnings_list.append(comp["compatibility_note"])
+    if not thermal_ok:
+        warnings_list.append(
+            f"Ryzyko deformacji termicznej: egzotermia {fill.name} (~{fill.exotherm_c:.0f}°C) "
+            f"przekracza HDT materiału powłoki {shell_mat.name} (~{shell_hdt_c:.0f}°C). "
+            f"Zalecany PETG/ASA/PA-CF lub zalewanie warstwami."
+        )
+    if not wall_pressure_ok:
+        warnings_list.append(
+            f"Zbyt cienka ścianka szalunku ({effective_wall_mm:.1f} mm < zalecane {rec_wall_mm:.1f} mm) "
+            f"dla ciśnienia {peak_kpa:.1f} kPa. Włącz żebra spinające lub zwiększ grubość ścianki."
+        )
+    if not flowability_ok:
+        warnings_list.append(
+            f"Otwór zalewowy Ø{eff_pour_port_mm:.1f} mm może być zbyt wąski dla {fill.name} "
+            f"(zalecane ≥ Ø{comp['recommended_pour_mm']:.1f} mm)."
+        )
+    if min_cavity_span_mm is not None and min_cavity_span_mm < float(comp["min_channel_mm"]):
+        warnings_list.append(
+            f"Wąskie kanały wewnętrzne ({min_cavity_span_mm:.1f} mm < {comp['min_channel_mm']:.1f} mm) "
+            "mogą utrudnić odpowietrzenie."
+        )
+
+    steps: List[str] = []
+    if fw.mode == "removable_mold":
+        steps.append("1. Wydrukuj połówki formy A i B (PETG/ASA, 4–5 obrysów), wyszlifuj i nałóż rozdzielacz (wosk/PVA).")
+        steps.append("2. Złóż połówki na kołki pozycjonujące i ściśnij ściskami stolarskimi lub śrubami.")
+    elif fw.mode == "peel_away":
+        steps.append("1. Wydrukuj jednorazowy szalunek z nacięciem V-groove (zalecany PETG/HIPS/PVB, uszczelnij łączenia taśmą).")
+        steps.append("2. Wnętrze warto natrzeć cienką warstwą rozdzielacza woskowego przed zalaniem.")
+    else:
+        steps.append("1. Wydrukuj skorupę szalunku traconego (100% szczelności obrysów, min. 3–4 perimeters).")
+
+    if rebar_channels_count > 0:
+        rod_label = reinf.name if reinf.kind == "continuous_rod" else "pręty zbrojeniowe (CFRP / GFRP / stalowe)"
+        steps.append(
+            f"2. Wsuń zbrojenie ciągłe ({rod_label}, Ø{fw.rebar_diameter_mm:.1f} mm) w {rebar_channels_count} kanał(y) przed zalewaniem."
+        )
+
+    reinf_dosage_str = (
+        f" + {reinf_mass_g:.1f} g ({comp['effective_vol_pct']:.1f}% obj.) {reinf.name}"
+        if reinf_mass_g > 0.05
+        else ""
+    )
+    steps.append(
+        f"3. Przygotuj wsad: {matrix_mass_g:.1f} g {fill.name}{reinf_dosage_str} "
+        f"(objętość komory: {cavity_vol_cm3:.1f} ml). {fill.mix_note}"
+    )
+    if fill.family == "concrete":
+        steps.append(
+            f"4. Wlewaj powoli przez lej Ø{eff_pour_port_mm:.0f} mm przy delikatnym wibrowaniu aż do pojawienia się zaprawy w {vents_count} odpowietrznikach."
+        )
+    elif fill.family == "foam":
+        steps.append(
+            f"4. Wstrzyknij szybko wymieszaną pianę PU przez port Ø{eff_pour_port_mm:.0f} mm — nadmiar wypłynie odpowietrznikami (Ø{fw.vent_hole_mm:.1f} mm)."
+        )
+    else:
+        steps.append(
+            f"4. Zalewaj powoli cienkim strumieniem przez lej Ø{eff_pour_port_mm:.0f} mm, obserwując wypływ powietrza przez {vents_count} odpowietrzniki."
+        )
+
+    if fw.mode == "removable_mold":
+        steps.append(f"5. Po utwardzeniu ({fill.cure_hours:.0f} h) rozłóż połówki formy i usuń nadlewki wlewowe.")
+    elif fw.mode == "peel_away":
+        steps.append(f"5. Po pełnym związaniu ({fill.cure_hours:.0f} h) rozłam skorupę wzdłuż bruzdy V-groove.")
+    else:
+        steps.append(f"5. Pozostaw do pełnego utwardzenia ({fill.cure_hours:.0f} h) — skorupa tworzy zintegrowaną warstwę ochronną.")
+
+    return {
+        "enabled": True,
+        "mode": fw.mode,
+        "fill_id": fill.id,
+        "fill_name": fill.name,
+        "fill_family": fill.family,
+        "reinforcement_id": reinf.id,
+        "reinforcement_name": reinf.name,
+        "reinforcement_pct": comp["effective_vol_pct"],
+        "composite": comp,
+        "shell_material_name": shell_mat.name,
+        "shell_volume_cm3": round(shell_vol_cm3, 2),
+        "cavity_volume_cm3": round(cavity_vol_cm3, 2),
+        "cavity_volume_ml": round(cavity_vol_cm3, 1),
+        "shell_mass_g": round(shell_mass_g, 1),
+        "matrix_mass_g": round(matrix_mass_g, 1),
+        "reinforcement_mass_g": round(reinf_mass_g, 1),
+        "fill_mass_g": round(fill_total_mass_g, 1),
+        "total_mass_g": round(total_mass_g, 1),
+        "shell_cost_pln": round(shell_cost, 2),
+        "fill_cost_pln": round(matrix_cost, 2),
+        "reinforcement_cost_pln": round(reinf_cost, 2),
+        "total_cost_pln": round(total_cost, 2),
+        "peak_pressure_kpa": peak_kpa,
+        "effective_wall_mm": round(float(effective_wall_mm), 2),
+        "recommended_wall_mm": rec_wall_mm,
+        "wall_pressure_ok": wall_pressure_ok,
+        "exotherm_c": fill.exotherm_c,
+        "shell_hdt_c": shell_hdt_c,
+        "thermal_ok": thermal_ok,
+        "flowability_ok": flowability_ok,
+        "pour_ports_count": int(pour_ports_count),
+        "vents_count": int(vents_count),
+        "rebar_channels_count": int(rebar_channels_count),
+        "mold_parts_count": int(mold_parts_count),
+        "mold_zip_available": bool(mold_zip_available),
+        "warnings": warnings_list,
+        "casting_steps": steps,
+    }

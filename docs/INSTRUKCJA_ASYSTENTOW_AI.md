@@ -1,0 +1,203 @@
+# Instrukcja Wymiany Danych z Asystentami AI — BIOTOP (`biotopo.ai_exchange.v1`)
+
+**BIOTOP (BioTopo Studio)** udostępnia ustandaryzowany, dwukierunkowy mechanizm wymiany danych z zewnętrznymi asystentami i agentami AI — w szczególności z **OpenClaw**, **Antigravity IDE**, **Claude Desktop / Claude Code**, **Cursor / Windsurf**, czatami WWW (**ChatGPT**, **SuperGrok**, **Claude Web**) oraz własnymi botami i potokami automatyzacji (**n8n**, **Make**, skrypty CLI).
+
+---
+
+## Spis treści
+
+1. [Architektura protokołu wymiany `biotopo.ai_exchange.v1`](#1-architektura-protokołu-wymiany-biotopoai_exchangev1)
+2. [Integracja z OpenClaw (Skill + CLI + REST API + MCP)](#2-integracja-z-openclaw-skill--cli--rest-api--mcp)
+3. [Integracja z Antigravity IDE (MCP `biotopo-studio` i tryb Krytyka)](#3-integracja-z-antigravity-ide-mcp-biotopo-studio-i-tryb-krytyka)
+4. [Integracja z Claude Desktop / Claude Code / Cursor / Windsurf](#4-integracja-z-claude-desktop--claude-code--cursor--windsurf)
+5. [Integracja z czatami WWW (ChatGPT / SuperGrok / Claude Web)](#5-integracja-z-czatami-www-chatgpt--supergrok--claude-web)
+6. [Współdzielona skrzynka zadań AI (`workspace/ai_inbox`)](#6-współdzielona-skrzynka-zadań-ai-workspaceai_inbox)
+7. [Konwersacyjny Asystent Parametrów (`/api/ai/assistant/*` i most Grok Bot)](#7-konwersacyjny-asystent-parametrów-apiaiassistant-i-most-grok-bot)
+8. [Referencja endpointów AI Exchange i nagłówków bezpieczeństwa](#8-referencja-endpointów-ai-exchange-i-nagłówków-bezpieczeństwa)
+
+---
+
+## 1. Architektura protokołu wymiany `biotopo.ai_exchange.v1`
+
+Każdy asystent AI może połączyć się z działającym serwerem BioTopo Studio (`http://127.0.0.1:8080`) na cztery równoważne sposoby:
+
+1. **HTTP REST (`biotopo.ai_exchange.v1`):** ustandaryzowany pakiet JSON łączący stan projektu, pełny `BionicSpec`, metryki MES 3D i DfAM, raport walidacji, linki do plików STL/STEP/PLY/ZIP, opcjonalny rzut 4-widokowy PNG w `base64` oraz listę wgranych referencji.
+2. **Zdalny CLI (`./biotop_cli.sh exchange ...`):** przyjazny dla agentów powłokowych (takich jak **OpenClaw** czy skrypty bash) z flagą `--json`.
+3. **Serwer MCP (`stdio`):** `.venv/bin/python -m biotopo.mcp_server` (17 natywnych narzędzi wraz z obrazami PNG dla modeli multimodalnych).
+4. **Automatyczne odkrywanie (`/llms.txt` i `/api/ai/exchange/manifest`):** punkty wejścia pozwalające agentom automatycznie poznać adresy endpointów, regułę układu współrzędnych i tryby importu.
+
+> **Zasada krytyczna układu współrzędnych:**
+> Jednostkami są zawsze **milimetry (`mm`)**, a środek układu **`(0, 0, 0)`** znajduje się zawsze w geometrycznym centrum `bounding_box_mm = [bx, by, bz]`. Wszystkie współrzędne `zones[].center` i `strokes[].points[]` muszą mieścić się w `[-bx/2..bx/2, -by/2..by/2, -bz/2..bz/2]`.
+
+### Metadane wykonawcze dostawców (`AIRouter.get_status()` / `GET /api/catalog`)
+Backend raportuje rzeczywisty tryb wykonania każdego dostawcy AI poprzez pola:
+- **`execution_mode`**: `"direct_cli"` (aktywne CLI/SDK, np. `claude_cli`, `gemini_cli` lub `antigravity_mcp` przy wykrytym `agy`/SDK), `"ide_hint_only"` (skrzynka IDE `antigravity_mcp` bez bezpośredniego CLI/SDK), `"local_gpu"` (`ollama_local`), `"direct_api"` (ustawiony klucz API), `"missing_api_key"` (brak wymaganego klucza), `"offline_heuristic"` (`heuristic_bionic`) lub `"unavailable"`.
+- **`execution_badge`**: czytelna etykieta statusu w UI (np. `"Wskazówka IDE"`, `"CLI aktywne"`, `"CLI/SDK aktywne"`, `"CLI + API Key"`, `"Brak klucza API"`).
+- **`api_key_env`**: nazwa wymaganej zmiennej środowiskowej (`"GEMINI_API_KEY"`, `"ANTHROPIC_API_KEY"`, `"OPENAI_API_KEY"`) lub `null`.
+
+### Dostęp lokalny i zdalny (LAN / VPN / VPS)
+- Domyślnie serwer nasłuchuje lokalnie na `http://127.0.0.1:8080` (`./run_studio.sh`).
+- Aby połączyć zewnętrznego agenta z innej maszyny, uruchom serwer z `--host 0.0.0.0 --port 8080` oraz ustaw zmienną środowiskową `BIOTOPO_API_KEY` (wymuszającą nagłówek `X-API-Key` lub `Authorization: Bearer <klucz>` na wszystkich endpointach `/api/*` poza `/api/health`).
+- W agencie zdalnym ustaw `BIOTOPO_STUDIO_URL=http://<adres-serwera>:8080` i `BIOTOPO_API_KEY=<klucz>`.
+
+### Nowe parametry bioniczne i audyt DfAM w Walidatorze oraz Krytyku
+- **`bionic.bionic_flair`** (`0.0..1.0`, domyślnie `0.55`): steruje rzeźbiarską ekspresją krzywych `OrganicStroke` oraz wytycznymi wyobraźni architektonicznej AI.
+- **`OrganicStroke.mode_hint`**: opcjonalne per-krzywa lokalne nadpisanie trybu konstrukcyjnego (np. `"solid_shell"` na siedzisku, `"geodesic_diagrid"` lub `"ribbed_monocoque"` na oparciu, `"skeletal_truss"` na nogach).
+- **`bionic.nozzle_mm`** (`0.15..2.0`, domyślnie `0.4`) oraz **audyt ścianek 3D EDT**: zarówno pre-flight `validate_bionic_spec` (`/api/ai/validate_spec`), jak i pętla Krytyka (`/api/ai/critique`, `critic_context`) weryfikują `print_report.wall_audit` (`measured_min_wall_mm`, `min_wall_target_mm`, `thin_wall_pct`, `wall_thickness_ok`, `nozzle_mm`).
+
+---
+
+## 2. Integracja z OpenClaw (Skill + CLI + REST API + MCP)
+
+W repozytorium znajduje się gotowy pakiet integracyjny dla **OpenClaw** w katalogu [`integrations/openclaw/`](../integrations/openclaw/):
+- [`integrations/openclaw/biotopo-studio/SKILL.md`](../integrations/openclaw/biotopo-studio/SKILL.md) — oficjalny skill uczący OpenClaw pełnej pętli `Wytwórz → Oceń → Popraw`,
+- [`integrations/openclaw/install_openclaw_skill.sh`](../integrations/openclaw/install_openclaw_skill.sh) — skrypt instalujący skill w lokalnym OpenClaw,
+- [`integrations/openclaw/mcp-config.example.json`](../integrations/openclaw/mcp-config.example.json) — opcjonalna konfiguracja MCP `biotopo-studio`.
+
+### Krok 1: Zainstaluj skill `biotopo-studio` w OpenClaw (lub podepnij MCP)
+```bash
+./integrations/openclaw/install_openclaw_skill.sh --global --force
+openclaw skills info biotopo-studio
+openclaw gateway restart   # jeśli gateway działa w tle
+```
+Alternatywnie (lub równolegle) możesz podpiąć serwer **MCP (`stdio`)** z [`integrations/openclaw/mcp-config.example.json`](../integrations/openclaw/mcp-config.example.json), dzięki czemu OpenClaw zyska bezpośrednie narzędzia `biotopo_*` (w tym podgląd obrazów PNG). Jeśli serwer BIOTOP działa zdalnie lub z włączonym uwierzytelnianiem, ustaw w środowisku OpenClaw `BIOTOPO_STUDIO_URL` oraz `BIOTOPO_API_KEY`.
+
+### Krok 2: Szybkie wykrywanie API przez OpenClaw
+- `GET http://127.0.0.1:8080/llms.txt` — zwięzła mapa endpointów i zasad (otwarta bez klucza API),
+- `GET http://127.0.0.1:8080/api/ai/exchange/manifest` — maszynowy manifest `biotopo.ai_exchange.v1`.
+
+### Krok 3: Jak OpenClaw wymienia dane z BIOTOP
+1. **Odczyt stanu i kontekstu (CLI lub HTTP):**
+   ```bash
+   ./biotop_cli.sh exchange export --preview --with-schema --out /tmp/biotop_bundle.json
+   ```
+   Lub bezpośrednio przez HTTP z rzutem 4-widokowym PNG w `base64` (gotowym do wysłania użytkownikowi na Telegramie, WhatsAppie lub Slacku):
+   ```bash
+   curl -fsS "http://127.0.0.1:8080/api/ai/exchange/bundle?include_spec=true&render_preview=true&include_preview_base64=true"
+   ```
+2. **Pre-flight walidacji bez zmiany stanu serwera:**
+   ```bash
+   ./biotop_cli.sh exchange import /tmp/propozycja.json --validate-only --assistant openclaw --json
+   ```
+3. **Zastosowanie pełnego modelu (`BionicSpec`) lub chirurgicznej poprawki (`patch`) i przeliczenie MES:**
+   ```bash
+   ./biotop_cli.sh exchange import /tmp/propozycja.json --assistant openclaw --stage 4 --json
+   ```
+4. **Odbiór i zamykanie zadań wysłanych z UI:**
+   ```bash
+   ./biotop_cli.sh exchange task-get --claim --assistant openclaw --json
+   ./biotop_cli.sh exchange import /tmp/wynik.json --assistant openclaw --stage 4 --complete-task --notes "SF=2.3, watertight=true"
+   ```
+5. **Pobranie plików wynikowych dla użytkownika:**
+   ```bash
+   ./biotop_cli.sh preview --out /tmp/rzuty_4x.png
+   ./biotop_cli.sh download stl /tmp/model.stl
+   ```
+
+---
+
+## 3. Integracja z Antigravity IDE (MCP `biotopo-studio` i tryb Krytyka)
+
+**Antigravity IDE** komunikuje się z BIOTOP przez natywny serwer MCP (`biotopo-studio`, 17 narzędzi).
+
+### Przepływ z UI BioTopo Studio → Antigravity:
+1. W zakładce **✨ AI Projektant** wybierz dostawcę **Antigravity IDE MCP** (`antigravity_mcp`), opisz konstrukcję i kliknij przycisk akcji — Studio zapisze zadanie w `workspace/ai_inbox/active_task.json` i `active_task.md`.
+2. Agent w Antigravity pobiera zadanie przez `biotopo_get_pending_task()` (lub `biotopo_export_exchange_bundle()`), ogląda załączone zdjęcia/klatki wideo przez `read_file` i projektuje w pętli:
+   - `biotopo_validate_spec` → `biotopo_apply_spec(stop_at_stage=1)` / `biotopo_patch_spec` → `biotopo_run_stage(4, split_for_bed=..., split_style="bio_wave_2d", seam_clearance_mm=0.20, stress_guided=True)` → `biotopo_render_preview()` (inspekcja 4 rzutów PNG przez `read_file`).
+3. Na koniec agent zamyka zlecenie przez `biotopo_complete_pending_task(status="completed", notes="...")`.
+
+### Zewnętrzne porównanie koncepcji (Galeria Wariantów A/B/C):
+Zewnętrzne skrypty i agenty mogą wywołać `POST /api/variants/generate` (do 3 izolowanych wariantów pod `workspace/outputs/variants/var_<id>/` z automatyczną rotacją do 10 paczek na dysku), pobrać wyniki przez `GET /api/variants/latest`, a następnie zatwierdzić zwycięski wariant przez `POST /api/variants/select` (`run_hd=true`) bez zaśmiecania aktywnego `STATE` w trakcie eksploracji.
+
+### Tryb mieszany (zewnętrzny Budowniczy + Antigravity jako Krytyk):
+Gdy jako Budowniczego wybierzesz np. `claude_cli` lub `gemini_api`, a jako **Rolę Krytyka** wskażesz **Antigravity Pro / Flash**, pętla w backendzie wyrenderuje 4 rzuty PNG i wystawi zadanie z `task_type == "critic_review"` oraz `critic_context`. Antigravity ocenia obraz i odblokowuje kolejną iterację narzędziem `biotopo_submit_critic_review(...)`.
+
+---
+
+## 4. Integracja z Claude Desktop / Claude Code / Cursor / Windsurf
+
+Każdy klient obsługujący **MCP (`stdio`)** może podpiąć BIOTOP identycznym wpisem (gotowy szablon: [`integrations/openclaw/mcp-config.example.json`](../integrations/openclaw/mcp-config.example.json)):
+
+```json
+{
+  "mcpServers": {
+    "biotopo-studio": {
+      "command": "<BIOTOPO_DIR>/.venv/bin/python",
+      "args": ["-m", "biotopo.mcp_server"],
+      "env": {
+        "BIOTOPO_STUDIO_URL": "http://127.0.0.1:8080"
+      }
+    }
+  }
+}
+```
+Jeśli serwer ma włączone uwierzytelnianie (`BIOTOPO_API_KEY`), dopisz `"BIOTOPO_API_KEY": "twoj-klucz"` w sekcji `env`. Narzędzia agenta CLI (np. Claude Code) mogą również wywoływać bezpośrednio `./biotop_cli.sh exchange ...`.
+
+---
+
+## 5. Integracja z czatami WWW (ChatGPT / SuperGrok / Claude Web)
+
+Dla modeli używanych wyłącznie w przeglądarce (bez lokalnego dostępu do terminala ani MCP):
+1. W zakładce **✨ AI Projektant** kliknij **`📋 Eksport / Import JSON (Czat Web / Ręczny)`**.
+2. W otwartym oknie możesz:
+   - kliknąć **`📋 Skopiuj Pakiet Promptu`** i wkleić gotowe instrukcje + schemat do czatu WWW, albo
+   - kliknąć **`📦 Pobierz Pakiet AI (.biotop-exchange.json)`**, aby zapisać pełny pakiet `biotopo.ai_exchange.v1` (ze specyfikacją, metrykami MES/DfAM, walidacją i skrótem schematu) i załączyć go jako plik w czacie AI.
+3. Odpowiedź AI (czysty JSON albo cały blok Markdown zawierający ````json ... ````) wklej w dolne pole okna i kliknij **`🚀 Zbuduj Model 3D z JSON`**.
+
+---
+
+## 6. Współdzielona skrzynka zadań AI (`workspace/ai_inbox`)
+
+Wszystkie punkty wejścia (Web UI, `/api/ai/dispatch_antigravity`, `/api/ai/exchange/task`, MCP `biotopo_get_pending_task` oraz CLI `exchange task-get`) współdzielą atomowo blokowaną skrzynkę:
+- `workspace/ai_inbox/active_task.json` — ustrukturyzowane zlecenie (`task_id`, `task_type`, `target_assistant`, `status`, `claimed_by`, `completed_by`, `design_preferences`, `reference_images`, `critic_review`),
+- `workspace/ai_inbox/active_task.md` — czytelny pakiet promptu gotowy do przekazania dowolnemu modelowi.
+
+Dzięki polom `target_assistant`, `claimed_by` i `completed_by` interfejs Web UI na żywo pokazuje w panelu aktywności, który asystent (`Antigravity`, `openclaw`, itd.) pobrał i zamknął zadanie.
+
+---
+
+## 7. Konwersacyjny Asystent Parametrów (`/api/ai/assistant/*` i most Grok Bot)
+
+Oprócz projektowania pełnych brył `BionicSpec`, Web UI udostępnia rozwijanego **Asystenta parametrów (AI)** pozwalającego rozmawiać o doborze wymiarów, materiału, wzorca bionicznego, obciążeń, współczynnika bezpieczeństwa `SF` oraz jakości siatki:
+
+- **`GET /api/ai/assistant/providers`** — zwraca uporządkowaną listę dostawców wraz z oznaczeniem kosztów/rozliczeń (`subscription` dla `claude_cli` i `grok_bridge`, `local` dla `ollama_local`, `paid_api` dla `gemini_api`/`claude_api`/`openai_api`, `offline` dla `heuristic_assistant`).
+- **`POST /api/ai/assistant/chat`** — wysyła historię rozmowy (`messages`), język (`"pl"` / `"en"`), wybranego dostawcę (`provider`, `model`, `effort`) oraz aktualny stan suwaków (`current_params`). Dla `grok_bridge` zleca zadanie przez most plikowy i zwraca `{"ok": true, "pending": true, "request_id": "..."}`. W razie niedostępności dostawcy automatycznie przechodzi na lokalny tryb `heuristic_assistant`.
+- **`GET /api/ai/assistant/poll/{request_id}?lang=pl|en`** — odpytuje wynik asynchronicznej tury dla `grok_bridge`.
+
+### Jak podłączyć i uruchomić most **Grok Bot (`grok_bridge`)**
+1. **Wymagania po stronie hosta:** katalog mostu `GROK_BRIDGE_DIR` (domyślnie `~/bridge`) oraz wykonywalne polecenie `hipernaped` w `PATH` (lub w typowych ścieżkach lokalnych).
+2. **Kontrola limitów:** backend sprawdza plik `$GROK_BRIDGE_DIR/grok-status.json`. Gdy `level == "critical"` (zużycie >= 90%), most jest tymczasowo blokowany, aby nie wyczerpać limitu SuperGrok.
+3. **Przepływ asynchroniczny (1–5 min):**
+   - Backend wywołuje `hipernaped bridge send "<prompt>" --details '{"source":"biotopo_param_assistant"}'` i odbiera `request_id`.
+   - Zewnętrzny daemon Grok Bota przetwarza zlecenie i zapisuje odpowiedź JSON w `$GROK_BRIDGE_DIR/outbox/<request_id>.json` (lub `$GROK_BRIDGE_DIR/archive/<request_id>.json`).
+   - UI / klient odpytuje `GET /api/ai/assistant/poll/{request_id}` aż pojawi się wynik z proponowanymi parametrami.
+4. **Różnica między Grok Bot a SuperGrok Web:** `grok_bridge` służy do konwersacyjnego doboru parametrów w Asystencie Parametrów, natomiast pełne bryły 3D (`BionicSpec`) w przeglądarce SuperGrok wymieniasz przez okno **`📋 Eksport / Import JSON`** (sekcja 5).
+
+---
+
+## 8. Referencja endpointów AI Exchange i nagłówków bezpieczeństwa
+
+| Metoda i ścieżka | Opis |
+| :--- | :--- |
+| `GET /llms.txt` | Zwięzły opis tekstowy API i zasad dla agentów AI (zawsze otwarty bez `BIOTOPO_API_KEY`). |
+| `GET /api/ai/exchange/manifest` | Maszynowy manifest JSON (`protocol: "biotopo.ai_exchange.v1"`, endpointy, CLI, MCP, OpenClaw skill). |
+| `GET /api/ai/exchange/bundle` | Eksport pakietu wymiany. Parametry query: `include_spec`, `render_preview`, `include_preview_base64`, `include_schema_summary`, `include_references`. |
+| `POST /api/ai/exchange/import` | Import `spec`, `patch` lub `raw_text` (wyciąga JSON nawet z odpowiedzi Markdown). Obsługuje `assistant_name`, `stop_at_stage` (`1..4`), `validate_only`, `render_preview`, `include_preview_base64`, `complete_pending_task`, `task_status`, `notes`, `critic_review`. |
+| `POST /api/ai/exchange/task` | Wysłanie zlecenia do współdzielonej skrzynki AI (`target_assistant`: `"openclaw"`, `"antigravity"`, `"any"` itd.). |
+| `GET /api/ai/exchange/task` | Odczyt aktywnego zadania (`?claim=true&assistant=openclaw` oznacza zadanie jako `in_progress`). |
+| `POST /api/ai/exchange/task/complete` | Zamknięcie zadania w skrzynce AI (z opcjonalnym `critic_review` i `assistant_name`). |
+| `GET /api/ai/assistant/providers` | Lista dostawców Konwersacyjnego Asystenta Parametrów oraz status mostu Grok Bot. |
+| `POST /api/ai/assistant/chat` | Tura konwersacyjnego doboru parametrów (synchroniczna lub asynchroniczna dla `grok_bridge`). |
+| `GET /api/ai/assistant/poll/{request_id}` | Odczyt wyniku tury asynchronicznej `grok_bridge`. |
+| `POST /api/variants/generate` / `GET /api/variants/latest` / `POST /api/variants/select` | Izolowane generowanie do 3 wariantów A/B/C (`workspace/outputs/variants/var_*`, rotacja do 10 paczek), podgląd metryk i wybór zwycięskiego wariantu do HD Etapu 4. |
+| `POST /api/project/clear` | Resetuje aktywny model, siatkę, pamięć podręczną MES oraz warianty w bieżącej sesji. |
+| `POST /api/ai/antigravity/launch` | Uruchamia nową konwersację Antigravity przez `ConversationService/CreateConversation` (wymaga `ANTIGRAVITY_LS_ADDRESS` i `ANTIGRAVITY_CSRF_TOKEN`). |
+| `GET /api/docs/ai-assistants?lang=pl\|en&download=0\|1` | Zwraca niniejszą instrukcję w formacie Markdown; parametr `download=1` wymusza pobranie pliku (w UI `/help` dostępny przycisk **⬇️ Pobierz (.md)**). |
+
+### Nagłówki śledzenia i uwierzytelniania
+- **Autoryzacja (gdy ustawiono `BIOTOPO_API_KEY`):** `X-API-Key: <klucz>` lub `Authorization: Bearer <klucz>` (dotyczy wszystkich `/api/*` oprócz `/api/health`; `/llms.txt` i `/help` pozostają otwarte).
+- **Atrybucja klienta w dzienniku aktywności:** `X-Biotopo-Client` (np. `openclaw`, `antigravity_mcp`) oraz `X-Biotopo-Tool`.
+
+---
+
+> Zobacz także: [Instrukcja Użytkownika Web UI](INSTRUKCJA_UZYTKOWNIKA.md) | [Instrukcja Klienta API](INSTRUKCJA_KLIENTA_API.md) | [AI Assistants Guide (EN)](AI_ASSISTANTS_GUIDE_EN.md) | [User Guide (EN)](USER_GUIDE_EN.md) | [API Guide (EN)](API_CLIENT_GUIDE_EN.md) | [Swagger UI (`/docs`)](/docs)

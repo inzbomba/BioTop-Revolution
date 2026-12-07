@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="pl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BIOTOP — Dokumentacja Użytkownika i Klienta API</title>
+  <link rel="icon" type="image/svg+xml" href="/static/biotop-icon.svg" />
+  <style>
+    :root {
+      --bg: #070b14;
+      --bg-elev: #0f172a;
+      --panel: #111b2e;
+      --border: #23324d;
+      --text: #e2e8f0;
+      --text-soft: #94a3b8;
+      --accent: #10b981;
+      --blue: #38bdf8;
+      --code-bg: #0a1020;
+    }
+    html[data-theme="light"] {
+      --bg: #f1f5f9;
+      --bg-elev: #ffffff;
+      --panel: #ffffff;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --text-soft: #475569;
+      --accent: #059669;
+      --blue: #0284c7;
+      --code-bg: #f8fafc;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.62;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 20px;
+      background: var(--bg-elev);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1rem;
+    }
+    .badge {
+      background: linear-gradient(135deg, #10b981, #0ea5e9);
+      color: #03151e;
+      padding: 2px 9px;
+      border-radius: 6px;
+      font-size: 0.85rem;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+    }
+    .nav-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--text);
+      text-decoration: none;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { border-color: var(--blue); }
+    .btn.active {
+      background: rgba(16, 185, 129, 0.16);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .layout {
+      max-width: 1380px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: 280px minmax(0, 1fr);
+      gap: 22px;
+      padding: 22px 20px 60px;
+    }
+    @media (max-width: 960px) {
+      .layout { grid-template-columns: 1fr; }
+      .toc { position: static !important; max-height: none !important; }
+    }
+    .toc {
+      position: sticky;
+      top: 72px;
+      align-self: start;
+      max-height: calc(100vh - 96px);
+      overflow-y: auto;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .toc-title {
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-soft);
+      margin-bottom: 10px;
+      font-weight: 700;
+    }
+    .toc a {
+      display: block;
+      color: var(--text-soft);
+      text-decoration: none;
+      font-size: 0.83rem;
+      padding: 4px 0;
+    }
+    .toc a:hover { color: var(--blue); }
+    .toc a.lvl-3 { padding-left: 14px; font-size: 0.78rem; }
+    article {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 28px 34px;
+      min-width: 0;
+    }
+    article h1 { margin-top: 0; font-size: 1.75rem; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+    article h2 { margin-top: 30px; font-size: 1.32rem; color: var(--blue); border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+    article h3 { margin-top: 22px; font-size: 1.08rem; color: var(--accent); }
+    article a { color: var(--blue); }
+    article code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.86em;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+    .code-wrap {
+      position: relative;
+      margin: 12px 0;
+    }
+    .copy-btn {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      padding: 3px 9px;
+      font-size: 0.72rem;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--text-soft);
+      cursor: pointer;
+    }
+    .copy-btn:hover { color: var(--text); border-color: var(--accent); }
+    pre {
+      margin: 0;
+      padding: 14px 16px;
+      overflow-x: auto;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.83rem;
+      line-height: 1.5;
+    }
+    pre code { border: none; padding: 0; background: transparent; font-size: inherit; }
+    blockquote {
+      margin: 14px 0;
+      padding: 10px 14px;
+      border-left: 4px solid var(--accent);
+      background: rgba(16, 185, 129, 0.08);
+      border-radius: 0 8px 8px 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 14px 0;
+      font-size: 0.86rem;
+      display: block;
+      overflow-x: auto;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: var(--code-bg); font-weight: 700; }
+    hr { border: none; border-top: 1px solid var(--border); margin: 24px 0; }
+    ul, ol { padding-left: 22px; }
+    li { margin: 4px 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="badge">BIOTOP</span>
+      <span id="brandSubtitle">Centrum Dokumentacji Offline</span>
+    </div>
+    <div class="nav-actions">
+      <button type="button" class="btn active" id="tabUser" onclick="loadDoc('user')">📖 Instrukcja Użytkownika</button>
+      <button type="button" class="btn" id="tabApi" onclick="loadDoc('api')">🔌 Instrukcja Klienta API</button>
+      <button type="button" class="btn" id="tabAi" onclick="loadDoc('ai')">🤖 Asystenci AI (OpenClaw / MCP)</button>
+      <button type="button" class="btn" id="downloadDocBtn" onclick="downloadCurrentDoc()">⬇️ Pobierz (.md)</button>
+      <a class="btn" href="/docs" target="_blank">⚡ Swagger /docs</a>
+      <a class="btn" href="/redoc" target="_blank">📘 ReDoc</a>
+      <a class="btn" href="/openapi.json" target="_blank">{ } OpenAPI JSON</a>
+      <a class="btn" href="https://quantumidea.pl" target="_blank" rel="noopener">🌐 QuantumIdea.pl</a>
+      <a class="btn" href="https://quantumidea.tech" target="_blank" rel="noopener">🌐 QuantumIdea.tech</a>
+      <button type="button" class="btn active" id="langPlBtn" onclick="setDocLang('pl')">PL</button>
+      <button type="button" class="btn" id="langEnBtn" onclick="setDocLang('en')">EN</button>
+      <button type="button" class="btn" id="themeBtn" onclick="toggleTheme()">🌙/☀️</button>
+      <a class="btn" id="backLink" href="/">← Powrót do BIOTOP</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="toc">
+      <div class="toc-title" id="tocTitle">Spis treści</div>
+      <div id="tocList">Ładowanie...</div>
+    </aside>
+    <article id="docContent">Ładowanie dokumentacji...</article>
+  </div>
+
+  <script>
+    const HELP_I18N = {
+      pl: {
+        pageTitle: 'BIOTOP — Dokumentacja Użytkownika i Klienta API',
+        brandSubtitle: 'Centrum Dokumentacji Offline',
+        tabUser: '📖 Instrukcja Użytkownika',
+        tabApi: '🔌 Instrukcja Klienta API',
+        tabAi: '🤖 Asystenci AI (OpenClaw / MCP)',
+        downloadBtn: '⬇️ Pobierz (.md)',
+        backLink: '← Powrót do BIOTOP',
+        tocTitle: 'Spis treści',
+        loadingToc: 'Ładowanie...',
+        loadingDoc: 'Ładowanie dokumentacji...',
+        copy: 'Kopiuj',
+        copied: 'Skopiowano',
+        repoPathTitle: 'Ścieżka repozytorium',
+        apiKeyPrompt: 'Serwer BIOTOP wymaga klucza API (BIOTOPO_API_KEY):',
+        loadError: 'Nie udało się wczytać dokumentacji',
+      },
+      en: {
+        pageTitle: 'BIOTOP — User Guide & API Client Documentation',
+        brandSubtitle: 'Offline Documentation Center',
+        tabUser: '📖 User Guide',
+        tabApi: '🔌 API Client Guide',
+        tabAi: '🤖 AI Assistants (OpenClaw / MCP)',
+        downloadBtn: '⬇️ Download (.md)',
+        backLink: '← Back to BIOTOP',
+        tocTitle: 'Table of Contents',
+        loadingToc: 'Loading...',
+        loadingDoc: 'Loading documentation...',
+        copy: 'Copy',
+        copied: 'Copied',
+        repoPathTitle: 'Repository path',
+        apiKeyPrompt: 'BIOTOP server requires an API key (BIOTOPO_API_KEY):',
+        loadError: 'Failed to load documentation',
+      },
+    };
+
+    const initParams = new URLSearchParams(window.location.search);
+    const paramLang = (initParams.get('lang') || '').toLowerCase();
+    const storedLang = (localStorage.getItem('biotop_lang') || 'pl').toLowerCase();
+    let currentLang = (paramLang.startsWith('en') || (!paramLang && storedLang.startsWith('en'))) ? 'en' : 'pl';
+    let currentDoc = 'user';
+
+    function helpT(key) {
+      return (HELP_I18N[currentLang] && HELP_I18N[currentLang][key]) || HELP_I18N.pl[key] || key;
+    }
+
+    function applyHelpChrome() {
+      document.documentElement.lang = currentLang;
+      document.title = helpT('pageTitle');
+      document.getElementById('brandSubtitle').textContent = helpT('brandSubtitle');
+      document.getElementById('tabUser').textContent = helpT('tabUser');
+      document.getElementById('tabApi').textContent = helpT('tabApi');
+      document.getElementById('tabAi').textContent = helpT('tabAi');
+      document.getElementById('downloadDocBtn').textContent = helpT('downloadBtn');
+      document.getElementById('backLink').textContent = helpT('backLink');
+      document.getElementById('tocTitle').textContent = helpT('tocTitle');
+      document.getElementById('langPlBtn').classList.toggle('active', currentLang === 'pl');
+      document.getElementById('langEnBtn').classList.toggle('active', currentLang === 'en');
+    }
+
+    const storedTheme = localStorage.getItem('biotop_theme') || 'dark';
+    document.documentElement.setAttribute('data-theme', storedTheme === 'light' ? 'light' : 'dark');
+
+    window.toggleTheme = () => {
+      const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+      document.documentElement.setAttribute('data-theme', next);
+      localStorage.setItem('biotop_theme', next);
+    };
+
+    window.setDocLang = (lang) => {
+      const next = String(lang || '').toLowerCase().startsWith('en') ? 'en' : 'pl';
+      currentLang = next;
+      try { localStorage.setItem('biotop_lang', next); } catch (_) {}
+      applyHelpChrome();
+      loadDoc(currentDoc, next);
+    };
+
+    function escapeHtml(str) {
+      return str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function slugify(text) {
+      return text
+        .toLowerCase()
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/ł/g, 'l')
+        .replace(/[^a-z0-9\s-]/g, '')
+        .trim()
+        .replace(/\s+/g, '-');
+    }
+
+    function renderInline(escaped) {
+      const codeSpans = [];
+      let out = escaped.replace(/`([^`]+)`/g, (_, code) => {
+        const idx = codeSpans.length;
+        codeSpans.push(`<code>${code}</code>`);
+        return `\u0000CODE${idx}\u0000`;
+      });
+      out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => {
+        const docLinks = [
+          ['INSTRUKCJA_KLIENTA_API.md', 'api', 'pl'],
+          ['INSTRUKCJA_UZYTKOWNIKA.md', 'user', 'pl'],
+          ['INSTRUKCJA_ASYSTENTOW_AI.md', 'ai', 'pl'],
+          ['API_CLIENT_GUIDE_EN.md', 'api', 'en'],
+          ['USER_GUIDE_EN.md', 'user', 'en'],
+          ['AI_ASSISTANTS_GUIDE_EN.md', 'ai', 'en'],
+        ];
+        for (const [fname, dKind, dLang] of docLinks) {
+          if (href.includes(fname)) {
+            return `<a href="?doc=${dKind}&amp;lang=${dLang}" onclick="setDocAndLang('${dKind}', '${dLang}'); return false;">${label}</a>`;
+          }
+        }
+        if (href.startsWith('http://') || href.startsWith('https://') || href.startsWith('/') || href.startsWith('#')) {
+          const target = href.startsWith('#') ? '' : ' target="_blank" rel="noopener"';
+          return `<a href="${href}"${target}>${label}</a>`;
+        }
+        return `<code title="${escapeHtml(helpT('repoPathTitle'))}: ${href}">${label}</code>`;
+      });
+      out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+      out = out.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)]);
+      return out;
+    }
+
+    function renderMarkdown(mdText) {
+      const codeBlocks = [];
+      const withTokens = mdText.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+        const idx = codeBlocks.length;
+        codeBlocks.push({ lang: lang || '', code: escapeHtml(code.replace(/\n$/, '')) });
+        return `\n@@CODEBLOCK_${idx}@@\n`;
+      });
+
+      const lines = escapeHtml(withTokens).split('\n');
+      const html = [];
+      const toc = [];
+      let i = 0;
+
+      while (i < lines.length) {
+        const line = lines[i];
+        const cbMatch = line.match(/^@@CODEBLOCK_(\d+)@@$/);
+        if (cbMatch) {
+          const blk = codeBlocks[Number(cbMatch[1])];
+          html.push(`<div class="code-wrap"><button type="button" class="copy-btn" onclick="copyCode(this)">${escapeHtml(helpT('copy'))}</button><pre><code>${blk.code}</code></pre></div>`);
+          i++;
+          continue;
+        }
+        if (/^\s*---+\s*$/.test(line)) {
+          html.push('<hr />');
+          i++;
+          continue;
+        }
+        const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
+        if (hMatch) {
+          const lvl = hMatch[1].length;
+          const rawTitle = hMatch[2].trim();
+          const plainTitle = rawTitle.replace(/[*`]/g, '');
+          const id = slugify(plainTitle);
+          if (lvl === 2 || lvl === 3) {
+            toc.push({ lvl, id, title: plainTitle });
+          }
+          html.push(`<h${lvl} id="${id}">${renderInline(rawTitle)}</h${lvl}>`);
+          i++;
+          continue;
+        }
+        if (line.startsWith('&gt; ')) {
+          const bqLines = [];
+          while (i < lines.length && lines[i].startsWith('&gt; ')) {
+            bqLines.push(renderInline(lines[i].slice(5)));
+            i++;
+          }
+          html.push(`<blockquote>${bqLines.join('<br />')}</blockquote>`);
+          continue;
+        }
+        if (line.trim().startsWith('|') && i + 1 < lines.length && /^\s*\|[\s:|\-]+\|\s*$/.test(lines[i + 1])) {
+          const parseRow = (r) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+          const headers = parseRow(line);
+          i += 2;
+          const rows = [];
+          while (i < lines.length && lines[i].trim().startsWith('|')) {
+            rows.push(parseRow(lines[i]));
+            i++;
+          }
+          let tbl = '<table><thead><tr>' + headers.map(h => `<th>${renderInline(h)}</th>`).join('') + '</tr></thead><tbody>';
+          for (const row of rows) {
+            tbl += '<tr>' + row.map(c => `<td>${renderInline(c)}</td>`).join('') + '</tr>';
+          }
+          tbl += '</tbody></table>';
+          html.push(tbl);
+          continue;
+        }
+        if (/^\s*[-*]\s+/.test(line)) {
+          const items = [];
+          while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+            items.push(`<li>${renderInline(lines[i].replace(/^\s*[-*]\s+/, ''))}</li>`);
+            i++;
+          }
+          html.push(`<ul>${items.join('')}</ul>`);
+          continue;
+        }
+        if (/^\s*\d+\.\s+/.test(line)) {
+          const items = [];
+          while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+            items.push(`<li>${renderInline(lines[i].replace(/^\s*\d+\.\s+/, ''))}</li>`);
+            i++;
+          }
+          html.push(`<ol>${items.join('')}</ol>`);
+          continue;
+        }
+        if (!line.trim()) {
+          i++;
+          continue;
+        }
+        const para = [];
+        while (
+          i < lines.length &&
+          lines[i].trim() &&
+          !/^(#{1,4})\s+/.test(lines[i]) &&
+          !/^@@CODEBLOCK_(\d+)@@$/.test(lines[i]) &&
+          !lines[i].startsWith('&gt; ') &&
+          !/^\s*[-*]\s+/.test(lines[i]) &&
+          !/^\s*\d+\.\s+/.test(lines[i]) &&
+          !/^\s*---+\s*$/.test(lines[i]) &&
+          !(lines[i].trim().startsWith('|') && i + 1 < lines.length && /^\s*\|[\s:|\-]+\|\s*$/.test(lines[i + 1]))
+        ) {
+          para.push(renderInline(lines[i]));
+          i++;
+        }
+        html.push(`<p>${para.join(' ')}</p>`);
+      }
+
+      return { html: html.join('\n'), toc };
+    }
+
+    window.copyCode = async (btn) => {
+      const code = btn.parentElement.querySelector('code')?.innerText || '';
+      try {
+        await navigator.clipboard.writeText(code);
+        btn.textContent = helpT('copied');
+        setTimeout(() => { btn.textContent = helpT('copy'); }, 1500);
+      } catch (_) {}
+    };
+
+    window.setDocAndLang = (kind, lang) => {
+      const nextLang = String(lang || currentLang).toLowerCase().startsWith('en') ? 'en' : 'pl';
+      currentLang = nextLang;
+      try { localStorage.setItem('biotop_lang', nextLang); } catch (_) {}
+      applyHelpChrome();
+      loadDoc(kind, nextLang);
+    };
+
+    function _docEndpointFor(mode) {
+      return mode === 'api'
+        ? '/api/docs/api-guide'
+        : (mode === 'ai' ? '/api/docs/ai-assistants' : '/api/docs/user-manual');
+    }
+
+    function _defaultDocFilename(mode, lang) {
+      const isEn = String(lang || '').toLowerCase().startsWith('en');
+      if (mode === 'api') return isEn ? 'API_CLIENT_GUIDE_EN.md' : 'INSTRUKCJA_KLIENTA_API.md';
+      if (mode === 'ai') return isEn ? 'AI_ASSISTANTS_GUIDE_EN.md' : 'INSTRUKCJA_ASYSTENTOW_AI.md';
+      return isEn ? 'USER_GUIDE_EN.md' : 'INSTRUKCJA_UZYTKOWNIKA.md';
+    }
+
+    async function _fetchDocWithAuth(url) {
+      const readKey = () => {
+        try { return sessionStorage.getItem('biotop_api_key') || ''; } catch (_) { return ''; }
+      };
+      const buildHeaders = () => {
+        const k = readKey();
+        return k ? { 'X-API-Key': k } : {};
+      };
+      let resp = await fetch(url, { headers: buildHeaders() });
+      if (resp.status === 401) {
+        const entered = window.prompt(helpT('apiKeyPrompt'), readKey());
+        if (entered && entered.trim()) {
+          try { sessionStorage.setItem('biotop_api_key', entered.trim()); } catch (_) {}
+          resp = await fetch(url, { headers: buildHeaders() });
+        }
+      }
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      return resp;
+    }
+
+    window.downloadCurrentDoc = async () => {
+      const url = `${_docEndpointFor(currentDoc)}?lang=${encodeURIComponent(currentLang)}&download=1`;
+      try {
+        const resp = await _fetchDocWithAuth(url);
+        const blob = await resp.blob();
+        const cd = resp.headers.get('Content-Disposition') || '';
+        const match = cd.match(/filename="?([^";]+)"?/i);
+        const filename = (match && match[1]) ? match[1] : _defaultDocFilename(currentDoc, currentLang);
+        const objUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = objUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+      } catch (err) {
+        window.alert(`${helpT('loadError')}: ${String(err)}`);
+      }
+    };
+
+    window.loadDoc = async (kind, langOverride) => {
+      const mode = (kind === 'api' || kind === 'ai') ? kind : 'user';
+      currentDoc = mode;
+      const lang = langOverride
+        ? (String(langOverride).toLowerCase().startsWith('en') ? 'en' : 'pl')
+        : currentLang;
+      currentLang = lang;
+      applyHelpChrome();
+      document.getElementById('tabUser').classList.toggle('active', mode === 'user');
+      document.getElementById('tabApi').classList.toggle('active', mode === 'api');
+      document.getElementById('tabAi').classList.toggle('active', mode === 'ai');
+      const endpoint = `${_docEndpointFor(mode)}?lang=${encodeURIComponent(lang)}`;
+      const contentEl = document.getElementById('docContent');
+      const tocEl = document.getElementById('tocList');
+      tocEl.innerHTML = escapeHtml(helpT('loadingToc'));
+      contentEl.innerHTML = `<p>${escapeHtml(helpT('loadingDoc'))}</p>`;
+      try {
+        const resp = await _fetchDocWithAuth(endpoint);
+        const md = await resp.text();
+        const parsed = renderMarkdown(md);
+        contentEl.innerHTML = parsed.html;
+        tocEl.innerHTML = parsed.toc
+          .map(item => `<a class="lvl-${item.lvl}" href="#${item.id}">${escapeHtml(item.title)}</a>`)
+          .join('');
+        window.history.replaceState(null, '', `?doc=${mode}&lang=${lang}`);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch (err) {
+        contentEl.innerHTML = `<p>${escapeHtml(helpT('loadError'))}: ${escapeHtml(String(err))}</p>`;
+      }
+    };
+
+    document.addEventListener('click', (ev) => {
+      const a = ev.target.closest('a[href^="#"]');
+      if (!a) return;
+      const rawHash = decodeURIComponent(a.getAttribute('href').slice(1));
+      if (!rawHash || rawHash.startsWith('doc=')) return;
+      const target = document.getElementById(rawHash) || document.getElementById(slugify(rawHash).replace(/--+/g, '-'));
+      if (target) {
+        ev.preventDefault();
+        target.scrollIntoView({ behavior: 'smooth' });
+      }
+    });
+    const initDoc = initParams.get('doc');
+    applyHelpChrome();
+    loadDoc(initDoc === 'api' || initDoc === 'ai' ? initDoc : 'user', currentLang);
+  </script>
+</body>
+</html>

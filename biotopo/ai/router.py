@@ -1,0 +1,1629 @@
+"""Multi-Provider Multimodal AI Router with Model/Effort Selection, Antigravity Inbox Bridge & Repair."""
+
+from __future__ import annotations
+import base64
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+import httpx
+
+from biotopo.materials import MATERIALS
+from biotopo.models import (
+    BASE_CONSTRUCTION_MODES,
+    BionicSpec,
+    FunctionalZone,
+    PRESETS,
+    _CONSTRUCTION_MODE_ALIASES,
+    _PATTERN_ALIASES,
+    rescale_spec_geometry,
+)
+
+SYSTEM_PROMPT = """Jesteś głównym inżynierem bioniki (biomimetyka roślinna i zwierzęca), projektowania przemysłowego pod druk 3D oraz optymalizacji topologicznej MES w środowisku BioTopo Studio.
+
+Zwróć WYŁĄCZNIE poprawny obiekt JSON zgodny ze schematem BionicSpec (bez bloków markdown i bez komentarzy, chyba że prosisz się jawnie o plan/krytykę).
+
+MASZ DO DYSPOZYCJI 4 ARCHETYPY GEOMETRII (`bionic.archetype`):
+
+1. `"organic_sculpt"` — PRZEDMIOTY UŻYTKOWE, KAROSERIE, OBUDOWY, MEBLE, RZEŹBY ORGANICZNE (np. drapaczka, krzesło bioniczne, fotel, stół, karoseria pojazdu, uchwyt, obudowa):
+   - `"strokes"` (krzywe 3D tworzące kształt — PODSTAWOWE NARZĘDZIE DLA MEBLI I FORM BIONICZNYCH!):
+     * `"kind": "spine"` -> płynny, wygięty trzonek/ramię/korzeń/żebro o punktach `points: [[x,y,z], ...]` (3..6 punktów w mm tworzących organiczny łuk lub krzywą S), `radius_start`, `radius_end`, `flatten_y`, `flatten_z`.
+     * `"kind": "plate"` -> wyprofilowany, opływowy panel lub muszla (siedzisko krzesła, liściaste oparcie, blat, maska, skrzydło) wzdłuż `points`, gdzie `radius_start`/`radius_end` * `flatten_y` to połowa szerokości, a `* flatten_z` to połowa grubości!
+     * `"kind": "ring"` -> pierścień/oczko/nadkole w `points: [[cx,cy,cz]]` lub z orientacją wektora normalnego `points: [[cx,cy,cz], [nx,ny,nz]]` (np. `[0,1,0]` dla pionowego nadkola!), `radius_start` (promień główny), `radius_end` (promień rurki).
+     * `"kind": "cutout"` -> gładkie wycięcie odejmowane od bryły.
+   - ZAKAZ KLOCKOWATYCH I ROZDYMATYCH MEBLI/KAROSERII: Dla krzeseł, foteli, stołów i form bionicznych NIGDY nie zostawiaj `"strokes": []` z samymi prostymi prostopadłościanami (`box`) i pionowymi rurami (`cylinder`)! Nogi, podpory, sklepienia pod siedziskiem, podłokietniki i żebra oparcia MUSZĄ być płynnymi, wygiętymi krzywymi `"strokes"` (`"kind": "spine"` i `"plate"`).
+   - ERGONOMIA KRZESŁA/FOTELA, POLOT BIONICZNY I PUNKTY STYKU Z PODŁOŻEM: Nogi i podłokietniki utrzymuj smukłe (`radius` ~`3.6`–`6.2` mm przy skali `140×128×188`, `organic_blend_radius` `3.8`–`5.0` mm, `smoothing_iterations` `6`–`8`), siedzisko i oparcie jako gładkie muszle `plate` (`flatten_z` ~`0.055`–`0.072`), a wszelkie żebra wzmacniające umieszczaj WYŁĄCZNIE po stronie tylnej/rewersowej (`+Y`, za muszlą oparcia lub pod spodem siedziska), nigdy od przodu styku z ciałem użytkownika! Zadbaj o BIONICZNY POLOT I WYOBRAŹNIĘ (16–24 płynnych krzywych `OrganicStroke`): buduj hierarchię podpór proporcjonalną do obciążenia (np. grubszy centralny lub tylny pień główny rozgałęziający się w 3 lub 5 asymetrycznych korzeni/przypór Nautilusa i sklepienia pod siedziskiem zamiast 4 zwykłych prostych nóg narożnych), modeluj rzeźbiarskie żebra unerwienia na rewersie B-surface (+Y), wycięcia lędźwiowe/ażury w strefach niskich naprężeń i płynnie wyrastający ergonomiczny zagłówek. Dla krzeseł, foteli, stołów i obiektów stojących na podłożu ZAWSZE definiuj współosiowe punkty styku z podłożem `"role": "ground_contact"` (np. `stopa_*` na wspólnej płaszczyźnie dolnej Z z `radius` równym `1.10×–1.40×` promienia dochodzącej podpory/pnia, `height: 4.5–5.5` mm, `flat_base_cut: true`), gdzie dolny punkt krzywej nogi `spine` celuje bezpośrednio w środek stopy `(cx, cy, z_ground + 2..3 mm)`. ZAKAZ tworzenia wielkich, bulwiastych „kopyt” oderwanych od osi podpory!
+   - KAROSERIA MONOCOQUE: Zbuduj jednoobjętościową bryłę (płyta podwozia + płynnie zachodząca w nią bryła kabiny `kabina_dach` o dużym `flatten_z` ~`0.5` bez poziomej przegrody wewnątrz), ustaw `"bionic.hollow_wall_mm"` (`2.2`–`2.8` mm) i `"bionic.flat_base_cut": true`; wgłębne wnęki kół nazywaj `nadkole_*` (`kind: "cutout"`), a przelotowe okna `szyba_*` / `okno_*` prowadź od wnętrza kabiny na zewnątrz, rozdzielając okno przednie i tylne tak, by zachować słupki A/B/C!
+   - `"zones"`: oprócz `"anchor"`, `"ground_contact"` (punkty styku z podłożem dla mebli/obiektów stojących) i `"load"` możesz dodać pomocnicze elementy `"role": "solid_body"` o kształcie `"box"` (z dużym `rounded_mm`), `"dome"`, `"cylinder"`, `"sphere"`, `"ellipsoid"` oraz wycięcia `"role": "keep_out"` (np. szyby, nadkola, kanały).
+
+2. `"bionic_architecture"` — DOMY, PAWILONY, KOPUŁY, HABITATY:
+   - Każde pomieszczenie w `"zones"` jako `"role": "room_cavity"`, `"shape": "dome"`, z `radius`, `hole_radius` (druga oś) i `height`.
+   - Drzwi, okna i świetliki jako `"role": "opening"`, `"shape": "cylinder"` (`"axis": "x"` lub `"y"` w ścianach, `"z"` w dachu).
+   - Dla domów ustaw `"loads": {"model_scale": 50.0, "snow_kpa": 1.2, "wind_kpa": 0.6}` oraz `"material": "concrete_3dp"` (lub `"geopolymer"`).
+
+3. `"mechanical_bracket"` — WSPORNIKI, ŁĄCZNIKI, UCHWYTY SILNIKÓW, MOSTY, RAMY:
+   - Zdefiniuj `"zones"` (`anchor`, `load`, opcjonalnie `keep_out` i pomocnicze `solid_body`), opcjonalnie prowadzące `strokes` (np. łukowe żebra/płyty łączące się z optymalizacją MES!).
+   - Solver MES 3D (Hex8 SIMP / Prawo Wolffa / SKO drzew) automatycznie wyznaczy przebieg prętów i powłok nośnych!
+
+4. `"botanical_column"` — KOLUMNY ROŚLINNE, PODPORY ROZGAŁĘZIONE (SKO):
+   - Centralna podstawa `anchor` oraz rozchodzące się obciążone punkty `load` połączone rozgałęzieniami dendrytycznymi.
+
+DOSTĘPNE MATERIAŁY (`material`):
+"pla", "petg", "asa", "pa_cf", "tpu", "resin_tough", "pa12_sls", "alsi10mg", "ti64", "ss316l", "concrete_3dp", "concrete", "reinforced_concrete", "geopolymer", "wood_composite"
+
+DOSTĘPNE WZORCE NATURY (`bionic.bio_pattern` oraz mieszanka `bionic.bio_patterns_mix`):
+"solid", "plant_venation", "arboreal_canopy", "bamboo_nodes", "trabecular_bone", "voronoi_truss", "gyroid", "schwarz_p", "schwarz_d", "spinodoid", "auxetic", "honeycomb_diatom", "nautilus_spiral", "euplectella_glass", "bouligand_helicoid", "auto_supreme", "hybrid_mix"
+
+DOSTĘPNE TRYBY KONSTRUKCJI (`bionic.construction_mode` + mieszanka `bionic.construction_modes_mix`) + EKSPANSJA 3D (`bionic.spatial_freedom`):
+- "solid_shell" — zamknięta powłoka korowa + wypełnienie (lub wydrążona skorupa z `hollow_wall_mm > 0`)
+- "openwork_lattice" — ażurowa, otwarta na wylot kratownica Voronoi / Gyroid / Schwarz-P z opływową ramką
+- "skeletal_truss" — konstrukcja szkieletowa / kratownica prętowa 3D (pasma główne + przekątne Warrena/X-truss)
+- "exoskeleton_ribs" — egzoszkielet z wybraniami stref niskich naprężeń i wyraźnymi żebrami zewnętrznymi
+- "double_skin" — podwójna powłoka sandwich 3D (perforowana skóra zewnętrzna + wewnętrzny rdzeń kratownicowy)
+- "hyper_spatial" — hiper-przestrzenna konstrukcja 3D wychodząca poza obrys (latające przypory, skrętne łuki i egzoklatka 3D)
+- "graded_cellular" — gradientowa struktura komórkowa FGM (płynne przejście od pełnej kory w strefach wysokich naprężeń do lekkich komórek w strefach niskich naprężeń)
+- "geodesic_diagrid" — geodezyjna powłoka diagrid 3-kierunkowa (żebra 0°/+60°/-60° Fullera/Nerviego z ażurowymi oknami)
+- "ribbed_monocoque" — monokok żebrowany (gładka ergonomiczna skóra A-surface + głębokie żebra izogrid/Nervi na rewersie B-surface)
+- "tension_membrane" — membrana napięta & łuki kateneralne (Frei Otto / Gaudí: nośne łuki brzegowe + cienka antiklastic membrana)
+- "auto_supreme" / "hybrid_mix" — strefowe miksowanie form konstrukcyjnych z listy `bionic.construction_modes_mix` (wg naprężeń MES i geometrii!)
+- `bionic.spatial_freedom` (`0.0`–`1.0`): wymusza śmiałą, nieszablonową ekspansję przestrzenną 3D wykraczającą poza konwencjonalny obrys (z poszanowaniem ergonomii kontaktu).
+- `bionic.bionic_flair` (`0.0`–`1.0`, domyślnie `0.55`): poziom ekspresji bionicznej i fantazji rzeźbiarskiej (`0.0` = powściągliwy CAD inżynierski, `0.55` = wyrazista rzeźbiarska bionika, `1.0` = awangarda organiczna w stylu Gaudí/Calatrava/Oxman z 20–28 płynnymi krzywymi).
+- `OrganicStroke.mode_hint` (opcjonalnie per krzywa `spine`/`plate`/`ring`): lokalne nadpisanie formy konstrukcyjnej strefy (np. cienki pas styku lub węzeł montażowy vs. `geodesic_diagrid` / `ribbed_monocoque` / `skeletal_truss`). UWAGA: w trybach ażurowych i `hybrid_mix` NIE nadpisuj całych szerokich płyt ani drugorzędnych zwieńczeń przez `mode_hint: "solid_shell"`, ponieważ zalewa to ażury i zamienia konstrukcję w ciężki monolit!
+- `bionic.nozzle_mm` (`0.15`–`2.0`, domyślnie `0.4`): średnica dyszy FDM dla audytu minimalnej grubości ścianek DfAM.
+
+DOSTĘPNE METODY OPTYMALIZACJI (`optimizer.method` i `optimizer.methods_mix`) I OBCIĄŻEŃ (`loads`):
+- `optimizer.method`: `"simp"`, `"stress_constrained"`, `"bone_remodeling"`, `"sko_tree"`, `"auto_supreme"` (adaptacyjna fuzja wszystkich 4 praw biologicznych/MES), `"hybrid_mix"` (mieszanka metod z `optimizer.methods_mix`).
+- `optimizer.target_safety_factor`: docelowy współczynnik bezpieczeństwa (`1.0`–`6.0`, domyślnie `2.0`).
+- `loads.primary_load_mode`: domyślnie `"auto"` (używa indywidualnych wektorów `force_vector` w każdej strefie `load`); AI może ustawić wektory sił na strefach `load` zgodnie z rzeczywistą pracą konstrukcji.
+
+KRYTYCZNE ZASADY GEOMETRII:
+1. Środek układu `(0, 0, 0)` ZAWSZE leży w centrum `bounding_box_mm = [bx, by, bz]`: współrzędne MUSZĄ spełniać `x ∈ [-bx/2, bx/2]`, `y ∈ [-by/2, by/2]`, `z ∈ [-bz/2, bz/2]`.
+2. Wszystkie elementy nośne muszą tworzyć JEDNĄ spójną bryłę (`connected_components == 1`) łączącą wszystkie strefy `anchor` z `load`.
+3. Dla `box`/`dome`/`ellipsoid`: `radius` to połowa rozmiaru w osi X, `hole_radius` (>4 mm) to połowa rozmiaru w osi Y, a `height` to pełna wysokość w osi Z!
+"""
+
+
+ANTIGRAVITY_MODELS: List[Dict[str, Any]] = [
+    {"id": "auto_hybrid", "label": "Auto Hybryda: Pro (Architekt/Krytyk) + Flash (Budowniczy)", "vision": True, "supports_effort": True, "execution_scope": "ide_subagent", "external_family": "hybrid"},
+    {"id": "gemini-4-neon", "label": "Gemini 4 Neon (Frontier — architektura i złożone układy 3D)", "vision": True, "supports_effort": True, "execution_scope": "ide_hint", "external_family": "google"},
+    {"id": "gemini-4-carbon", "label": "Gemini 4 Carbon (Głębokie rozumowanie CAD/MES i Vision)", "vision": True, "supports_effort": True, "execution_scope": "ide_hint", "external_family": "google"},
+    {"id": "gemini-4-argon", "label": "Gemini 4 Argon (Szybkie rozumowanie frontier 3D)", "vision": True, "supports_effort": True, "execution_scope": "ide_hint", "external_family": "google"},
+    {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen (Projektowanie agentowe CAD 3D)", "vision": True, "supports_effort": True, "execution_scope": "ide_hint", "external_family": "google"},
+    {"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash (Szybki szkic i iteracje)", "vision": True, "supports_effort": True, "execution_scope": "ide_hint", "external_family": "google"},
+    {"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash-Lite (Ultraszybkie poprawki i walidacja)", "vision": True, "supports_effort": False, "execution_scope": "ide_hint", "external_family": "google"},
+    {"id": "claude-mythos-5-2", "label": "Claude Mythos 5.2 (w Antigravity IDE — flagowy 1M kontekst)", "vision": True, "supports_effort": True, "execution_scope": "ide_hint", "external_family": "anthropic"},
+    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5 (w Antigravity IDE — najwyższa precyzja)", "vision": True, "supports_effort": True, "execution_scope": "ide_hint", "external_family": "anthropic"},
+    {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5 (w Antigravity IDE — zbalansowany)", "vision": True, "supports_effort": True, "execution_scope": "ide_hint", "external_family": "anthropic"},
+    {"id": "claude-fable-5-2", "label": "Claude Fable 5.2 (w Antigravity IDE — długie pętle agentowe)", "vision": True, "supports_effort": True, "execution_scope": "ide_hint", "external_family": "anthropic"},
+    {"id": "gpt-6.2-astra", "label": "GPT-6.2 Astra (w Antigravity IDE)", "vision": True, "supports_effort": True, "execution_scope": "ide_hint", "external_family": "openai"},
+    {"id": "gpt-6.2-sol", "label": "GPT-6.2 Sol (w Antigravity IDE — szybki inżynierski)", "vision": True, "supports_effort": True, "execution_scope": "ide_hint", "external_family": "openai"},
+    {"id": "grok-4.7", "label": "Grok 4.7 (w Antigravity IDE — rozumowanie frontier)", "vision": True, "supports_effort": True, "execution_scope": "ide_hint", "external_family": "xai"},
+]
+
+CLAUDE_CLI_MODELS: List[Dict[str, Any]] = [
+    {"id": "sonnet", "label": "Claude Sonnet 5.5 (Alias 'sonnet' — zbalansowany domyślny)", "vision": True, "supports_effort": True},
+    {"id": "opus", "label": "Claude Opus 5.5 (Alias 'opus' — najgłębsze rozumowanie CAD)", "vision": True, "supports_effort": True},
+    {"id": "mythos", "label": "Claude Mythos 5.2 (Alias 'mythos' — flagowy 1M kontekst / CAD)", "vision": True, "supports_effort": True},
+    {"id": "fable", "label": "Claude Fable 5.2 (Alias 'fable' — wieloetapowa inżynieria agentowa)", "vision": True, "supports_effort": True},
+    {"id": "haiku", "label": "Claude Haiku 5.5 (Alias 'haiku' — szybki szkic / krytyk)", "vision": True, "supports_effort": True},
+    {"id": "claude-mythos-5-2", "label": "Claude Mythos 5.2 (claude-mythos-5-2)", "vision": True, "supports_effort": True},
+    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5 (claude-opus-5-5)", "vision": True, "supports_effort": True},
+    {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5 (claude-sonnet-5-5)", "vision": True, "supports_effort": True},
+    {"id": "claude-fable-5-2", "label": "Claude Fable 5.2 (claude-fable-5-2)", "vision": True, "supports_effort": True},
+    {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5 (claude-haiku-5-5)", "vision": True, "supports_effort": True},
+]
+
+CLAUDE_API_MODELS: List[Dict[str, Any]] = [
+    {"id": "claude-mythos-5-2", "label": "Claude Mythos 5.2 (Flagowy 1M Context — najwyższa precyzja)", "vision": True, "supports_effort": True},
+    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5 (1M Context + Adaptive Thinking)", "vision": True, "supports_effort": True},
+    {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5 (Zbalansowany + Extended Thinking)", "vision": True, "supports_effort": True},
+    {"id": "claude-fable-5-2", "label": "Claude Fable 5.2 (Długohoryzontowe rozumowanie CAD)", "vision": True, "supports_effort": True},
+    {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5 (Szybki Vision)", "vision": True, "supports_effort": False},
+    {"id": "claude-sonnet-4-5", "label": "Claude Sonnet 4.5 (Legacy)", "vision": True, "supports_effort": True},
+]
+
+GEMINI_MODELS: List[Dict[str, Any]] = [
+    {"id": "gemini-4-neon", "label": "Gemini 4 Neon (Frontier Inżynieria & Wielokrokowe CAD)", "vision": True, "supports_effort": True},
+    {"id": "gemini-4-carbon", "label": "Gemini 4 Carbon (Głębokie rozumowanie 3D + Vision)", "vision": True, "supports_effort": True},
+    {"id": "gemini-4-argon", "label": "Gemini 4 Argon (Szybkie rozumowanie frontier)", "vision": True, "supports_effort": True},
+    {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen (Codzienne projektowanie agentowe)", "vision": True, "supports_effort": True},
+    {"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash (Szybki produkcyjny Vision + Thinking)", "vision": True, "supports_effort": True},
+    {"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash-Lite (Ultraszybki / lekki)", "vision": True, "supports_effort": False},
+    {"id": "gemini-2.5-pro", "label": "Gemini 2.5 Pro (Legacy)", "vision": True, "supports_effort": True},
+]
+
+OPENAI_MODELS: List[Dict[str, Any]] = [
+    {"id": "gpt-6.2-astra", "label": "GPT-6.2 Astra (Flagowy — złożone konstrukcje CAD i kod)", "vision": True, "supports_effort": True},
+    {"id": "gpt-6.2-sol", "label": "GPT-6.2 Sol (Zbalansowany inżynierski — domyślny)", "vision": True, "supports_effort": True},
+    {"id": "gpt-6.1-sol", "label": "GPT-6.1 Sol (Szybki produkcyjny CAD/JSON)", "vision": True, "supports_effort": True},
+    {"id": "gpt-6.1-terra", "label": "GPT-6.1 Terra (Szybki Vision i ocena rzutów 3D)", "vision": True, "supports_effort": True},
+    {"id": "gpt-6-luna", "label": "GPT-6 Luna (Lekki i szybki)", "vision": True, "supports_effort": False},
+    {"id": "o3", "label": "o3 (Legacy / Wycofywany)", "vision": True, "supports_effort": True},
+    {"id": "gpt-4.1", "label": "GPT-4.1 (Legacy / Wycofywany)", "vision": True, "supports_effort": False},
+]
+
+EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"]
+
+_VALID_PATTERNS = {
+    "solid",
+    "plant_venation",
+    "arboreal_canopy",
+    "bamboo_nodes",
+    "trabecular_bone",
+    "voronoi_truss",
+    "gyroid",
+    "schwarz_p",
+    "schwarz_d",
+    "spinodoid",
+    "auxetic",
+    "honeycomb_diatom",
+    "nautilus_spiral",
+    "euplectella_glass",
+    "bouligand_helicoid",
+    "auto_supreme",
+    "hybrid_mix",
+}
+_VALID_MODES = set(BASE_CONSTRUCTION_MODES) | {"auto_supreme", "hybrid_mix"}
+_VALID_OPT_METHODS = {"simp", "stress_constrained", "bone_remodeling", "sko_tree", "auto_supreme", "hybrid_mix"}
+
+
+def recommend_optimizer_for_character(pattern: str, mode: str, target_sf: float = 2.0) -> str:
+    """Recommend FEM topology optimizer matching biomimetic structure character."""
+    if mode in ("hyper_spatial", "auto_supreme", "hybrid_mix"):
+        return "auto_supreme"
+    if pattern == "auto_supreme":
+        return "auto_supreme"
+    if pattern == "hybrid_mix":
+        return "auto_supreme"
+    if mode in ("openwork_lattice", "double_skin", "geodesic_diagrid"):
+        return "stress_constrained"
+    if mode == "graded_cellular":
+        return "bone_remodeling"
+    if mode in ("ribbed_monocoque", "tension_membrane"):
+        return "sko_tree"
+    if mode == "skeletal_truss":
+        return "stress_constrained" if target_sf >= 2.2 else "sko_tree"
+    if pattern == "trabecular_bone":
+        return "bone_remodeling"
+    if pattern in ("plant_venation", "arboreal_canopy", "bamboo_nodes", "nautilus_spiral") or mode == "exoskeleton_ribs":
+        return "sko_tree"
+    if pattern == "spinodoid":
+        return "bone_remodeling"
+    if pattern in ("gyroid", "schwarz_p", "schwarz_d", "auxetic", "voronoi_truss", "honeycomb_diatom", "euplectella_glass", "bouligand_helicoid"):
+        return "stress_constrained"
+    return "simp" if target_sf < 1.8 else "stress_constrained"
+
+
+def apply_design_preferences(
+    spec: BionicSpec,
+    design_preferences: Optional[Dict[str, Any]],
+) -> BionicSpec:
+    """Enforce upfront user Character-First preferences (character, mode, optimizer, SF, load dir, bbox, material)."""
+    if not design_preferences or not isinstance(design_preferences, dict):
+        return spec
+
+    out = spec.model_copy(deep=True)
+    preserve = bool(design_preferences.get("preserve_character", True))
+
+    target_sf = design_preferences.get("target_safety_factor")
+    if target_sf is None:
+        target_sf = design_preferences.get("safety_factor")
+    if target_sf is not None:
+        try:
+            out.optimizer.target_safety_factor = float(max(1.0, min(5.0, float(target_sf))))
+        except Exception:
+            pass
+
+    if preserve:
+        pat = design_preferences.get("bio_pattern")
+        if isinstance(pat, str):
+            pat_norm = _PATTERN_ALIASES.get(pat, pat)
+            if pat_norm in _VALID_PATTERNS:
+                out.bionic.bio_pattern = pat_norm  # type: ignore[assignment]
+        pat_mix = design_preferences.get("bio_patterns_mix")
+        if isinstance(pat_mix, (list, tuple)):
+            cleaned_mix = [
+                _PATTERN_ALIASES.get(str(x).strip(), str(x).strip())
+                for x in pat_mix
+                if _PATTERN_ALIASES.get(str(x).strip(), str(x).strip()) in _VALID_PATTERNS
+                and _PATTERN_ALIASES.get(str(x).strip(), str(x).strip()) not in ("auto_supreme", "hybrid_mix", "solid")
+            ]
+            out.bionic.bio_patterns_mix = list(dict.fromkeys(cleaned_mix))
+            if len(out.bionic.bio_patterns_mix) >= 2 and out.bionic.bio_pattern != "auto_supreme":
+                out.bionic.bio_pattern = "hybrid_mix"
+        mode = design_preferences.get("construction_mode")
+        if isinstance(mode, str):
+            mode_norm = _CONSTRUCTION_MODE_ALIASES.get(mode.lower().strip(), mode.lower().strip())
+            if mode_norm in _VALID_MODES:
+                out.bionic.construction_mode = mode_norm  # type: ignore[assignment]
+        modes_mix = design_preferences.get("construction_modes_mix")
+        if isinstance(modes_mix, (list, tuple)):
+            base_set = set(BASE_CONSTRUCTION_MODES)
+            cleaned_mm = [
+                _CONSTRUCTION_MODE_ALIASES.get(str(x).lower().strip(), str(x).lower().strip())
+                for x in modes_mix
+                if _CONSTRUCTION_MODE_ALIASES.get(str(x).lower().strip(), str(x).lower().strip()) in base_set
+            ]
+            out.bionic.construction_modes_mix = list(dict.fromkeys(cleaned_mm))
+            if len(out.bionic.construction_modes_mix) >= 2 and out.bionic.construction_mode != "auto_supreme":
+                out.bionic.construction_mode = "hybrid_mix"
+        sf_free = design_preferences.get("spatial_freedom")
+        if sf_free is not None:
+            try:
+                out.bionic.spatial_freedom = float(max(0.0, min(1.0, float(sf_free))))
+            except Exception:
+                pass
+        b_flair = design_preferences.get("bionic_flair")
+        if b_flair is not None:
+            try:
+                out.bionic.bionic_flair = float(max(0.0, min(1.0, float(b_flair))))
+            except Exception:
+                pass
+        nozzle_pref = design_preferences.get("nozzle_mm")
+        if nozzle_pref is not None:
+            try:
+                out.bionic.nozzle_mm = float(max(0.15, min(2.0, float(nozzle_pref))))
+            except Exception:
+                pass
+        scope_pref = design_preferences.get("design_scope")
+        if isinstance(scope_pref, str) and scope_pref.strip() in ("conceptual", "print_3d"):
+            out.bionic.design_scope = scope_pref.strip()  # type: ignore[assignment]
+        psm_pref = design_preferences.get("print_structure_mode")
+        if isinstance(psm_pref, str) and psm_pref.strip() in (
+            "auto",
+            "solid_slicer",
+            "bionic_infill",
+            "hollow_shell",
+            "formwork_fill",
+        ):
+            psm_clean = psm_pref.strip()
+            out.bionic.print_structure_mode = psm_clean  # type: ignore[assignment]
+            if psm_clean == "formwork_fill":
+                out.bionic.design_scope = "print_3d"
+                out.bionic.formwork.enabled = True
+            elif psm_clean != "auto":
+                out.bionic.design_scope = "print_3d"
+        if "min_wall_mm" in design_preferences:
+            mw_pref = design_preferences.get("min_wall_mm")
+            if mw_pref is None:
+                out.bionic.min_wall_mm = None
+            else:
+                try:
+                    out.bionic.min_wall_mm = float(max(0.4, min(20.0, float(mw_pref))))
+                except Exception:
+                    pass
+        por = design_preferences.get("trabecular_porosity")
+        if por is not None:
+            try:
+                out.bionic.trabecular_porosity = float(max(0.0, min(0.85, float(por))))
+            except Exception:
+                pass
+        sc = design_preferences.get("trabecular_scale_mm")
+        if sc is not None:
+            try:
+                out.bionic.trabecular_scale_mm = float(max(4.0, min(80.0, float(sc))))
+            except Exception:
+                pass
+
+    opt_m = design_preferences.get("optimizer_method")
+    if isinstance(opt_m, str):
+        if opt_m == "auto":
+            out.optimizer.method = recommend_optimizer_for_character(  # type: ignore[assignment]
+                out.bionic.bio_pattern,
+                out.bionic.construction_mode,
+                out.optimizer.target_safety_factor,
+            )
+        elif opt_m in _VALID_OPT_METHODS:
+            out.optimizer.method = opt_m  # type: ignore[assignment]
+    opt_mix = design_preferences.get("optimizer_methods_mix") or design_preferences.get("methods_mix")
+    if isinstance(opt_mix, (list, tuple)):
+        cleaned_om = [
+            str(x).strip()
+            for x in opt_mix
+            if str(x).strip() in ("simp", "stress_constrained", "bone_remodeling", "sko_tree")
+        ]
+        out.optimizer.methods_mix = list(dict.fromkeys(cleaned_om))
+        if len(out.optimizer.methods_mix) >= 2 and out.optimizer.method != "auto_supreme":
+            out.optimizer.method = "hybrid_mix"
+
+    load_mode = design_preferences.get("primary_load_mode")
+    if isinstance(load_mode, str) and load_mode in ("auto", "custom"):
+        out.loads.primary_load_mode = load_mode  # type: ignore[assignment]
+    load_dir = design_preferences.get("primary_load_dir")
+    if isinstance(load_dir, (list, tuple)) and len(load_dir) == 3:
+        try:
+            vec = (float(load_dir[0]), float(load_dir[1]), float(load_dir[2]))
+            if abs(vec[0]) + abs(vec[1]) + abs(vec[2]) > 1e-4:
+                out.loads.primary_load_dir = vec
+        except Exception:
+            pass
+
+    mat_id = design_preferences.get("material")
+    if design_preferences.get("apply_material", True) and isinstance(mat_id, str) and mat_id in MATERIALS:
+        out.material = mat_id
+        out.print_material = mat_id
+
+    bbox = design_preferences.get("bounding_box_mm")
+    if isinstance(bbox, (list, tuple)) and len(bbox) == 3 and design_preferences.get("apply_dimensions", False):
+        try:
+            tb = (float(bbox[0]), float(bbox[1]), float(bbox[2]))
+            if all(15.0 <= v <= 20000.0 for v in tb):
+                cb = out.bounding_box_mm
+                if any(abs(tb[i] - cb[i]) > 2.0 for i in range(3)):
+                    out = rescale_spec_geometry(out, target_size_mm=tb, preserve_bolt_holes=True)
+        except Exception:
+            pass
+
+    return out
+
+
+def format_design_preferences_prompt(
+    design_preferences: Optional[Dict[str, Any]],
+    user_prompt: str = "",
+) -> str:
+    """Format Character-First user preferences into an unambiguous instruction block for AI architects/builders."""
+    if not design_preferences or not isinstance(design_preferences, dict):
+        return ""
+    lines = ["\nWYBRANY PRZED OPTYMALIZACJĄ CHARAKTER KONSTRUKCJI (OBOWIĄZKOWY):"]
+    if design_preferences.get("bio_pattern"):
+        lines.append(f"- Wzór bioniczny `bionic.bio_pattern`: `{design_preferences['bio_pattern']}`")
+    if design_preferences.get("bio_patterns_mix"):
+        lines.append(f"- Mieszanka wzorców bionicznych `bionic.bio_patterns_mix`: `{design_preferences['bio_patterns_mix']}`")
+    if design_preferences.get("construction_mode"):
+        lines.append(f"- Tryb konstrukcji `bionic.construction_mode`: `{design_preferences['construction_mode']}`")
+    if design_preferences.get("construction_modes_mix"):
+        lines.append(f"- Mieszanka form konstrukcyjnych `bionic.construction_modes_mix`: `{design_preferences['construction_modes_mix']}`")
+    if design_preferences.get("spatial_freedom") is not None and float(design_preferences.get("spatial_freedom") or 0.0) > 0.01:
+        sf_val = float(design_preferences["spatial_freedom"])
+        flair_hint = float(design_preferences.get("bionic_flair") if design_preferences.get("bionic_flair") is not None else 0.55)
+        lines.append(f"- Poziom ekspansji przestrzennej `bionic.spatial_freedom`: `{sf_val:.2f}`")
+        if sf_val >= 0.30 or (sf_val >= 0.15 and flair_hint >= 0.75) or design_preferences.get("construction_mode") == "hyper_spatial":
+            lines.append(
+                "- TRYB WYMUSZONEJ STRUKTURY PRZESTRZENNEJ 3D (POZA STANDARDEM): przełam klasyczne sylwetki (np. proste 4 pionowe słupki/nogi, płaskie płyty lub symetryczne klatki). "
+                "Zaprojektuj niekonwencjonalny, trójwymiarowy ustrój z zewnętrznymi łukami oporowymi (flying buttresses), "
+                "skrętno-diagonalnymi kratownicami przestrzennymi, wielopłaszczyznowymi zastrzałami lub pętlą ciągłą (loop frame), "
+                "zachowując 1 spójną bryłę, czystą strefę funkcjonalną A-Surface oraz prześwity."
+            )
+    elif design_preferences.get("construction_mode") == "hyper_spatial":
+        lines.append(
+            "- TRYB HIPER-PRZESTRZENNY (`hyper_spatial`): zaprojektuj śmiałą, trójwymiarową egzoklatkę i latające przypory wykraczające poza klasyczny obrys, "
+            "z zachowaniem 1 spójnej bryły i czystej strefy kontaktu użytkownika."
+        )
+    if design_preferences.get("bionic_flair") is not None:
+        try:
+            fl_val = float(design_preferences["bionic_flair"])
+        except (TypeError, ValueError):
+            fl_val = 0.55
+        fl_val = max(0.0, min(1.0, fl_val))
+        lines.append(f"- Poziom ekspresji bionicznej `bionic.bionic_flair`: `{fl_val:.2f}`")
+        if fl_val <= 0.30:
+            lines.append(
+                "- STYL POWŚCIĄGLIWY CAD (`bionic_flair <= 0.30`): czyste, stonowane, funkcjonalne linie bez zbędnych ozdobników rzeźbiarskich."
+            )
+        elif fl_val >= 0.71:
+            lines.append(
+                "- TRYB AWANGARDY ORGANICZNEJ (`bionic_flair >= 0.71` — styl Gaudí / Calatrava / Neri Oxman): "
+                "przełam zachowawcze, ortogonalne i symetryczne schematy (ZAKAZ banalnych 4 równych słupków narożnych, płaskich klocowatych płyt czy doklejanych osobnych brył)! "
+                "Zastosuj uniwersalną hierarchię rozgałęzień wg przepływu sił (Prawo Murraya / dendryty / korzenie / kość beleczkowa): główne ścieżki obciążeń buduj jako wyraźnie "
+                "masywniejszy rdzeń/pień lub asymetryczną podporę główną rozgałęziającą się kaskadowo (np. układ centralny rozgałęziony, trójnóg, 5 asymetrycznych korzeni, wspornik ślimakowy "
+                "lub pętla ciągła) na smuklejsze gałęzie stabilizujące ze zbieżnością przekroju `radius_start -> radius_end`. "
+                "Zapewnij ciągłość topologiczną jednego organizmu (wszystkie wysięgniki, uchwyty czy zwieńczenia wyrastają płynnie z głównych krzywych nośnych), "
+                "utrzymuj 20–28 płynnych krzywych `OrganicStroke` (`spine` + `plate` + `cutout`), cienką strefę interfejsu funkcjonalnego A-surface oraz maksymalne otwarcie stref niskich naprężeń "
+                "na ażury, żebra B-surface i wycięcia (`cutout`/`keep_out`), BEZ zalewania bryły przez `mode_hint: \"solid_shell\"`."
+            )
+        else:
+            lines.append(
+                "- STYL RZEŹBIARSKIEJ BIONIKI (`bionic_flair 0.31–0.70`): wyraziste łuki nośne, rozgałęzienia organiczne i czytelne żebra unerwienia B-surface (16–22 krzywe `OrganicStroke`)."
+            )
+    if design_preferences.get("optimizer_method"):
+        lines.append(f"- Algorytm MES `optimizer.method`: `{design_preferences['optimizer_method']}`")
+    if design_preferences.get("optimizer_methods_mix") or design_preferences.get("methods_mix"):
+        lines.append(
+            f"- Mieszanka metod MES `optimizer.methods_mix`: `{design_preferences.get('optimizer_methods_mix') or design_preferences.get('methods_mix')}`"
+        )
+    if design_preferences.get("target_safety_factor") is not None:
+        lines.append(f"- Docelowy współczynnik bezpieczeństwa `optimizer.target_safety_factor`: `{design_preferences['target_safety_factor']}`")
+    if design_preferences.get("primary_load_mode"):
+        lines.append(
+            f"- Tryb głównego obciążenia `loads.primary_load_mode`: `{design_preferences['primary_load_mode']}`"
+            + (f", kierunek `primary_load_dir`: {design_preferences.get('primary_load_dir')}" if design_preferences.get("primary_load_dir") else "")
+        )
+    if design_preferences.get("apply_material", True) and design_preferences.get("material"):
+        lines.append(f"- Materiał `material`: `{design_preferences['material']}`")
+    else:
+        lines.append("- Materiał `material`: dobierz najbardziej odpowiedni materiał z bazy `MATERIALS` dla projektowanego obiektu (nie narzucono materiału z UI).")
+    if design_preferences.get("design_scope"):
+        lines.append(f"- Zakres projektowania `bionic.design_scope`: `{design_preferences['design_scope']}`")
+    if design_preferences.get("print_structure_mode"):
+        lines.append(f"- Strategia druku 3D `bionic.print_structure_mode`: `{design_preferences['print_structure_mode']}`")
+    if design_preferences.get("apply_dimensions", False) and design_preferences.get("bounding_box_mm"):
+        lines.append(f"- Gabaryt bazowy `bounding_box_mm`: {design_preferences['bounding_box_mm']} mm")
+    else:
+        lines.append("- Gabaryt `bounding_box_mm`: dobierz realistyczne wymiary i proporcje [mm] odpowiednie do opisu/referencji projektu.")
+    lines.append(
+        "- Najpierw uszanuj ten charakter struktury oraz kierunek siły, a strefy `anchor`/`load`/`keep_out`/`strokes` zaprojektuj tak, "
+        "aby dwuskalowy solver MES od początku zoptymalizował konstrukcję pod ten właśnie ustrój nośny."
+    )
+    p_low = (user_prompt or "").lower()
+    is_furniture = bool(
+        re.search(r"(krzes|fotel|chair|seat|siedzisk|st[oó]l|biurk|sofa|taboret|[lł]aw)", p_low)
+    )
+    if is_furniture:
+        lines.append(
+            "- ZASADA ERGONOMICZNEJ POWIERZCHNI A-SURFACE I POLOTU BIONICZNEGO (dla mebli i obiektów `organic_sculpt`): "
+            "wybrany wzór bioniczny i forma konstrukcyjna determinują odważny, rzeźbiarski ustrój nośny (16–24 krzywych `OrganicStroke`: "
+            "nieszablonowa podstawa jak centralny rozgałęziony pień lub 3–5 asymetrycznych korzeni o średnicy dobranej do docisku zamiast 4 zwykłych nóg narożnych, "
+            "sklepienia arborealne lub łuki kateneralne pod siedziskiem, przypory Nautilusa, wycięcia ażurowe oraz żebra unerwienia wyłącznie na rewersie B-Surface `+Y` i spodzie). "
+            "Strefy styku z ciałem użytkownika (A-Surface) utrzymuj jako cienką, zwężającą się ku górze, gładką powłokę (`kind: \"plate\"`, `flatten_z` ~`0.055–0.072`), "
+            "bez guzów i klockowatych zgrubień.\n"
+        )
+    return "\n".join(lines)
+
+
+class AIRouter:
+    """Routes design prompts & multimodal review across Antigravity Bridge, Claude CLI/API, Gemini, OpenAI, Ollama & Synthesizer."""
+
+    def __init__(self, workspace_dir: Path) -> None:
+        self.workspace_dir = workspace_dir
+        self.inbox_dir = workspace_dir / "workspace" / "ai_inbox"
+        self.inbox_dir.mkdir(parents=True, exist_ok=True)
+        self.active_task_path = self.inbox_dir / "active_task.json"
+        self._task_lock = threading.RLock()
+        self.gemini_bin = self._find_bin("gemini", [str(Path.home() / ".npm-global" / "bin" / "gemini")])
+        self.claude_bin = self._find_bin("claude", [str(Path.home() / ".local" / "bin" / "claude")])
+        self.ollama_bin = self._find_bin("ollama", ["/usr/local/bin/ollama", "/usr/bin/ollama"])
+        self.agy_bin = self._find_bin("agy", [str(Path.home() / ".local" / "bin" / "agy")])
+
+    @staticmethod
+    def _find_bin(name: str, extra_paths: List[str]) -> Optional[str]:
+        found = shutil.which(name)
+        if found:
+            return found
+        for p in extra_paths:
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                return p
+        return None
+
+    @staticmethod
+    def _has_antigravity_sdk() -> bool:
+        try:
+            __import__("google.antigravity")
+            return True
+        except Exception:
+            return False
+
+    def _is_gemini_api_or_vertex(self) -> bool:
+        """Allow Gemini CLI only with developer API/Vertex credentials (avoid consumer OAuth ToS issues)."""
+        return bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_GENAI_USE_VERTEXAI"))
+
+    @staticmethod
+    def _is_vision_ollama(model_name: str) -> bool:
+        ml = model_name.lower()
+        return any(k in ml for k in ("vl", "vision", "llava", "minicpm", "gemma3", "pixtral", "moondream", "qwen2.5vl", "qwen3-vl"))
+
+    def get_status(self) -> Dict[str, Any]:
+        """Return available AI providers with full model catalogs, vision flags, and effort options."""
+        ollama_raw: List[str] = []
+        try:
+            resp = httpx.get("http://127.0.0.1:11434/api/tags", timeout=1.5)
+            if resp.status_code == 200:
+                ollama_raw = [
+                    m["name"]
+                    for m in resp.json().get("models", [])
+                    if not any(
+                        k in str(m.get("name") or "").lower()
+                        for k in ("embed", "bge-", "nomic-embed", "mxbai", "arctic-embed", "all-minilm")
+                    )
+                ]
+        except Exception:
+            pass
+
+        preferred_ollama = [
+            "qwen2.5:14b-instruct-q4_K_M",
+            "SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M",
+            "qwen3:8b",
+            "qwen2.5-coder:7b-instruct-q4_K_M",
+            "qwen3:4b-instruct-2507-q4_K_M",
+            "SpeakLeash/bielik-4.5b-v3.0-instruct:Q8_0",
+        ]
+        default_ollama = next((m for m in preferred_ollama if m in ollama_raw), ollama_raw[0] if ollama_raw else "")
+        ollama_models = [
+            {
+                "id": m,
+                "label": f"{m}{' [Vision]' if self._is_vision_ollama(m) else ''}",
+                "vision": self._is_vision_ollama(m),
+                "supports_effort": True,
+            }
+            for m in ollama_raw
+        ]
+
+        anthropic_key = bool(os.getenv("ANTHROPIC_API_KEY"))
+        gemini_key = bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_GENAI_USE_VERTEXAI"))
+        openai_key = bool(os.getenv("OPENAI_API_KEY"))
+        claude_cli_ready = self.claude_bin is not None
+        gemini_cli_api_ready = self.gemini_bin is not None and self._is_gemini_api_or_vertex()
+        agy_direct = (self.agy_bin is not None) or self._has_antigravity_sdk()
+
+        pending_task = self.get_pending_task()
+        pending_summary = None
+        last_summary = None
+        if pending_task:
+            raw_prompt = str(pending_task.get("prompt") or "").strip()
+            short_prompt = (raw_prompt[:137] + "...") if len(raw_prompt) > 140 else raw_prompt
+            st_val = pending_task.get("status")
+            if st_val in ("pending", "in_progress"):
+                pending_summary = {
+                    "task_id": pending_task.get("task_id"),
+                    "status": st_val,
+                    "task_type": pending_task.get("task_type") or "design",
+                    "refine": bool(pending_task.get("refine")),
+                    "prompt": short_prompt,
+                    "target_model": pending_task.get("target_model"),
+                    "effort": pending_task.get("effort"),
+                    "max_iterations": pending_task.get("max_iterations"),
+                    "created_at": pending_task.get("created_at"),
+                    "created_epoch": pending_task.get("created_epoch"),
+                    "claimed_at": pending_task.get("claimed_at"),
+                    "claimed_epoch": pending_task.get("claimed_epoch"),
+                    "reference_count": int(
+                        pending_task.get("reference_count")
+                        if pending_task.get("reference_count") is not None
+                        else len(pending_task.get("reference_images") or [])
+                    ),
+                    "inbox_file": "workspace/ai_inbox/active_task.json",
+                }
+            elif st_val in ("completed", "cancelled", "failed"):
+                last_summary = {
+                    "task_id": pending_task.get("task_id"),
+                    "status": st_val,
+                    "refine": bool(pending_task.get("refine")),
+                    "prompt": short_prompt,
+                    "completed_at": pending_task.get("completed_at"),
+                    "completed_epoch": pending_task.get("completed_epoch"),
+                    "completion_notes": str(pending_task.get("completion_notes") or "").strip(),
+                    "completed_by": pending_task.get("completed_by") or pending_task.get("claimed_by") or "Antigravity",
+                }
+
+        providers = [
+            {
+                "id": "antigravity_mcp",
+                "name": (
+                    "Antigravity IDE / SDK + MCP (Wybór modelu, podagenci i rzut 3D)"
+                    if agy_direct
+                    else "Antigravity IDE MCP (Skrzynka Zadań + Podagenci Pro/Flash + Rzut 3D)"
+                ),
+                "available": True,
+                "direct_cli_available": agy_direct,
+                "models": ANTIGRAVITY_MODELS,
+                "default_model": "auto_hybrid",
+                "efforts": EFFORT_LEVELS,
+                "supports_vision": True,
+                "supports_custom_model": True,
+                "inbox_path": str(self.inbox_dir),
+                "tier": "antigravity",
+                "execution_mode": "direct_cli" if agy_direct else "ide_hint_only",
+                "execution_badge": "CLI/SDK aktywne" if agy_direct else "Wskazówka IDE",
+                "api_key_env": None,
+                "notes": (
+                    "Wysyła zadanie (prompt, zdjęcia/klatki wideo, docelowy model Antigravity, effort i liczbę iteracji) "
+                    "do skrzynki MCP `biotopo-studio` lub bezpośrednio do `agy`/SDK, jeśli jest w PATH."
+                ),
+            },
+            {
+                "id": "claude_cli",
+                "name": (
+                    "Claude Code CLI ('claude -p' + wybór --model i --effort)"
+                    if claude_cli_ready
+                    else "Claude Code CLI (nie znaleziono 'claude')"
+                ),
+                "available": claude_cli_ready,
+                "binary": self.claude_bin,
+                "models": CLAUDE_CLI_MODELS,
+                "default_model": "sonnet",
+                "efforts": EFFORT_LEVELS,
+                "supports_vision": True,
+                "supports_custom_model": True,
+                "tier": "subscription",
+                "execution_mode": "direct_cli" if claude_cli_ready else "unavailable",
+                "execution_badge": "CLI aktywne" if claude_cli_ready else "Brak CLI",
+                "api_key_env": None,
+            },
+            {
+                "id": "ollama_local",
+                "name": "Lokalny Ollama (RTX 3060 / Offline — 0 zł)",
+                "available": len(ollama_models) > 0,
+                "models": ollama_models,
+                "default_model": default_ollama,
+                "efforts": ["low", "medium", "high", "xhigh"],
+                "supports_vision": any(m["vision"] for m in ollama_models),
+                "supports_custom_model": True,
+                "tier": "local_gpu",
+                "execution_mode": "local_gpu" if len(ollama_models) > 0 else "unavailable",
+                "execution_badge": "Lokalny GPU" if len(ollama_models) > 0 else "Brak modeli",
+                "api_key_env": None,
+            },
+            {
+                "id": "gemini_api",
+                "name": "Google Gemini API (GEMINI_API_KEY — Vision + Thinking)",
+                "available": gemini_key,
+                "models": GEMINI_MODELS,
+                "default_model": os.getenv("GEMINI_MODEL", "gemini-4-carbon"),
+                "efforts": EFFORT_LEVELS,
+                "supports_vision": True,
+                "supports_custom_model": True,
+                "tier": "paid_api",
+                "execution_mode": "direct_api" if gemini_key else "missing_api_key",
+                "execution_badge": "Aktywne API" if gemini_key else "Brak klucza API",
+                "api_key_env": "GEMINI_API_KEY",
+            },
+            {
+                "id": "claude_api",
+                "name": "Claude Anthropic API (ANTHROPIC_API_KEY — Vision + Thinking)",
+                "available": anthropic_key,
+                "models": CLAUDE_API_MODELS,
+                "default_model": os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5"),
+                "efforts": EFFORT_LEVELS,
+                "supports_vision": True,
+                "supports_custom_model": True,
+                "tier": "paid_api",
+                "execution_mode": "direct_api" if anthropic_key else "missing_api_key",
+                "execution_badge": "Aktywne API" if anthropic_key else "Brak klucza API",
+                "api_key_env": "ANTHROPIC_API_KEY",
+            },
+            {
+                "id": "openai_api",
+                "name": "OpenAI API (OPENAI_API_KEY — GPT-6.2 Astra / Sol)",
+                "available": openai_key,
+                "models": OPENAI_MODELS,
+                "default_model": os.getenv("OPENAI_MODEL", "gpt-6.2-sol"),
+                "efforts": ["low", "medium", "high", "xhigh"],
+                "supports_vision": True,
+                "supports_custom_model": True,
+                "tier": "paid_api",
+                "execution_mode": "direct_api" if openai_key else "missing_api_key",
+                "execution_badge": "Aktywne API" if openai_key else "Brak klucza API",
+                "api_key_env": "OPENAI_API_KEY",
+            },
+            {
+                "id": "gemini_cli",
+                "name": (
+                    "Gemini CLI (tylko GEMINI_API_KEY / Vertex + flaga -m)"
+                    if gemini_cli_api_ready
+                    else "Gemini CLI (wyłączone dla OAuth — użyj Antigravity MCP lub GEMINI_API_KEY)"
+                ),
+                "available": gemini_cli_api_ready,
+                "binary": self.gemini_bin,
+                "models": GEMINI_MODELS,
+                "default_model": "gemini-3.8-flash",
+                "efforts": ["low", "medium", "high"],
+                "supports_vision": False,
+                "supports_custom_model": True,
+                "tier": "paid_api",
+                "execution_mode": "direct_cli" if gemini_cli_api_ready else "unavailable",
+                "execution_badge": "CLI + API Key" if gemini_cli_api_ready else "Wyłączone",
+                "api_key_env": "GEMINI_API_KEY",
+            },
+            {
+                "id": "heuristic_bionic",
+                "name": "Natychmiastowy Syntezator Bioniczny (Offline / Szablonowy)",
+                "available": True,
+                "models": [{"id": "rule_v2", "label": "Regułowy Syntezator Bioniczny v2", "vision": False, "supports_effort": False}],
+                "default_model": "rule_v2",
+                "efforts": [],
+                "supports_vision": False,
+                "supports_custom_model": False,
+                "tier": "instant",
+                "execution_mode": "offline_heuristic",
+                "execution_badge": "Offline",
+                "api_key_env": None,
+            },
+        ]
+
+        default_provider = (
+            "claude_cli"
+            if claude_cli_ready
+            else (
+                "ollama_local"
+                if ollama_models
+                else ("gemini_api" if gemini_key else ("claude_api" if anthropic_key else "antigravity_mcp"))
+            )
+        )
+        return {
+            "providers": providers,
+            "default_provider": default_provider,
+            "efforts": EFFORT_LEVELS,
+            "pending_antigravity_task": pending_summary,
+            "last_antigravity_task": last_summary,
+        }
+
+    @staticmethod
+    def _normalize_provider(provider: str) -> str:
+        aliases = {
+            "subscription_bridge": "antigravity_mcp",
+            "cloud_api_fallback": "gemini_api" if os.getenv("GEMINI_API_KEY") else (
+                "claude_api" if os.getenv("ANTHROPIC_API_KEY") else (
+                    "openai_api" if os.getenv("OPENAI_API_KEY") else "gemini_api"
+                )
+            ),
+        }
+        return aliases.get(provider, provider)
+
+    @staticmethod
+    def _atomic_write_text(path: Path, text: str) -> None:
+        tmp_path = path.with_suffix(path.suffix + f".tmp.{os.getpid()}.{threading.get_ident()}")
+        tmp_path.write_text(text, encoding="utf-8")
+        os.replace(tmp_path, path)
+
+    def dispatch_antigravity_task(
+        self,
+        user_prompt: str,
+        model_name: Optional[str] = "auto_hybrid",
+        effort: str = "xhigh",
+        max_iterations: int = 3,
+        force_full_iterations: bool = True,
+        refine: bool = False,
+        current_spec: Optional[BionicSpec] = None,
+        reference_images: Optional[List[str]] = None,
+        current_render_path: Optional[str] = None,
+        critic_model: Optional[str] = None,
+        critic_provider: Optional[str] = None,
+        design_preferences: Optional[Dict[str, Any]] = None,
+        task_type: str = "design",
+        critic_context: Optional[Dict[str, Any]] = None,
+        target_assistant: str = "antigravity",
+    ) -> Dict[str, Any]:
+        """Persist a rich task packet for Antigravity IDE / external AI assistants (OpenClaw, etc.)."""
+        task_id = f"ag_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+        target_name = str(target_assistant or "antigravity").strip() or "antigravity"
+        packet_text = self.build_subscription_prompt_packet(
+            user_prompt=user_prompt,
+            current_spec=current_spec if refine else None,
+            refine=refine,
+            target_model=model_name,
+            effort=effort,
+            max_iterations=max_iterations,
+            reference_images=reference_images,
+            current_render_path=current_render_path,
+            design_preferences=design_preferences,
+        )
+        task_payload = {
+            "task_id": task_id,
+            "task_type": task_type,
+            "target_assistant": target_name,
+            "status": "pending",
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "created_epoch": time.time(),
+            "prompt": user_prompt,
+            "refine": refine,
+            "target_model": model_name or "auto_hybrid",
+            "critic_provider": critic_provider or "antigravity_mcp",
+            "critic_model": critic_model or model_name or "auto_hybrid",
+            "effort": effort,
+            "max_iterations": int(max(1, min(8, max_iterations))),
+            "force_full_iterations": bool(force_full_iterations),
+            "design_preferences": dict(design_preferences) if design_preferences else None,
+            "reference_images": list(reference_images or []),
+            "reference_count": len(reference_images or []),
+            "current_render_path": current_render_path,
+            "current_spec": current_spec.model_dump() if ((refine or task_type == "critic_review") and current_spec is not None) else None,
+            "critic_context": dict(critic_context) if critic_context else None,
+            "prompt_packet": packet_text,
+        }
+        with self._task_lock:
+            self._atomic_write_text(self.active_task_path, json.dumps(task_payload, indent=2, ensure_ascii=False))
+            self._atomic_write_text(self.inbox_dir / "active_task.md", packet_text)
+        return task_payload
+
+    def get_pending_task(self) -> Optional[Dict[str, Any]]:
+        with self._task_lock:
+            if not self.active_task_path.exists():
+                return None
+            try:
+                return json.loads(self.active_task_path.read_text(encoding="utf-8"))
+            except Exception:
+                return None
+
+    def claim_pending_task(self, assistant_name: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Marks a 'pending' inbox task as 'in_progress' when picked up by an AI assistant."""
+        with self._task_lock:
+            task = self.get_pending_task()
+            if not task:
+                return None
+            if task.get("status") == "pending":
+                task["status"] = "in_progress"
+                task["claimed_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                task["claimed_epoch"] = time.time()
+                if assistant_name and str(assistant_name).strip():
+                    task["claimed_by"] = str(assistant_name).strip()
+                self._atomic_write_text(self.active_task_path, json.dumps(task, indent=2, ensure_ascii=False))
+            return task
+
+    def complete_pending_task(
+        self,
+        status: str = "completed",
+        notes: str = "",
+        critic_review: Optional[Dict[str, Any]] = None,
+        assistant_name: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        with self._task_lock:
+            task = self.get_pending_task()
+            if not task:
+                return None
+            task["status"] = status
+            task["completed_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            task["completed_epoch"] = time.time()
+            if assistant_name and str(assistant_name).strip():
+                task["completed_by"] = str(assistant_name).strip()
+            if notes:
+                task["completion_notes"] = notes
+            if critic_review is not None:
+                task["critic_review"] = dict(critic_review)
+            self._atomic_write_text(self.active_task_path, json.dumps(task, indent=2, ensure_ascii=False))
+            return task
+
+    def build_subscription_prompt_packet(
+        self,
+        user_prompt: str,
+        current_spec: Optional[BionicSpec] = None,
+        refine: bool = False,
+        target_model: Optional[str] = None,
+        effort: str = "high",
+        max_iterations: int = 3,
+        reference_images: Optional[List[str]] = None,
+        current_render_path: Optional[str] = None,
+        design_preferences: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Create a self-contained multimodal + iterative prompt packet for Antigravity, Claude, or Web Chats."""
+        ctx = ""
+        if refine and current_spec is not None:
+            ctx = (
+                f"\nTRYB MODYFIKACJI istniejącego projektu. Aktualny JSON `BionicSpec`:\n"
+                f"{current_spec.model_dump_json(indent=2)}\n"
+            )
+        else:
+            ctx = "\nTRYB NOWEGO PROJEKTU: zaprojektuj geometrię całkowicie od zera.\n"
+
+        pref_note = format_design_preferences_prompt(design_preferences, user_prompt=user_prompt)
+
+        media_note = ""
+        if reference_images or current_render_path:
+            lines = ["\nPLIKI WIZUALNE DO ANALIZY (otwórz narzędziem do podglądu obrazów / vision):"]
+            for idx, p in enumerate(reference_images or [], 1):
+                lines.append(f"- Referencja użytkownika #{idx}: {p}")
+            if current_render_path:
+                lines.append(f"- Aktualny rzut 3D (4 widoki): {current_render_path}")
+            media_note = "\n".join(lines) + "\n"
+
+        workflow_note = (
+            f"\nKONFIGURACJA PRACY ITERACYJNEJ:\n"
+            f"- Docelowy model / strategia: {target_model or 'auto_hybrid'} | Poziom myślenia: {effort} | Liczba iteracji: {max_iterations}\n"
+            f"- Jeśli pracujesz w Antigravity z MCP `biotopo-studio`: użyj podagentów (`pro` jako Architekt/Krytyk wizualny i `flash` do wywołań `biotopo_validate_spec` / `biotopo_run_stage`), "
+            f"po każdym etapie wywołuj `biotopo_render_preview()`, oceniaj rzuty Przód/Bok/Góra/Izometria i poprawiaj model przez `biotopo_patch_spec` aż do osiągnięcia kryteriów!\n"
+        )
+
+        return (
+            f"{SYSTEM_PROMPT}\n"
+            f"{pref_note}"
+            f"{ctx}"
+            f"{media_note}"
+            f"{workflow_note}\n"
+            f"ZADANIE PROJEKTOWE UŻYTKOWNIKA:\n{user_prompt}\n\n"
+            f"Odpowiedz wyłącznie czystym kodem JSON zgodnym ze schematem BionicSpec (lub wykonaj bezpośrednio w BioTopo MCP)."
+        )
+
+    def prepare_subscription_packet(
+        self,
+        user_prompt: str,
+        current_spec: Optional[BionicSpec] = None,
+        refine: bool = False,
+    ) -> str:
+        """Backwards-compatible alias for `build_subscription_prompt_packet`."""
+        return self.build_subscription_prompt_packet(user_prompt, current_spec=current_spec, refine=refine)
+
+    @staticmethod
+    def _encode_image_b64(path_str: str, max_dim: int = 896) -> Optional[Tuple[str, str]]:
+        """Load local image as compact RGB PNG base64 for multimodal LLM APIs."""
+        try:
+            from io import BytesIO
+            from PIL import Image
+
+            p = Path(path_str)
+            if not p.exists():
+                return None
+            with Image.open(p) as img:
+                rgb = img.convert("RGB")
+                if max(rgb.size) > max_dim:
+                    rgb.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+                buf = BytesIO()
+                rgb.save(buf, format="PNG", optimize=True)
+                return "image/png", base64.b64encode(buf.getvalue()).decode("ascii")
+        except Exception:
+            return None
+
+    def call_model(
+        self,
+        prompt: str,
+        provider: str,
+        model_name: Optional[str] = None,
+        effort: str = "high",
+        image_paths: Optional[List[str]] = None,
+        json_mode: bool = False,
+        system_prompt: Optional[str] = None,
+        timeout_sec: float = 120.0,
+    ) -> str:
+        """Unified completion dispatcher supporting model choice, effort/thinking & multimodal image paths."""
+        norm_prov = self._normalize_provider(provider)
+        eff = effort if effort in EFFORT_LEVELS else "high"
+        full_prompt = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
+        imgs = [p for p in (image_paths or []) if p and Path(p).exists()]
+
+        if norm_prov == "ollama_local":
+            model = model_name or "qwen3:4b-instruct-2507-q4_K_M"
+            return self._call_ollama(full_prompt, model, effort=eff, image_paths=imgs, json_mode=json_mode, timeout_sec=timeout_sec)
+
+        if norm_prov == "claude_cli":
+            if not self.claude_bin:
+                raise RuntimeError("Nie znaleziono binarnego pliku `claude`.")
+            model = (model_name or "sonnet").strip()
+            cmd = [self.claude_bin, "-p"]
+            if model and model != "default":
+                cmd.extend(["--model", model])
+            if eff in ("low", "medium", "high", "xhigh", "max"):
+                cmd.extend(["--effort", eff])
+            if system_prompt:
+                cmd.extend(["--append-system-prompt", system_prompt])
+            if imgs:
+                raw_dirs = list(dict.fromkeys(str(Path(p).resolve().parent) for p in imgs))
+                render_dirs = [d for d in raw_dirs if "renders" in Path(d).parts or "outputs" in Path(d).parts]
+                other_dirs = [d for d in raw_dirs if d not in render_dirs]
+                for d in render_dirs + other_dirs:
+                    cmd.extend(["--add-dir", d])
+                cmd.extend(["--allowedTools", "Read"])
+                img_list = "\n".join(f"- {p}" for p in imgs)
+                prompt_with_imgs = (
+                    f"MASZ ZAŁĄCZONE OBRAZY/KLATKI REFERENCYJNE ORAZ/LUB PODGLĄDY 3D NA DYSKU — PRZECZYTAJ JE NARZĘDZIEM Read ZANIM ODPOWIESZ:\n"
+                    f"{img_list}\n\n{prompt}"
+                )
+            else:
+                prompt_with_imgs = prompt
+            cmd.append(prompt_with_imgs)
+            return self._call_cli(cmd, timeout_sec=max(90.0, timeout_sec))
+
+        if norm_prov == "claude_api":
+            model = model_name or os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+            return self._call_anthropic_api(full_prompt, model=model, effort=eff, image_paths=imgs, timeout_sec=timeout_sec)
+
+        if norm_prov == "gemini_api":
+            model = model_name or os.getenv("GEMINI_MODEL", "gemini-4-carbon")
+            return self._call_gemini_api(full_prompt, model=model, effort=eff, image_paths=imgs, json_mode=json_mode, timeout_sec=timeout_sec)
+
+        if norm_prov == "openai_api":
+            model = model_name or os.getenv("OPENAI_MODEL", "gpt-6.2-sol")
+            return self._call_openai_api(prompt, system_prompt=system_prompt, model=model, effort=eff, image_paths=imgs, json_mode=json_mode, timeout_sec=timeout_sec)
+
+        if norm_prov == "gemini_cli":
+            if not self.gemini_bin or not self._is_gemini_api_or_vertex():
+                raise RuntimeError(
+                    "Gemini CLI przez OAuth konsumenckie jest wyłączone ze względu na regulamin Google. "
+                    "Użyj Antigravity MCP, Claude Code CLI, Ollama lub ustaw GEMINI_API_KEY."
+                )
+            model = model_name or "gemini-3.8-flash"
+            cmd = [self.gemini_bin]
+            if model:
+                cmd.extend(["-m", model])
+            cmd.extend(["-p", full_prompt])
+            return self._call_cli(cmd, timeout_sec=max(90.0, timeout_sec))
+
+        if norm_prov == "antigravity_mcp":
+            if self._has_antigravity_sdk():
+                return self._call_antigravity_sdk(prompt, system_prompt=system_prompt, model_name=model_name)
+            if self.agy_bin:
+                cmd = [self.agy_bin]
+                if model_name and model_name != "auto_hybrid":
+                    cmd.extend(["--model", model_name])
+                if eff in ("low", "medium", "high", "max"):
+                    cmd.extend(["--effort", eff])
+                cmd.extend(["-p", full_prompt])
+                return self._call_cli(cmd, timeout_sec=max(120.0, timeout_sec))
+            raise RuntimeError("ANTIGRAVITY_INBOX_ONLY")
+
+        raise RuntimeError(f"Nieznany dostawca AI: {provider}")
+
+    def generate_spec(
+        self,
+        user_prompt: str,
+        provider: str = "heuristic_bionic",
+        model_name: Optional[str] = None,
+        current_spec: Optional[BionicSpec] = None,
+        refine: bool = False,
+        effort: str = "high",
+        image_paths: Optional[List[str]] = None,
+        design_preferences: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[BionicSpec, str, Optional[str]]:
+        """Generate or refine a BionicSpec with automatic JSON-repair retry before fallback."""
+        norm_prov = self._normalize_provider(provider)
+        if norm_prov == "heuristic_bionic":
+            spec = self._synthesize_bionic_spec(
+                user_prompt,
+                current_spec if refine else None,
+                design_preferences=design_preferences,
+            )
+            return spec, "Syntezator Bioniczny (Offline)", None
+
+        full_prompt = self.build_subscription_prompt_packet(
+            user_prompt,
+            current_spec,
+            refine=refine,
+            target_model=model_name,
+            effort=effort,
+            reference_images=image_paths,
+            design_preferences=design_preferences,
+        )
+        raw_text: Optional[str] = None
+        used_label = f"{norm_prov}:{model_name or 'default'} ({effort})"
+        warning_msg: Optional[str] = None
+
+        try:
+            raw_text = self.call_model(
+                prompt=full_prompt,
+                provider=norm_prov,
+                model_name=model_name,
+                effort=effort,
+                image_paths=image_paths,
+                json_mode=True,
+                timeout_sec=120.0 if effort in ("xhigh", "max") else 80.0,
+            )
+        except Exception as exc:
+            if str(exc) == "ANTIGRAVITY_INBOX_ONLY":
+                task = self.dispatch_antigravity_task(
+                    user_prompt=user_prompt,
+                    model_name=model_name,
+                    effort=effort,
+                    refine=refine,
+                    current_spec=current_spec,
+                    reference_images=image_paths,
+                    design_preferences=design_preferences,
+                )
+                spec = (
+                    current_spec.model_copy(deep=True)
+                    if (refine and current_spec)
+                    else self._synthesize_bionic_spec(user_prompt, None, design_preferences=design_preferences)
+                )
+                spec = apply_design_preferences(spec, design_preferences)
+                warn = (
+                    f"Zadanie '{task['task_id']}' zapisane w skrzynce Antigravity MCP ({task['target_model']}, effort={effort}). "
+                    f"Aby wykonał je natywny agent Antigravity, napisz w czacie Antigravity: "
+                    f"'Pobierz i wykonaj pending task z biotopo-studio'."
+                )
+                return spec, f"Antigravity Inbox ({task['target_model']})", warn
+            warning_msg = f"Dostawca '{norm_prov}' ({model_name or 'domyślny'}) zgłosił błąd: {exc}. Użyto zapasowego Syntezatora."
+            used_label = f"{norm_prov} -> Syntezator"
+
+        if raw_text and raw_text.strip():
+            parsed, err = self.extract_json_spec_with_error(raw_text)
+            if parsed is not None:
+                return apply_design_preferences(parsed, design_preferences), used_label, None
+
+            # One focused self-repair attempt instead of throwing away the LLM's work!
+            try:
+                repair_prompt = (
+                    f"Poprzednia odpowiedź JSON miała błąd walidacji BionicSpec:\n{err}\n\n"
+                    f"Popraw ją i zwróć WYŁĄCZNIE poprawny obiekt JSON (pamiętaj o środku układu (0,0,0) i strefach). "
+                    f"Fragment poprzedniej odpowiedzi:\n{raw_text[:6000]}"
+                )
+                repaired_raw = self.call_model(
+                    prompt=repair_prompt,
+                    provider=norm_prov,
+                    model_name=model_name,
+                    effort="medium",
+                    json_mode=True,
+                    timeout_sec=65.0,
+                )
+                parsed2, err2 = self.extract_json_spec_with_error(repaired_raw)
+                if parsed2 is not None:
+                    return (
+                        apply_design_preferences(parsed2, design_preferences),
+                        used_label,
+                        "JSON naprawiony automatycznie w drugim przebiegu.",
+                    )
+                err = err2
+            except Exception:
+                pass
+
+            warning_msg = f"Model '{norm_prov}' zwrócił błędny JSON ({err}) — użyto lokalnego Syntezatora."
+            used_label = f"{norm_prov} -> Syntezator"
+        elif warning_msg is None:
+            warning_msg = f"Model '{norm_prov}' ({model_name or 'domyślny'}) zwrócił pustą odpowiedź — użyto lokalnego Syntezatora."
+            used_label = f"{norm_prov} -> Syntezator"
+
+        spec = self._synthesize_bionic_spec(
+            user_prompt,
+            current_spec if refine else None,
+            design_preferences=design_preferences,
+        )
+        return spec, used_label, warning_msg
+
+    def _call_antigravity_sdk(self, prompt: str, system_prompt: Optional[str] = None, model_name: Optional[str] = None) -> str:
+        """Invoke installed google.antigravity Python SDK cleanly when present."""
+        import asyncio
+        from google.antigravity import Agent, LocalAgentConfig
+
+        async def _run() -> str:
+            kwargs: Dict[str, Any] = {
+                "system_instructions": system_prompt or SYSTEM_PROMPT,
+            }
+            if model_name and model_name not in ("auto_hybrid", "default"):
+                kwargs["model"] = model_name
+            cfg = LocalAgentConfig(**kwargs)
+            chunks: List[str] = []
+            async with Agent(cfg) as agent:
+                resp = await agent.chat(prompt)
+                async for tok in resp:
+                    chunks.append(str(tok))
+            return "".join(chunks)
+
+        return asyncio.run(_run())
+
+    def _call_ollama(
+        self,
+        prompt: str,
+        model: str,
+        effort: str = "high",
+        image_paths: Optional[List[str]] = None,
+        json_mode: bool = False,
+        timeout_sec: float = 120.0,
+    ) -> str:
+        num_predict = 2400 if effort == "low" else (4096 if effort == "medium" else 8192)
+        num_ctx = 8192 if effort in ("low", "medium") else 16384
+        payload: Dict[str, Any] = {
+            "model": model,
+            "prompt": prompt,
+            "stream": False,
+            "options": {"temperature": 0.2, "num_predict": num_predict, "num_ctx": num_ctx},
+        }
+        if json_mode:
+            payload["format"] = "json"
+        if image_paths and self._is_vision_ollama(model):
+            encoded = [self._encode_image_b64(p) for p in image_paths[:4]]
+            b64_list = [e[1] for e in encoded if e is not None]
+            if b64_list:
+                payload["images"] = b64_list
+
+        resp = httpx.post(
+            "http://127.0.0.1:11434/api/generate",
+            json=payload,
+            timeout=max(timeout_sec, 95.0 if effort in ("high", "xhigh", "max") else 65.0),
+        )
+        resp.raise_for_status()
+        return resp.json().get("response", "")
+
+    def _call_cli(self, cmd: List[str], timeout_sec: float = 120.0) -> str:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+            env={**os.environ, "NO_COLOR": "1"},
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or proc.stdout.strip()[:400] or f"CLI exit code {proc.returncode}")
+        return proc.stdout
+
+    def _call_anthropic_api(
+        self,
+        prompt: str,
+        model: Optional[str] = None,
+        effort: str = "high",
+        image_paths: Optional[List[str]] = None,
+        timeout_sec: float = 90.0,
+    ) -> str:
+        anthropic_key = os.getenv("ANTHROPIC_API_KEY")
+        if not anthropic_key:
+            raise RuntimeError("Brak zmiennej środowiskowej ANTHROPIC_API_KEY.")
+        chosen_model = model or os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+
+        content_blocks: List[Dict[str, Any]] = []
+        for p in (image_paths or [])[:4]:
+            enc = self._encode_image_b64(p)
+            if enc:
+                mime, b64 = enc
+                content_blocks.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}})
+        content_blocks.append({"type": "text", "text": prompt})
+
+        think_budgets = {"high": 4096, "xhigh": 8192, "max": 12288}
+        body: Dict[str, Any] = {
+            "model": chosen_model,
+            "max_tokens": 8192,
+            "temperature": 0.2,
+            "messages": [{"role": "user", "content": content_blocks}],
+        }
+        if effort in think_budgets and ("haiku" not in chosen_model.lower()):
+            budget = think_budgets[effort]
+            body["max_tokens"] = budget + 6144
+            body["temperature"] = 1.0
+            body["thinking"] = {"type": "enabled", "budget_tokens": budget}
+
+        headers = {
+            "x-api-key": anthropic_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        resp = httpx.post("https://api.anthropic.com/v1/messages", headers=headers, json=body, timeout=timeout_sec)
+        if resp.status_code == 400 and "thinking" in body:
+            body.pop("thinking", None)
+            body["temperature"] = 0.2
+            body["max_tokens"] = 6144
+            resp = httpx.post("https://api.anthropic.com/v1/messages", headers=headers, json=body, timeout=timeout_sec)
+        resp.raise_for_status()
+        blocks = resp.json().get("content", [])
+        return "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+
+    def _call_gemini_api(
+        self,
+        prompt: str,
+        model: Optional[str] = None,
+        effort: str = "high",
+        image_paths: Optional[List[str]] = None,
+        json_mode: bool = False,
+        timeout_sec: float = 90.0,
+    ) -> str:
+        gemini_key = os.getenv("GEMINI_API_KEY")
+        if not gemini_key:
+            raise RuntimeError("Brak zmiennej środowiskowej GEMINI_API_KEY.")
+        chosen_model = model or os.getenv("GEMINI_MODEL", "gemini-4-carbon")
+        parts: List[Dict[str, Any]] = []
+        for p in (image_paths or [])[:4]:
+            enc = self._encode_image_b64(p)
+            if enc:
+                mime, b64 = enc
+                parts.append({"inlineData": {"mimeType": mime, "data": b64}})
+        parts.append({"text": prompt})
+
+        gen_cfg: Dict[str, Any] = {"temperature": 0.25, "maxOutputTokens": 8192}
+        if json_mode:
+            gen_cfg["responseMimeType"] = "application/json"
+        if "2.5" in chosen_model or "3." in chosen_model or "4" in chosen_model:
+            tb = {"low": 0, "medium": 2048, "high": 6144, "xhigh": 12288, "max": 16384}.get(effort, 4096)
+            if tb > 0:
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": tb}
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{chosen_model}:generateContent"
+        headers = {"x-goog-api-key": gemini_key, "Content-Type": "application/json"}
+        resp = httpx.post(url, headers=headers, json={"contents": [{"parts": parts}], "generationConfig": gen_cfg}, timeout=timeout_sec)
+        if resp.status_code == 400 and "thinkingConfig" in gen_cfg:
+            gen_cfg.pop("thinkingConfig", None)
+            resp = httpx.post(url, headers=headers, json={"contents": [{"parts": parts}], "generationConfig": gen_cfg}, timeout=timeout_sec)
+        resp.raise_for_status()
+        cands = resp.json().get("candidates", [])
+        if not cands:
+            raise RuntimeError("Gemini API zwróciło pustą listę kandydatów.")
+        res_parts = cands[0].get("content", {}).get("parts", [])
+        return "".join(p.get("text", "") for p in res_parts if isinstance(p, dict) and not p.get("thought"))
+
+    def _call_openai_api(
+        self,
+        prompt: str,
+        system_prompt: Optional[str] = None,
+        model: Optional[str] = None,
+        effort: str = "high",
+        image_paths: Optional[List[str]] = None,
+        json_mode: bool = False,
+        timeout_sec: float = 90.0,
+    ) -> str:
+        openai_key = os.getenv("OPENAI_API_KEY")
+        if not openai_key:
+            raise RuntimeError("Brak zmiennej środowiskowej OPENAI_API_KEY.")
+        chosen_model = model or os.getenv("OPENAI_MODEL", "gpt-6.2-sol")
+        user_content: Any
+        if image_paths:
+            blocks: List[Dict[str, Any]] = []
+            for p in image_paths[:4]:
+                enc = self._encode_image_b64(p)
+                if enc:
+                    mime, b64 = enc
+                    blocks.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
+            blocks.append({"type": "text", "text": prompt})
+            user_content = blocks
+        else:
+            user_content = prompt
+
+        messages: List[Dict[str, Any]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": user_content})
+
+        body: Dict[str, Any] = {"model": chosen_model, "messages": messages}
+        is_reasoning = chosen_model.startswith(("o1", "o3", "o4", "gpt-6.2", "gpt-6.1"))
+        if is_reasoning:
+            body["reasoning_effort"] = "high" if effort in ("high", "xhigh", "max") else effort
+            if json_mode and chosen_model.startswith("gpt-6"):
+                body["response_format"] = {"type": "json_object"}
+        else:
+            body["temperature"] = 0.2
+            if json_mode:
+                body["response_format"] = {"type": "json_object"}
+
+        headers = {"Authorization": f"Bearer {openai_key}", "Content-Type": "application/json"}
+        resp = httpx.post(
+            "https://api.openai.com/v1/chat/completions",
+            headers=headers,
+            json=body,
+            timeout=timeout_sec,
+        )
+        if resp.status_code == 400 and "reasoning_effort" in body:
+            body.pop("reasoning_effort", None)
+            body["temperature"] = 0.2
+            resp = httpx.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers=headers,
+                json=body,
+                timeout=timeout_sec,
+            )
+        resp.raise_for_status()
+        return resp.json()["choices"][0]["message"]["content"]
+
+    @staticmethod
+    def extract_json_spec_with_error(text: str) -> Tuple[Optional[BionicSpec], Optional[str]]:
+        """Extract and validate BionicSpec JSON from LLM output, returning error message on failure."""
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return None, "Niepoprawna składnia JSON: pusta odpowiedź modelu."
+
+        candidates = [
+            blk.strip()
+            for blk in re.findall(r"```(?:json)?\s*(.*?)```", cleaned, re.DOTALL | re.IGNORECASE)
+            if blk.strip()
+        ]
+        if not candidates:
+            candidates = [cleaned]
+
+        decoder = json.JSONDecoder()
+
+        def _try_candidate(raw_str: str) -> Tuple[Optional[BionicSpec], Optional[str]]:
+            objs: List[Any] = []
+            try:
+                objs.append(json.loads(raw_str))
+            except Exception as exc:
+                err_msg = f"Niepoprawna składnia JSON: {exc}"
+                pos = 0
+                while True:
+                    idx = raw_str.find("{", pos)
+                    if idx == -1:
+                        break
+                    try:
+                        obj, end_idx = decoder.raw_decode(raw_str, idx)
+                        if isinstance(obj, dict):
+                            objs.append(obj)
+                        pos = max(idx + 1, end_idx)
+                    except Exception:
+                        pos = idx + 1
+                if not objs:
+                    return None, err_msg
+
+            local_err: Optional[str] = None
+            for data in objs:
+                try:
+                    spec = BionicSpec.model_validate(data)
+                    if len(spec.zones) < 1 and len(spec.strokes) < 1:
+                        local_err = "Specyfikacja nie zawiera ani jednej strefy (`zones`), ani jednej krzywej (`strokes`)."
+                        continue
+                    return spec, None
+                except Exception as exc:
+                    local_err = f"Błąd walidacji Pydantic BionicSpec: {exc}"
+            return None, local_err
+
+        last_err: Optional[str] = None
+        for cand in reversed(candidates):
+            spec, err = _try_candidate(cand)
+            if spec is not None:
+                return spec, None
+            if err:
+                last_err = err
+
+        if candidates != [cleaned]:
+            spec, err = _try_candidate(cleaned)
+            if spec is not None:
+                return spec, None
+            if err and not last_err:
+                last_err = err
+
+        return None, last_err or "Nie znaleziono obiektu JSON BionicSpec."
+
+    @staticmethod
+    def extract_json_spec(text: str) -> Optional[BionicSpec]:
+        spec, _err = AIRouter.extract_json_spec_with_error(text)
+        return spec
+
+    def _synthesize_bionic_spec(
+        self,
+        prompt: str,
+        current_spec: Optional[BionicSpec] = None,
+        design_preferences: Optional[Dict[str, Any]] = None,
+    ) -> BionicSpec:
+        """Rule-based biomimetic parser supporting Character-First prefs, stress/SF keywords & 3D presets."""
+        p_low = prompt.lower()
+
+        if any(k in p_low for k in ["drapacz", "plec", "pazur", "grabk", "back scratch"]):
+            base = PRESETS["bionic_back_scratcher"].model_copy(deep=True)
+        elif any(k in p_low for k in ["krzesł", "krzesl", "fotel", "chair", "taboret", "siedzisk", "mebel", "ławka", "lawka", "stół", "stol", "stolik", "table"]):
+            base = PRESETS["bionic_chair"].model_copy(deep=True)
+        elif any(k in p_low for k in ["dom", "house", "pokój", "pokoj", "łazien", "lazien", "salon", "mieszk", "pawilon", "kopuł", "schron", "budyn"]):
+            base = PRESETS["bionic_house_1p_bath"].model_copy(deep=True)
+            if any(k in p_low for k in ["2 pok", "dwa pok", "sypialn", "kuchni"]):
+                base.bounding_box_mm = (164.0, 118.0, 70.0)
+                base.zones.append(
+                    FunctionalZone(
+                        name="sypialnia_bedroom",
+                        role="room_cavity",
+                        shape="dome",
+                        center=(18.0, -28.0, -5.0),
+                        radius=26.0,
+                        hole_radius=24.0,
+                        height=44.0,
+                        axis="z",
+                    )
+                )
+                base.zones.append(
+                    FunctionalZone(
+                        name="przejscie_sypialnia",
+                        role="opening",
+                        shape="cylinder",
+                        center=(-2.0, -16.0, -14.0),
+                        radius=10.0,
+                        hole_radius=10.0,
+                        height=28.0,
+                        axis="x",
+                    )
+                )
+        elif any(k in p_low for k in ["karoseri", "samochod", "samochód", "fiat", "nadwozi", "monocoque", "coupe", "pojazd", "kabin"]) or re.search(r"\b(auto|car|vehicle)\b", p_low):
+            base = PRESETS["bionic_car_body"].model_copy(deep=True)
+        elif any(k in p_low for k in ["kolumn", "liść", "lisc", "wiktori", "roślin", "roslin", "bambus", "drzew", "kielich"]):
+            base = PRESETS["victoria_leaf_pavilion"].model_copy(deep=True)
+        elif any(k in p_low for k in ["dron", "pająk", "quad", "silnik"]) or re.search(r"\b(?:4x|cztery\s+silnik\w*)\b", p_low):
+            base = PRESETS["arboreal_drone_mount"].model_copy(deep=True)
+        elif any(k in p_low for k in ["gyroid", "most", "symetrycz", "skrzyd", "motyl", "tpms"]):
+            base = PRESETS["gyroid_aero_bridge"].model_copy(deep=True)
+        else:
+            base = (current_spec or PRESETS["femur_cantilever"]).model_copy(deep=True)
+
+        if any(k in p_low for k in ["auto-supreme", "auto supreme", "wszystko co najlepsze", "najlepsze ze wszystkich"]):
+            base.bionic.bio_pattern = "auto_supreme"
+            base.optimizer.method = "auto_supreme"
+        elif any(k in p_low for k in ["mieszan", "hybryd", "mix"]):
+            base.bionic.bio_pattern = "hybrid_mix"
+        elif any(k in p_low for k in ["plaster miodu", "okrzemk", "honeycomb", "diatom"]):
+            base.bionic.bio_pattern = "honeycomb_diatom"
+        elif any(k in p_low for k in ["nautilus", "spirala", "spiral"]):
+            base.bionic.bio_pattern = "nautilus_spiral"
+        elif any(k in p_low for k in ["euplectella", "gąbk", "gabk", "koszyk wenery", "szklist"]):
+            base.bionic.bio_pattern = "euplectella_glass"
+        elif any(k in p_low for k in ["bouligand", "helikoid", "rawk", "mantis"]):
+            base.bionic.bio_pattern = "bouligand_helicoid"
+        elif any(k in p_low for k in ["voronoi", "komórkow", "gąbczast"]):
+            base.bionic.bio_pattern = "voronoi_truss"
+        elif any(k in p_low for k in ["liść", "lisc", "wiktori", "unerwien", "żyłk", "roślin", "roslin"]):
+            base.bionic.bio_pattern = "plant_venation"
+        elif any(k in p_low for k in ["bambus", "łodyg", "lodyg", "traw", "fibonacc"]):
+            base.bionic.bio_pattern = "bamboo_nodes"
+        elif any(k in p_low for k in ["drzew", "korze", "gałą", "konar", "dendryt"]):
+            base.bionic.bio_pattern = "arboreal_canopy"
+        elif any(k in p_low for k in ["spinod", "gauss"]):
+            base.bionic.bio_pattern = "spinodoid"
+        elif any(k in p_low for k in ["aukset", "auxetic", "poisson", "ujemny"]):
+            base.bionic.bio_pattern = "auxetic"
+        elif any(k in p_low for k in ["schwarz d", "schwarz_d", "diament", "diamond"]):
+            base.bionic.bio_pattern = "schwarz_d"
+        elif any(k in p_low for k in ["gyroid", "tpms", "minimaln"]):
+            base.bionic.bio_pattern = "gyroid"
+        elif any(k in p_low for k in ["schwarz", "komórk"]):
+            base.bionic.bio_pattern = "schwarz_p"
+        elif any(k in p_low for k in ["kość", "kosc", "trabekul", "udow", "wolff"]):
+            base.bionic.bio_pattern = "trabecular_bone"
+
+        if any(k in p_low for k in ["hiper", "hyper", "poza obrys", "wykracz", "awangar", "futuryst"]):
+            base.bionic.construction_mode = "hyper_spatial"
+            base.bionic.spatial_freedom = max(float(getattr(base.bionic, "spatial_freedom", 0.0)), 0.85)
+        elif any(k in p_low for k in ["geodezyjn", "geodesic", "diagrid", "fuller"]):
+            base.bionic.construction_mode = "geodesic_diagrid"
+        elif any(k in p_low for k in ["gradientow", "graded", "fgm", "komórkow", "komorkow"]):
+            base.bionic.construction_mode = "graded_cellular"
+        elif any(k in p_low for k in ["monokok", "monocoque", "isogrid", "nervi"]):
+            base.bionic.construction_mode = "ribbed_monocoque"
+        elif any(k in p_low for k in ["membran", "tension", "katener", "catenary", "gaudi", "frei otto"]):
+            base.bionic.construction_mode = "tension_membrane"
+        elif any(k in p_low for k in ["podwójn", "podwojn", "double skin", "double_skin", "sandwich", "dwuwarstw"]):
+            base.bionic.construction_mode = "double_skin"
+        elif any(k in p_low for k in ["szkielet", "kratownic", "truss", "pręt", "pret", "zastrza", "spaceframe", "ramow"]):
+            base.bionic.construction_mode = "skeletal_truss"
+        elif any(k in p_low for k in ["ażur", "azur", "ażurow", "azurow", "perfor", "otwart", "siatkow", "lattice", "openwork", "voronoi"]):
+            base.bionic.construction_mode = "openwork_lattice"
+        elif any(k in p_low for k in ["egzoszkielet", "żebrow", "zebrow", "exoskeleton"]):
+            base.bionic.construction_mode = "exoskeleton_ribs"
+
+        if any(k in p_low for k in ["przestrzenn", "spatial", "niekonwencjonaln", "nieszablon", "wykracz", "odważn", "odwazn"]):
+            base.bionic.spatial_freedom = max(float(getattr(base.bionic, "spatial_freedom", 0.0)), 0.78)
+        if any(k in p_low for k in ["fantazj", "polot", "awangar", "rzeźbiar", "rzezbiar", "gaudi", "calatrava", "oxman", "ekspresyjn"]):
+            base.bionic.bionic_flair = max(float(getattr(base.bionic, "bionic_flair", 0.55)), 0.88)
+        elif any(k in p_low for k in ["minimalist", "klasyczn", "stonowan", "prosty cad"]):
+            base.bionic.bionic_flair = min(float(getattr(base.bionic, "bionic_flair", 0.55)), 0.22)
+
+        if base.project_name == PRESETS["bionic_car_body"].project_name and base.bionic.construction_mode in ("openwork_lattice", "skeletal_truss", "hyper_spatial"):
+            base.bionic.hollow_wall_mm = 0.0
+
+        if base.optimizer.method != "auto_supreme":
+            if any(k in p_low for k in ["napręż", "naprez", "wytrzyma", "stress", "bezpiecz", "sf ", "mocny", "heavy"]):
+                base.optimizer.method = "stress_constrained"
+            elif base.bionic.bio_pattern == "trabecular_bone" and base.optimizer.method == "simp":
+                base.optimizer.method = "bone_remodeling"
+            elif base.bionic.bio_pattern in ("plant_venation", "arboreal_canopy", "bamboo_nodes", "nautilus_spiral") and base.optimizer.method == "simp":
+                base.optimizer.method = "sko_tree"
+
+        m_sf = re.search(r"(?:\bsf\b|wsp[oó][łl]czynnik(?:\s+bezpiecze[nń]stwa)?)\s*[=:]?\s*(\d+(?:\.\d+)?)", p_low)
+        if m_sf:
+            base.optimizer.target_safety_factor = float(max(1.0, min(5.0, float(m_sf.group(1)))))
+
+        if any(k in p_low for k in ["boczny", "z boku", "poziom", "w osi x", "x+"]):
+            base.loads.primary_load_mode = "custom"
+            base.loads.primary_load_dir = (1.0, 0.0, -0.25)
+        elif any(k in p_low for k in ["ukośn", "ukosn", "pod kątem", "pod katem", "diagonal"]):
+            base.loads.primary_load_mode = "custom"
+            base.loads.primary_load_dir = (0.65, 0.0, -0.76)
+
+        if any(k in p_low for k in ["tytan", "ti64"]):
+            base.material = base.print_material = "ti64"
+        elif any(k in p_low for k in ["alumin", "alu"]):
+            base.material = base.print_material = "alsi10mg"
+        elif any(k in p_low for k in ["karbon", "węgl", "wegl", "pa12-cf"]):
+            base.material = base.print_material = "pa_cf"
+        elif any(k in p_low for k in ["żelbet", "zelbet", "beton zbroj", "reinforced concrete"]):
+            base.material = "reinforced_concrete"
+            if base.bionic.archetype != "bionic_architecture" or base.loads.model_scale <= 1.5:
+                base.print_material = "reinforced_concrete"
+        elif any(k in p_low for k in ["3dcp", "drukow"]) and any(k in p_low for k in ["beton", "concrete"]):
+            base.material = "concrete_3dp"
+            if base.bionic.archetype != "bionic_architecture" or base.loads.model_scale <= 1.5:
+                base.print_material = "concrete_3dp"
+        elif any(k in p_low for k in ["beton", "concrete"]):
+            base.material = "concrete"
+            if base.bionic.archetype != "bionic_architecture" or base.loads.model_scale <= 1.5:
+                base.print_material = "concrete"
+        elif any(k in p_low for k in ["petg"]):
+            base.material = base.print_material = "petg"
+        elif any(k in p_low for k in ["tpu", "elastycz", "gum"]):
+            base.material = base.print_material = "tpu"
+
+        if any(k in p_low for k in ["k1 max", "k1max"]):
+            base.bionic.printer_profile = "creality_k1_max"
+            base.bionic.printer_bed_mm = (300.0, 300.0, 300.0)
+        elif any(k in p_low for k in ["creality k1", "k1c", "k1 se", "na k1"]):
+            base.bionic.printer_profile = "creality_k1"
+            base.bionic.printer_bed_mm = (220.0, 220.0, 250.0)
+        elif any(k in p_low for k in ["bambu x1c", "x1c", "p1s"]):
+            base.bionic.printer_profile = "bambu_x1c"
+            base.bionic.printer_bed_mm = (256.0, 256.0, 256.0)
+
+        m_triple = re.search(r"(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)\s*(mm|cm)?", p_low)
+        if m_triple:
+            unit = 10.0 if m_triple.group(4) == "cm" else 1.0
+            tx, ty, tz = float(m_triple.group(1)) * unit, float(m_triple.group(2)) * unit, float(m_triple.group(3)) * unit
+            base = rescale_spec_geometry(base, target_size_mm=(max(20.0, tx), max(20.0, ty), max(20.0, tz)), preserve_bolt_holes=True)
+        else:
+            m_single = re.search(r"(\d+(?:\.\d+)?)\s*(mm|cm)\b", p_low)
+            if m_single:
+                dim_mm = float(m_single.group(1)) * (10.0 if m_single.group(2) == "cm" else 1.0)
+                cur_max = max(base.bounding_box_mm)
+                if 25.0 <= dim_mm <= 1200.0 and cur_max > 1.0:
+                    base = rescale_spec_geometry(base, uniform_factor=dim_mm / cur_max, preserve_bolt_holes=True)
+            elif any(k in p_low for k in ["duży", "duzy", "duże", "duze", "wielki", "masywny"]):
+                base = rescale_spec_geometry(base, uniform_factor=2.2, preserve_bolt_holes=True)
+
+        base.description = f"Projekt bioniczny AI: {prompt.strip()}"
+        if design_preferences:
+            base = apply_design_preferences(base, design_preferences)
+        return base

@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "biotopo"
+version = "1.0.0"
+description = "BioTopo Studio - AI & Biomimetic Topology Optimization Environment"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "scipy",
+    "scikit-image",
+    "trimesh",
+    "manifold3d",
+    "fastapi",
+    "uvicorn",
+    "pydantic",
+    "httpx",
+    "python-multipart",
+    "Pillow",
+    "imageio",
+    "pyamg",
+    "mcp",
+]
+
+[project.optional-dependencies]
+media = ["imageio-ffmpeg"]
+dev = ["pytest"]
+
+[project.scripts]
+biotopo = "biotopo.cli:main"
+biotopo-studio = "main:main"
+
+[project.urls]
+Homepage = "https://quantumidea.tech"
+ConceptualOrigin = "https://quantumidea.pl"
+StwarzarkaArticle2020 = "https://quantumidea.pl/2020/02/04/ewolucja-druku-3d-stwarzarka-kolejny-poziomu-abstrakcji-procesu-produkcji/"
+CreatingInsteadOf3DPrinting = "https://quantumidea.tech/2026/10/27/creating-instead-of-3d-printing/"
+
+[tool.setuptools]
+py-modules = ["main"]
+
+[tool.setuptools.packages.find]
+include = ["biotopo*"]
+
+[tool.setuptools.package-data]
+"biotopo.web" = [
+    "static/*",
+    "static/*/*",
+    "static/*/*/*",
+    "static/*/*/*/*",
+    "static/*/*/*/*/*",
+    "static/*/*/*/*/*/*",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+norecursedirs = ["workspace", ".venv", ".git"]

@@ -1,0 +1,372 @@
+/**
+ * Manufacturing & Design Scope Controller:
+ * - Conceptual Mode (zero manufacturing limits) vs 3D Print / Formwork Mode
+ * - Universal & brand printer profiles + custom user profiles
+ * - 4 structure strategies: solid_slicer, bionic_infill, hollow_shell, formwork_fill
+ * - Perimeter-based wall calculator & applicator presets
+ */
+
+export const APPLICATOR_PORT_MM = {
+  custom: null,
+  funnel_pour: 14.0,
+  pu_foam_straw: 6.5,
+  pu_foam_gun: 9.0,
+  glue_syringe_nozzle: 5.0,
+  cartridge_cone: 8.0,
+};
+
+export function createManufacturingController({
+  apiFetch,
+  getCurrentState,
+  scheduleRebuild,
+  refreshLiveBedState,
+  runStage4PrintOnly,
+  setBedBoxVisible,
+  logActivity,
+  escapeHtml,
+}) {
+  let currentDesignScope = 'conceptual';
+  let currentPrintMode = 'auto';
+  let currentWallPerimeters = null;
+
+  function computeWallFromPerimeters(nozzleMm, perimeters) {
+    const nz = Math.max(0.15, Math.min(2.0, parseFloat(nozzleMm) || 0.4));
+    const cnt = Math.max(1, Math.min(12, parseInt(perimeters, 10) || 3));
+    return Math.round(cnt * nz * 1.04 * 100) / 100;
+  }
+
+  function updateScopeVisibilityUI() {
+    const isPrint = currentDesignScope === 'print_3d';
+
+    document.querySelectorAll('.scope-opt').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.scope === currentDesignScope);
+    });
+
+    const conceptBox = document.getElementById('conceptualModeInfo');
+    const printWrap = document.getElementById('print3dSettingsWrap');
+    if (conceptBox) conceptBox.style.display = isPrint ? 'none' : 'flex';
+    if (printWrap) printWrap.style.display = isPrint ? 'flex' : 'none';
+
+    const step4 = document.getElementById('stepPill4');
+    if (step4) {
+      step4.classList.toggle('optional-conceptual', !isPrint);
+    }
+
+    const dfamCard = document.getElementById('dfamReportCard');
+    const conceptReportCard = document.getElementById('conceptualReportCard');
+    if (dfamCard) dfamCard.style.display = isPrint ? 'flex' : 'none';
+    if (conceptReportCard) conceptReportCard.style.display = isPrint ? 'none' : 'flex';
+
+    const bedBtn = document.getElementById('btnToggleBed');
+    if (bedBtn) {
+      bedBtn.style.opacity = isPrint ? '1' : '0.55';
+    }
+    if (!isPrint && typeof setBedBoxVisible === 'function') {
+      setBedBoxVisible(false);
+    }
+  }
+
+  function updateStructureModeCardsUI() {
+    const effectiveMode = currentPrintMode === 'auto' ? 'solid_slicer' : currentPrintMode;
+    document.querySelectorAll('.structure-card').forEach(card => {
+      const m = card.dataset.structureMode;
+      card.classList.toggle('active', m === currentPrintMode || (currentPrintMode === 'auto' && m === 'solid_slicer'));
+    });
+
+    const infillWrap = document.getElementById('infillOptionsWrap');
+    const wallWrap = document.getElementById('wallThicknessWrap');
+    const drainWrap = document.getElementById('drainHolesWrap');
+    const fwBody = document.getElementById('formworkControlsBody');
+    const fwWrap = document.getElementById('formworkSectionWrap');
+
+    const showInfill = effectiveMode === 'bionic_infill';
+    const showWall = effectiveMode === 'hollow_shell' || effectiveMode === 'bionic_infill';
+    const showDrain = effectiveMode === 'hollow_shell' || effectiveMode === 'bionic_infill';
+    const showFormwork = effectiveMode === 'formwork_fill';
+
+    if (infillWrap) infillWrap.style.display = showInfill ? 'flex' : 'none';
+    if (wallWrap) wallWrap.style.display = showWall ? 'flex' : 'none';
+    if (drainWrap) drainWrap.style.display = showDrain ? 'flex' : 'none';
+    if (fwWrap) fwWrap.style.display = showFormwork ? 'flex' : 'none';
+    if (fwBody && showFormwork) fwBody.style.display = 'flex';
+  }
+
+  function setDesignScope(scope, triggerRebuild = true) {
+    currentDesignScope = scope === 'print_3d' ? 'print_3d' : 'conceptual';
+    if (currentDesignScope === 'print_3d' && currentPrintMode === 'auto') {
+      currentPrintMode = 'solid_slicer';
+    }
+    updateScopeVisibilityUI();
+    updateStructureModeCardsUI();
+    if (currentDesignScope === 'print_3d' && typeof setBedBoxVisible === 'function') {
+      setBedBoxVisible(true);
+    }
+    if (triggerRebuild && typeof scheduleRebuild === 'function') {
+      scheduleRebuild(false);
+    }
+    if (typeof window.refreshConceptMorphSummary === 'function') {
+      window.refreshConceptMorphSummary();
+    }
+  }
+
+  function setPrintStructureMode(mode, triggerRebuild = true) {
+    currentPrintMode = mode || 'solid_slicer';
+    if (currentDesignScope !== 'print_3d') {
+      currentDesignScope = 'print_3d';
+      updateScopeVisibilityUI();
+    }
+    const chkFw = document.getElementById('chkFormworkEnabled');
+    if (chkFw) {
+      chkFw.checked = (currentPrintMode === 'formwork_fill');
+    }
+    updateStructureModeCardsUI();
+    if (typeof window.onFormworkChanged === 'function') {
+      window.onFormworkChanged(false);
+    }
+    if (triggerRebuild && typeof scheduleRebuild === 'function') {
+      scheduleRebuild(false);
+    }
+    if (typeof window.refreshConceptMorphSummary === 'function') {
+      window.refreshConceptMorphSummary();
+    }
+  }
+
+  function applyPerimetersPreset(perimeters) {
+    const cnt = Math.max(1, Math.min(12, parseInt(perimeters, 10) || 3));
+    currentWallPerimeters = cnt;
+    const nozVal = parseFloat(document.getElementById('nozzleSelect')?.value || '0.4') || 0.4;
+    const wallMm = computeWallFromPerimeters(nozVal, cnt);
+    const inpWall = document.getElementById('inpPrintWallMm');
+    if (inpWall) inpWall.value = wallMm.toFixed(2);
+    const fwWall = document.getElementById('fwWallMm');
+    if (fwWall && currentPrintMode === 'formwork_fill') fwWall.value = wallMm.toFixed(2);
+
+    document.querySelectorAll('.btn-perim').forEach(b => {
+      b.classList.toggle('btn-active', parseInt(b.dataset.perim, 10) === cnt);
+    });
+    if (typeof scheduleRebuild === 'function') scheduleRebuild(false);
+  }
+
+  function onPrintWallManualChange() {
+    currentWallPerimeters = null;
+    document.querySelectorAll('.btn-perim').forEach(b => b.classList.remove('btn-active'));
+    if (typeof scheduleRebuild === 'function') scheduleRebuild(false);
+  }
+
+  function onApplicatorPresetChanged() {
+    const sel = document.getElementById('fwApplicatorPreset');
+    const portInp = document.getElementById('fwPourPortMm');
+    if (!sel || !portInp) return;
+    const val = sel.value || 'custom';
+    const mapped = APPLICATOR_PORT_MM[val];
+    if (mapped) {
+      portInp.value = mapped;
+    }
+    if (typeof window.onFormworkChanged === 'function') {
+      window.onFormworkChanged(true);
+    }
+  }
+
+  function renderPrinterSelectOptions(printerPresets, selectedId) {
+    const sel = document.getElementById('bedPresetSelect');
+    if (!sel || !printerPresets) return;
+    const isEn = window.currentLang === 'en';
+    const entries = Object.values(printerPresets);
+    const sig = JSON.stringify({
+      lang: isEn ? 'en' : 'pl',
+      entries: entries.map(p => [p.id, p.name, p.bed_mm, p.category]),
+    });
+    if (sel.dataset.profSig === sig) {
+      if (selectedId && Array.from(sel.options).some(o => o.value === selectedId)) {
+        sel.value = selectedId;
+      }
+      return;
+    }
+    sel.dataset.profSig = sig;
+    sel.innerHTML = '';
+
+    const groups = isEn ? [
+      { key: 'universal', label: '🌍 Universal (FDM / MSLA / SLS)' },
+      { key: 'brand', label: '🏭 Popular Printers (Creality K1, Bambu, Prusa, Voron)' },
+      { key: 'custom', label: '⭐ Custom User Profiles' },
+    ] : [
+      { key: 'universal', label: '🌍 Uniwersalne (FDM / MSLA / SLS)' },
+      { key: 'brand', label: '🏭 Popularne Drukarki (Creality K1, Bambu, Prusa, Voron)' },
+      { key: 'custom', label: '⭐ Własne Profile Użytkownika' },
+    ];
+
+    for (const grp of groups) {
+      const items = entries.filter(p => (p.category || 'brand') === grp.key);
+      if (items.length === 0) continue;
+      const og = document.createElement('optgroup');
+      og.label = grp.label;
+      for (const p of items) {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        const b = Array.isArray(p.bed_mm) ? p.bed_mm.map(v => Math.round(v)).join('×') : '';
+        opt.textContent = `${p.name} (${b} mm)`;
+        og.appendChild(opt);
+      }
+      sel.appendChild(og);
+    }
+
+    const customOpt = document.createElement('option');
+    customOpt.value = 'custom';
+    customOpt.textContent = isEn ? '✏️ Custom bed size (Ad-hoc)...' : '✏️ Własny rozmiar stołu (Ad-hoc)...';
+    sel.appendChild(customOpt);
+
+    if (selectedId && Array.from(sel.options).some(o => o.value === selectedId)) {
+      sel.value = selectedId;
+    }
+    const delBtn = document.getElementById('btnDeleteCustomPrinter');
+    if (delBtn) {
+      const selProf = printerPresets[sel.value];
+      delBtn.style.display = (selProf && selProf.category === 'custom') ? 'inline-flex' : 'none';
+    }
+  }
+
+  async function saveCustomPrinterProfile() {
+    const isEn = window.currentLang === 'en';
+    const bx = Math.max(50, parseFloat(document.getElementById('bedX')?.value) || 220);
+    const by = Math.max(50, parseFloat(document.getElementById('bedY')?.value) || 220);
+    const bz = Math.max(50, parseFloat(document.getElementById('bedZ')?.value) || 250);
+    const noz = parseFloat(document.getElementById('nozzleSelect')?.value || '0.4') || 0.4;
+    const defaultName = isEn
+      ? `My Printer ${Math.round(bx)}×${Math.round(by)}×${Math.round(bz)}`
+      : `Moja Drukarka ${Math.round(bx)}×${Math.round(by)}×${Math.round(bz)}`;
+    const name = window.prompt(
+      isEn ? 'Enter new printer profile name:' : 'Podaj nazwę nowego profilu drukarki:',
+      defaultName
+    );
+    if (!name || !name.trim()) return;
+    try {
+      const res = await apiFetch('/api/printer_profiles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: name.trim(),
+          bed_mm: [bx, by, bz],
+          default_nozzle_mm: noz,
+          technology: 'fdm',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || (isEn ? 'Failed to save profile' : 'Błąd zapisu profilu'));
+      const st = getCurrentState();
+      if (st) st.printer_presets = data.printer_presets;
+      renderPrinterSelectOptions(data.printer_presets, data.profile.id);
+      if (typeof refreshLiveBedState === 'function') refreshLiveBedState(data.profile.id);
+      if (typeof runStage4PrintOnly === 'function') await runStage4PrintOnly();
+      logActivity(
+        isEn ? `Saved printer profile: ${data.profile.name}` : `Zapisano profil drukarki: ${data.profile.name}`,
+        'ready'
+      );
+    } catch (e) {
+      alert(`${isEn ? 'Failed to save profile' : 'Nie udało się zapisać profilu'}: ${e.message || e}`);
+    }
+  }
+
+  async function deleteCustomPrinterProfile() {
+    const isEn = window.currentLang === 'en';
+    const sel = document.getElementById('bedPresetSelect');
+    const pid = sel?.value;
+    if (!pid || pid === 'custom') return;
+    try {
+      const res = await apiFetch(`/api/printer_profiles/${encodeURIComponent(pid)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || (isEn ? 'Failed to delete profile' : 'Błąd usuwania profilu'));
+      const st = getCurrentState();
+      if (st) st.printer_presets = data.printer_presets;
+      renderPrinterSelectOptions(data.printer_presets, 'generic_fdm');
+      if (typeof refreshLiveBedState === 'function') refreshLiveBedState('generic_fdm');
+      logActivity(isEn ? 'Deleted custom printer profile' : 'Usunięto własny profil drukarki', 'ready');
+    } catch (e) {
+      alert(`${isEn ? 'Delete error' : 'Błąd usuwania'}: ${e.message || e}`);
+    }
+  }
+
+  function syncFromSpec(spec, data) {
+    const b = spec?.bionic || {};
+    currentDesignScope = b.design_scope === 'print_3d' || b.formwork?.enabled ? 'print_3d' : 'conceptual';
+    currentPrintMode = b.print_structure_mode || (b.formwork?.enabled ? 'formwork_fill' : 'auto');
+    currentWallPerimeters = b.wall_perimeters || null;
+
+    if (data?.printer_presets) {
+      renderPrinterSelectOptions(data.printer_presets, b.printer_profile || 'creality_k1');
+    }
+
+    const inpWall = document.getElementById('inpPrintWallMm');
+    if (inpWall) {
+      const effWall = b.wall_perimeters
+        ? computeWallFromPerimeters(b.nozzle_mm || 0.4, b.wall_perimeters)
+        : (b.hollow_wall_mm > 0.05 ? b.hollow_wall_mm : (b.cortical_shell_mm || 1.6));
+      inpWall.value = Number(effWall).toFixed(2);
+    }
+
+    document.querySelectorAll('.btn-perim').forEach(btn => {
+      btn.classList.toggle('btn-active', Number(currentWallPerimeters) === parseInt(btn.dataset.perim, 10));
+    });
+
+    const chkEnc = document.getElementById('chkEnclosedInfill');
+    if (chkEnc) chkEnc.checked = b.enclosed_infill_shell !== false;
+
+    const chkDrain = document.getElementById('chkDrainHoles');
+    if (chkDrain) chkDrain.checked = Boolean(b.drain_holes_enabled);
+    const inpDrainDia = document.getElementById('inpDrainHoleDia');
+    if (inpDrainDia) inpDrainDia.value = b.drain_hole_diameter_mm ?? 3.5;
+    const inpDrainNum = document.getElementById('inpDrainHoleCount');
+    if (inpDrainNum) inpDrainNum.value = b.num_drain_holes ?? 2;
+
+    const appSel = document.getElementById('fwApplicatorPreset');
+    if (appSel) appSel.value = b.formwork?.applicator_preset || 'custom';
+
+    const delBtn = document.getElementById('btnDeleteCustomPrinter');
+    const sel = document.getElementById('bedPresetSelect');
+    if (delBtn && sel && data?.printer_presets) {
+      const prof = data.printer_presets[sel.value];
+      delBtn.style.display = (prof && prof.category === 'custom') ? 'inline-flex' : 'none';
+    }
+
+    updateScopeVisibilityUI();
+    updateStructureModeCardsUI();
+  }
+
+  function applyToSpec(spec) {
+    spec.bionic = spec.bionic || {};
+    spec.bionic.design_scope = currentDesignScope;
+    spec.bionic.print_structure_mode = currentDesignScope === 'conceptual' ? 'auto' : currentPrintMode;
+    spec.bionic.wall_perimeters = currentWallPerimeters;
+    spec.bionic.enclosed_infill_shell = document.getElementById('chkEnclosedInfill')?.checked !== false;
+    spec.bionic.drain_holes_enabled = Boolean(document.getElementById('chkDrainHoles')?.checked);
+    spec.bionic.drain_hole_diameter_mm = Math.max(1.5, parseFloat(document.getElementById('inpDrainHoleDia')?.value) || 3.5);
+    spec.bionic.num_drain_holes = Math.max(1, Math.min(6, parseInt(document.getElementById('inpDrainHoleCount')?.value || '2', 10)));
+
+    const printWallVal = parseFloat(document.getElementById('inpPrintWallMm')?.value);
+    if (currentDesignScope === 'print_3d' && (currentPrintMode === 'hollow_shell' || currentPrintMode === 'bionic_infill') && Number.isFinite(printWallVal) && printWallVal >= 0.4) {
+      spec.bionic.hollow_wall_mm = currentPrintMode === 'hollow_shell' ? printWallVal : 0.0;
+      spec.bionic.cortical_shell_mm = Math.max(0.4, printWallVal);
+    }
+
+    if (spec.bionic.formwork) {
+      spec.bionic.formwork.applicator_preset = document.getElementById('fwApplicatorPreset')?.value || 'custom';
+      if (currentDesignScope === 'print_3d' && currentPrintMode === 'formwork_fill') {
+        spec.bionic.formwork.enabled = true;
+      }
+    }
+  }
+
+  return {
+    setDesignScope,
+    setPrintStructureMode,
+    applyPerimetersPreset,
+    onPrintWallManualChange,
+    onApplicatorPresetChanged,
+    renderPrinterSelectOptions,
+    saveCustomPrinterProfile,
+    deleteCustomPrinterProfile,
+    syncFromSpec,
+    applyToSpec,
+    getDesignScope: () => currentDesignScope,
+    getPrintMode: () => currentPrintMode,
+  };
+}

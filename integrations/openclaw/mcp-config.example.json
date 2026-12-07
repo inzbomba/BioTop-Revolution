@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "biotopo-studio": {
+      "command": "<BIOTOPO_DIR>/.venv/bin/python",
+      "args": ["-m", "biotopo.mcp_server"],
+      "env": {
+        "BIOTOPO_STUDIO_URL": "http://127.0.0.1:8080"
+      }
+    }
+  }
+}

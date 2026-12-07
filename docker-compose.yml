@@ -1,0 +1,23 @@
+services:
+  biotopo-studio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: biotopo-studio
+    ports:
+      - "${BIOTOPO_BIND_HOST:-127.0.0.1}:${BIOTOPO_PORT:-8080}:8080"
+    environment:
+      BIOTOPO_WORKSPACE_DIR: /app
+      BIOTOPO_HARDWARE_PROFILE: ${BIOTOPO_HARDWARE_PROFILE:-auto}
+      BIOTOPO_STARTUP_QUALITY: ${BIOTOPO_STARTUP_QUALITY:-draft}
+      BIOTOPO_CORS_ORIGINS: ${BIOTOPO_CORS_ORIGINS:-}
+      BIOTOPO_API_KEY: ${BIOTOPO_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    volumes:
+      - ./workspace:/app/workspace
+    restart: unless-stopped

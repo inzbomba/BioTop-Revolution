@@ -1,0 +1,4524 @@
+"""FastAPI backend for BioTopo Studio with 4-Stage Engineering Pipeline & Bed Splitting."""
+
+from __future__ import annotations
+import base64
+import contextvars
+from datetime import datetime, timezone
+import hashlib
+import hmac
+import html as html_lib
+import io
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import sys
+import threading
+import time
+import uuid
+import zipfile
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Dict, List, Literal, Optional, Tuple
+import numpy as np
+from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from biotopo import __version__
+from biotopo.hardware import detect_host_hardware, resolve_hardware_profile
+from biotopo.ai.iterative_agent import DesignCancelledError, run_iterative_design, run_single_critic_evaluation
+from biotopo.ai.media import (
+    list_recent_references,
+    process_uploaded_reference,
+    resolve_reference_paths,
+)
+from biotopo.ai.param_assistant import (
+    heuristic_turn,
+    list_assistant_providers,
+    load_designer_memory,
+    parse_local_studio_command,
+    poll_grok_turn,
+    run_assistant_turn,
+    sanitize_designer_memory,
+    save_designer_memory,
+    submit_grok_turn,
+)
+from biotopo.ai.router import AIRouter, apply_design_preferences
+from biotopo.ai.validator import format_validation_feedback, validate_bionic_spec
+from biotopo.bridges.blender_bridge import BlenderBridge
+from biotopo.bridges.freecad_bridge import FreeCADBridge
+from biotopo.engine.bionic_sdf import generate_bionic_mesh
+from biotopo.engine.formwork import export_organ_recipe_bundle
+from biotopo.engine.genetic import breed_variants, run_genetic_topology_evolution
+from biotopo.formwork_materials import FILL_MATERIALS, REINFORCEMENTS
+from biotopo.engine.preview_renderer import render_multiview_sheet, render_stage1_blueprint
+from biotopo.engine.topo_solver import (
+    apply_effective_load_direction,
+    build_fem_metrics,
+    build_fem_preview_mesh,
+    compute_fem_domain_bounds,
+    run_fem_analysis_and_optimization,
+)
+from biotopo.engine.wolff_fields import (
+    export_volumetric_field_npz,
+    serialize_growth_frames_json,
+    trace_wolff_streamlines,
+)
+from biotopo.materials import GRAVITY_PRESETS, MATERIALS
+from biotopo.models import BionicSpec, PRESETS, PRESET_CATEGORIES, rescale_spec_geometry
+from biotopo.print3d.analyzer import analyze_3d_printability
+from biotopo.print3d.profiles import (
+    PRINTER_PROFILES,
+    calibrate_printer_profile,
+    compute_wall_from_perimeters,
+    delete_custom_printer_profile,
+    get_printer_profile,
+    list_all_printer_profiles,
+    save_custom_printer_profile,
+)
+from biotopo.print3d.reality_bridge import (
+    compute_reality_calibration,
+    generate_calibration_coupons_mesh,
+)
+from biotopo.print3d.splitter import analyze_bed_fit, split_mesh_for_bed
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+_ENV_WORKSPACE = os.getenv("BIOTOPO_WORKSPACE_DIR", "").strip()
+WORKSPACE_DIR = Path(_ENV_WORKSPACE).resolve() if _ENV_WORKSPACE else REPO_ROOT
+OUTPUT_DIR = WORKSPACE_DIR / "workspace" / "outputs"
+RENDERS_DIR = OUTPUT_DIR / "renders"
+PROJECTS_DIR = OUTPUT_DIR / "projects"
+VARIANTS_DIR = OUTPUT_DIR / "variants"
+REFERENCES_DIR = WORKSPACE_DIR / "workspace" / "ai_references"
+STATIC_DIR = REPO_ROOT / "biotopo" / "web" / "static"
+DOCS_DIR = REPO_ROOT / "docs"
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+RENDERS_DIR.mkdir(parents=True, exist_ok=True)
+PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
+VARIANTS_DIR.mkdir(parents=True, exist_ok=True)
+REFERENCES_DIR.mkdir(parents=True, exist_ok=True)
+STATIC_DIR.mkdir(parents=True, exist_ok=True)
+
+ai_router = AIRouter(WORKSPACE_DIR)
+freecad_bridge = FreeCADBridge(WORKSPACE_DIR)
+blender_bridge = BlenderBridge(WORKSPACE_DIR)
+STATE_LOCK = threading.RLock()
+PIPELINE_LOCK = threading.RLock()
+JOBS_LOCK = threading.RLock()
+VARIANTS_LOCK = threading.RLock()
+AI_JOBS: Dict[str, Dict[str, Any]] = {}
+VARIANT_BATCHES: Dict[str, Dict[str, Any]] = {}
+MAX_VARIANT_BATCHES_ON_DISK = 10
+
+
+def _prune_old_variant_batches(
+    max_keep: int = MAX_VARIANT_BATCHES_ON_DISK,
+    keep_batch_id: Optional[str] = None,
+) -> int:
+    """Remove oldest `var_*` variant batch folders from VARIANTS_DIR beyond `max_keep`."""
+    if not VARIANTS_DIR.is_dir():
+        return 0
+    keep_n = max(1, int(max_keep))
+    dirs = [d for d in VARIANTS_DIR.iterdir() if d.is_dir() and d.name.startswith(("var_", "breed_"))]
+    dirs.sort(key=lambda d: (d.stat().st_mtime_ns, d.name), reverse=True)
+    kept_names = {d.name for d in dirs[:keep_n]}
+    if keep_batch_id:
+        kept_names.add(keep_batch_id)
+    removed = 0
+    for d in dirs:
+        if d.name not in kept_names:
+            shutil.rmtree(d, ignore_errors=True)
+            removed += 1
+    return removed
+_REQUEST_CLIENT: contextvars.ContextVar[str] = contextvars.ContextVar("biotopo_request_client", default="")
+_REQUEST_TOOL: contextvars.ContextVar[str] = contextvars.ContextVar("biotopo_request_tool", default="")
+
+def _build_startup_spec() -> Tuple[BionicSpec, str, int]:
+    """Build lightweight startup preset copy so cold boot works fast on laptops & 8 GB RAM hosts."""
+    preset_id = os.getenv("BIOTOPO_STARTUP_PRESET", "bionic_house_1p_bath").strip()
+    if preset_id not in PRESETS:
+        preset_id = "bionic_house_1p_bath" if "bionic_house_1p_bath" in PRESETS else next(iter(PRESETS.keys()))
+    spec = PRESETS[preset_id].model_copy(deep=True)
+    startup_prof = os.getenv("BIOTOPO_STARTUP_PROFILE", "local_fast").strip()
+    if startup_prof not in ("auto", "local_fast", "local_rtx3060", "high_end_workstation"):
+        startup_prof = "local_fast"
+    startup_qual = os.getenv("BIOTOPO_STARTUP_QUALITY", "draft").strip()
+    if startup_qual not in ("draft", "standard", "high", "ultra"):
+        startup_qual = "draft"
+    spec.bionic.hardware_profile = startup_prof  # type: ignore[assignment]
+    spec.bionic.mesh_quality = startup_qual  # type: ignore[assignment]
+    spec.optimizer.max_iterations = min(int(spec.optimizer.max_iterations), 16)
+    raw_stage = os.getenv("BIOTOPO_STARTUP_STAGE", "4").strip()
+    try:
+        target_stage = max(1, min(4, int(raw_stage)))
+    except ValueError:
+        target_stage = 4
+    return spec, f"preset:{preset_id}", target_stage
+
+
+_INITIAL_SPEC, _INITIAL_PROVIDER, _INITIAL_STAGE = _build_startup_spec()
+
+# Active studio state in memory across all 4 stages
+STATE: Dict[str, Any] = {
+    "current_spec": _INITIAL_SPEC,
+    "state_version": 0,
+    "active_stage": _INITIAL_STAGE,
+    "stage_status": {
+        "layout": "pending",
+        "fem": "pending",
+        "mesh": "pending",
+        "print_prep": "pending",
+    },
+    "stage_timings": {},
+    "cached_fem": None,  # {"fem_res": FEMResult, "dims": (fnx, fny, fnz), "key": str}
+    "mesh_key": None,
+    "latest_mesh": None,
+    "solver_meta": {},
+    "print_report": {},
+    "bed_fit": None,
+    "split_report": None,
+    "last_provider": _INITIAL_PROVIDER,
+    "active_project_id": None,
+    "active_project_name": None,
+    "ai_warning": None,
+    "stl_url": None,
+    "stress_ply_url": None,
+    "fem_preview_url": None,
+    "preview_render_url": None,
+    "preview_render_path": None,
+    "ai_last_history": [],
+    "cad_files": {},
+    "blender_files": {},
+    "activity_version": 0,
+    "active_operation": None,
+    "activity_log": [],
+    "mcp_last_seen_epoch": None,
+    "mcp_last_seen_at": None,
+    "mcp_last_tool": None,
+    "mcp_call_count": 0,
+}
+
+
+def _source_from_provider_label(label: Optional[str]) -> str:
+    low = (label or "").lower()
+    if "antigravity" in low:
+        return "antigravity_mcp"
+    if "openclaw" in low:
+        return "openclaw"
+    if "exchange" in low:
+        return "ai_exchange"
+    if "preset:" in low:
+        return "preset"
+    return "studio"
+
+
+def _record_activity(
+    msg: str,
+    state: str = "info",
+    source: str = "studio",
+    set_active: Optional[bool] = None,
+) -> None:
+    """Thread-safe live activity logger exposed to UI via /api/version, /api/activity & /api/state."""
+    req_client = _REQUEST_CLIENT.get()
+    if req_client == "antigravity_mcp":
+        source = "antigravity_mcp"
+        if "antigravity" not in msg.lower():
+            msg = f"🤖 Antigravity: {msg}"
+    elif req_client and source == "studio":
+        source = req_client
+    ts = time.strftime("%H:%M:%S")
+    with STATE_LOCK:
+        next_ver = int(STATE.get("activity_version") or 0) + 1
+        STATE["activity_version"] = next_ver
+        log: List[Dict[str, Any]] = list(STATE.get("activity_log") or [])
+        if log and log[0].get("msg") == msg and log[0].get("state") == state:
+            log[0] = {**log[0], "ts": ts, "id": next_ver}
+        else:
+            log.insert(0, {"id": next_ver, "ts": ts, "msg": msg, "state": state, "source": source})
+            if len(log) > 40:
+                log = log[:40]
+        STATE["activity_log"] = log
+        if set_active is True or (set_active is None and state == "running"):
+            STATE["active_operation"] = {"source": source, "msg": msg, "started_at": ts}
+        elif set_active is False or (set_active is None and state in ("ready", "error", "cancelled")):
+            STATE["active_operation"] = None
+
+
+def _is_antigravity_direct_launch_available() -> bool:
+    return bool(os.getenv("ANTIGRAVITY_LS_ADDRESS", "").strip() and os.getenv("ANTIGRAVITY_CSRF_TOKEN", "").strip())
+
+
+def _get_mcp_status_snapshot() -> Dict[str, Any]:
+    with STATE_LOCK:
+        last_ep = STATE.get("mcp_last_seen_epoch")
+        last_at = STATE.get("mcp_last_seen_at")
+        last_tool = STATE.get("mcp_last_tool")
+        call_count = int(STATE.get("mcp_call_count") or 0)
+    ago_s = int(max(0, time.time() - float(last_ep))) if last_ep is not None else None
+    return {
+        "connected": last_ep is not None,
+        "recently_active": bool(ago_s is not None and ago_s <= 300),
+        "last_seen_epoch": last_ep,
+        "last_seen_at": last_at,
+        "last_seen_ago_s": ago_s,
+        "last_tool": last_tool,
+        "call_count": call_count,
+        "direct_launch_available": _is_antigravity_direct_launch_available(),
+    }
+
+
+def _summarize_inbox_tasks() -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    try:
+        pt = ai_router.get_pending_task()
+    except Exception:
+        return None, None
+    if not isinstance(pt, dict):
+        return None, None
+    raw_prompt = str(pt.get("prompt") or "").strip()
+    short_prompt = (raw_prompt[:137] + "...") if len(raw_prompt) > 140 else raw_prompt
+    st_val = pt.get("status")
+    if st_val in ("pending", "in_progress"):
+        return {
+            "task_id": pt.get("task_id"),
+            "status": st_val,
+            "task_type": pt.get("task_type") or "design",
+            "refine": bool(pt.get("refine")),
+            "prompt": short_prompt,
+            "target_model": pt.get("target_model"),
+            "effort": pt.get("effort"),
+            "max_iterations": pt.get("max_iterations"),
+            "created_at": pt.get("created_at"),
+            "created_epoch": pt.get("created_epoch"),
+            "claimed_at": pt.get("claimed_at"),
+            "claimed_epoch": pt.get("claimed_epoch"),
+            "reference_count": int(
+                pt.get("reference_count")
+                if pt.get("reference_count") is not None
+                else len(pt.get("reference_images") or [])
+            ),
+            "inbox_file": "workspace/ai_inbox/active_task.json",
+        }, None
+    if st_val in ("completed", "cancelled", "failed"):
+        return None, {
+            "task_id": pt.get("task_id"),
+            "status": st_val,
+            "refine": bool(pt.get("refine")),
+            "prompt": short_prompt,
+            "completed_at": pt.get("completed_at"),
+            "completed_epoch": pt.get("completed_epoch"),
+            "completion_notes": str(pt.get("completion_notes") or "").strip(),
+            "completed_by": pt.get("completed_by") or pt.get("claimed_by") or "Antigravity",
+        }
+    return None, None
+
+
+def _get_active_ai_job_snapshot() -> Optional[Dict[str, Any]]:
+    with JOBS_LOCK:
+        for job in reversed(list(AI_JOBS.values())):
+            if job.get("status") in ("running", "awaiting_antigravity"):
+                return _snapshot_job(job)
+    return None
+
+
+def _fem_cache_key(spec: BionicSpec) -> str:
+    """Stable hash of parameters that affect Stage 2 two-scale 3D Hex8 FEM physics."""
+    payload = {
+        "bbox": spec.bounding_box_mm,
+        "zones": [z.model_dump() for z in spec.zones],
+        "strokes": [st.model_dump() for st in spec.strokes],
+        "material": spec.material,
+        "loads": spec.loads.model_dump(),
+        "optimizer": spec.optimizer.model_dump(),
+        "archetype": spec.bionic.archetype,
+        "bio_pattern": spec.bionic.bio_pattern,
+        "bio_patterns_mix": list(getattr(spec.bionic, "bio_patterns_mix", []) or []),
+        "construction_mode": getattr(spec.bionic, "construction_mode", "solid_shell"),
+        "construction_modes_mix": list(getattr(spec.bionic, "construction_modes_mix", []) or []),
+        "spatial_freedom": round(float(getattr(spec.bionic, "spatial_freedom", 0.0)), 3),
+        "bionic_flair": round(float(getattr(spec.bionic, "bionic_flair", 0.55)), 3),
+        "porosity": round(float(spec.bionic.trabecular_porosity), 3),
+        "hw": resolve_hardware_profile(spec.bionic.hardware_profile),
+        "vf": round(float(spec.bionic.volume_fraction), 3),
+        "organic_blend_radius": round(float(spec.bionic.organic_blend_radius), 3),
+        "hollow_wall_mm": round(float(getattr(spec.bionic, "hollow_wall_mm", 0.0)), 3),
+        "cortical_shell_mm": round(float(spec.bionic.cortical_shell_mm), 3),
+        "trabecular_scale_mm": round(float(spec.bionic.trabecular_scale_mm), 3),
+        "simp_iterations": int(spec.bionic.simp_iterations),
+    }
+    fw = getattr(spec.bionic, "formwork", None)
+    if fw is not None and fw.enabled and fw.use_composite_in_fem:
+        payload["formwork_fem"] = {
+            "enabled": True,
+            "mode": fw.mode,
+            "fill_material": fw.fill_material,
+            "reinforcement": fw.reinforcement,
+            "reinforcement_pct": round(float(fw.reinforcement_pct), 2),
+            "print_material": spec.print_material if fw.mode == "stay_in_place" else "",
+        }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha1(raw).hexdigest()
+
+
+def _mesh_cache_key(spec: BionicSpec) -> str:
+    """Stable hash of parameters that affect Stage 3 mesh (excludes printer bed/profile)."""
+    bionic_data = spec.bionic.model_dump()
+    bionic_data["hardware_profile"] = resolve_hardware_profile(spec.bionic.hardware_profile)
+    bionic_data.pop("printer_profile", None)
+    bionic_data.pop("printer_bed_mm", None)
+    payload = {
+        "fem_key": _fem_cache_key(spec),
+        "bionic": bionic_data,
+        "print_material": spec.print_material,
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha1(raw).hexdigest()
+
+
+def _is_dfam_enforced(spec: BionicSpec) -> bool:
+    design_scope = str(getattr(spec.bionic, "design_scope", "conceptual") or "conceptual")
+    fw_enabled = bool(getattr(getattr(spec.bionic, "formwork", None), "enabled", False))
+    return (design_scope == "print_3d") or fw_enabled
+
+
+def _apply_conceptual_bed_fit(spec: BionicSpec, bed_fit: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(bed_fit)
+    if not _is_dfam_enforced(spec):
+        out["conceptual_unconstrained"] = True
+        out["fits_on_bed"] = True
+        out["overflow_axes"] = []
+        out["recommended_cuts"] = [1, 1, 1]
+        out["total_parts_needed"] = 1
+    else:
+        out["conceptual_unconstrained"] = False
+    return out
+
+
+def _is_removable_mold_active(spec: BionicSpec) -> bool:
+    fw = getattr(spec.bionic, "formwork", None)
+    return bool(fw and getattr(fw, "enabled", False) and getattr(fw, "mode", None) == "removable_mold")
+
+
+def _cleanup_stale_formwork_zip() -> None:
+    fw_zip = OUTPUT_DIR / "formwork_mold.zip"
+    try:
+        if fw_zip.is_file():
+            fw_zip.unlink()
+    except OSError:
+        pass
+
+
+def _formwork_zip_download_url(spec: BionicSpec, solver_meta: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    if not _is_removable_mold_active(spec):
+        return None
+    fwr = (solver_meta or {}).get("formwork_report")
+    zip_ready = bool(isinstance(fwr, dict) and fwr.get("mold_zip_available")) or (OUTPUT_DIR / "formwork_mold.zip").is_file()
+    return "/api/download/formwork_zip" if zip_ready else None
+
+
+def _quick_bbox_bed_fit(spec: BionicSpec) -> Dict[str, Any]:
+    import math
+
+    bx, by, bz = [float(v) for v in spec.bounding_box_mm]
+    bed_x, bed_y, bed_z = [float(b) for b in spec.bionic.printer_bed_mm]
+    if bx <= bed_x and by <= bed_y and bz <= bed_z:
+        return _apply_conceptual_bed_fit(
+            spec,
+            {
+                "fits_on_bed": True,
+                "recommended_rotation_z_deg": 0.0,
+                "rotated_extents_mm": [round(bx, 1), round(by, 1), round(bz, 1)],
+                "part_extents_mm": [round(bx, 1), round(by, 1), round(bz, 1)],
+                "bed_mm": [round(bed_x, 1), round(bed_y, 1), round(bed_z, 1)],
+                "overflow_axes": [],
+                "estimated_from_bbox": True,
+            },
+        )
+
+    z_ok = bz <= bed_z + 1e-6
+    best_xy_ok = False
+    best_angle = 0.0
+    best_ext = [round(bx, 1), round(by, 1), round(bz, 1)]
+    if z_ok:
+        for deg in list(range(0, 90)) + [90]:
+            rad = math.radians(deg)
+            c, s = abs(math.cos(rad)), abs(math.sin(rad))
+            rx = bx * c + by * s
+            ry = bx * s + by * c
+            if rx <= bed_x - 1.0 and ry <= bed_y - 1.0:
+                best_xy_ok = True
+                best_angle = float(deg)
+                best_ext = [round(rx, 1), round(ry, 1), round(bz, 1)]
+                break
+
+    overflow: List[str] = []
+    if not best_xy_ok:
+        if bx > bed_x:
+            overflow.append("X")
+        if by > bed_y:
+            overflow.append("Y")
+    if not z_ok:
+        overflow.append("Z")
+    return _apply_conceptual_bed_fit(
+        spec,
+        {
+            "fits_on_bed": best_xy_ok and z_ok,
+            "recommended_rotation_z_deg": best_angle,
+            "rotated_extents_mm": best_ext,
+            "part_extents_mm": [round(bx, 1), round(by, 1), round(bz, 1)],
+            "bed_mm": [round(bed_x, 1), round(bed_y, 1), round(bed_z, 1)],
+            "overflow_axes": overflow,
+            "estimated_from_bbox": True,
+        },
+    )
+
+
+def _invalidate_for_spec(spec: BionicSpec) -> None:
+    """Update current_spec and precisely mark downstream stages stale based on FEM & Mesh hashes."""
+    with STATE_LOCK:
+        STATE["current_spec"] = spec
+        STATE["stage_status"]["layout"] = "ready"
+        new_fem_key = _fem_cache_key(spec)
+        new_mesh_key = _mesh_cache_key(spec)
+        cached = STATE.get("cached_fem")
+        fem_valid = cached is not None and cached.get("key") == new_fem_key
+        mesh_valid = (
+            fem_valid
+            and STATE.get("latest_mesh") is not None
+            and STATE.get("mesh_key") == new_mesh_key
+        )
+        if not fem_valid:
+            STATE["cached_fem"] = None
+            STATE["mesh_key"] = None
+            STATE["split_report"] = None
+            STATE["stage_status"]["fem"] = "pending" if cached is None else "stale"
+            STATE["stage_status"]["mesh"] = "pending" if STATE["latest_mesh"] is None else "stale"
+            STATE["stage_status"]["print_prep"] = "pending" if not STATE["print_report"] else "stale"
+        elif not mesh_valid:
+            STATE["split_report"] = None
+            STATE["stage_status"]["fem"] = "ready"
+            STATE["stage_status"]["mesh"] = "stale" if STATE["latest_mesh"] is not None else "pending"
+            STATE["stage_status"]["print_prep"] = "stale" if STATE["print_report"] else "pending"
+        else:
+            # Only printer bed / profile changed -> keep Stage 2 & Stage 3 valid
+            STATE["split_report"] = None
+            STATE["stage_status"]["fem"] = "ready"
+            STATE["stage_status"]["mesh"] = "ready"
+            STATE["stage_status"]["print_prep"] = "stale" if STATE["print_report"] else "pending"
+
+
+def _run_stage1_layout(
+    spec: BionicSpec,
+    provider_label: Optional[str] = None,
+    ai_warning: Optional[str] = None,
+    force_reset: bool = False,
+) -> Dict[str, Any]:
+    """Etap 1: Instant layout, dimensions & boundary conditions blueprint."""
+    with PIPELINE_LOCK:
+        t0 = time.perf_counter()
+        with STATE_LOCK:
+            STATE["current_spec"] = spec
+            if provider_label is not None:
+                STATE["last_provider"] = provider_label
+            STATE["ai_warning"] = ai_warning
+
+            if force_reset:
+                STATE["cached_fem"] = None
+                STATE["mesh_key"] = None
+                STATE["latest_mesh"] = None
+                STATE["solver_meta"] = {}
+                STATE["print_report"] = {}
+                STATE["split_report"] = None
+                STATE["stl_url"] = None
+                STATE["stress_ply_url"] = None
+                STATE["fem_preview_url"] = None
+                STATE["stage_timings"] = {}
+                STATE["preview_render_url"] = None
+                STATE["preview_render_path"] = None
+                STATE["ai_last_history"] = []
+                STATE["cad_files"] = {}
+                STATE["blender_files"] = {}
+                STATE["stage_status"] = {"layout": "ready", "fem": "pending", "mesh": "pending", "print_prep": "pending"}
+                _cleanup_stale_formwork_zip()
+            else:
+                _invalidate_for_spec(spec)
+                if STATE["stage_status"]["fem"] != "ready":
+                    STATE["split_report"] = None
+
+            STATE["bed_fit"] = _quick_bbox_bed_fit(spec)
+            STATE["active_stage"] = 1
+            STATE["stage_timings"]["layout"] = round(time.perf_counter() - t0, 3)
+            STATE["state_version"] += 1
+        return _state_response()
+
+
+def _run_stage2_fem(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
+    """Etap 2: 3D Hex8 FEM physics & topology density optimization + stress voxel preview."""
+    with PIPELINE_LOCK:
+        if spec is not None:
+            _invalidate_for_spec(spec)
+        with STATE_LOCK:
+            active_spec: BionicSpec = STATE["current_spec"]
+        t0 = time.perf_counter()
+
+        fem_res, dims = run_fem_analysis_and_optimization(active_spec)
+        fem_metrics = build_fem_metrics(active_spec, fem_res, *dims)
+
+        preview_mesh = build_fem_preview_mesh(fem_res, *dims, active_spec)
+        fem_ply_path = OUTPUT_DIR / "latest_fem_preview.ply"
+        preview_mesh.export(str(fem_ply_path))
+        ts = f"{time.monotonic():.2f}_{id(fem_res)}"
+
+        with STATE_LOCK:
+            STATE["cached_fem"] = {
+                "fem_res": fem_res,
+                "dims": dims,
+                "key": _fem_cache_key(active_spec),
+            }
+            STATE["mesh_key"] = None
+            STATE["latest_mesh"] = None
+            STATE["stl_url"] = None
+            STATE["stress_ply_url"] = None
+            STATE["print_report"] = {}
+            STATE["split_report"] = None
+            STATE["cad_files"] = {}
+            STATE["blender_files"] = {}
+            _cleanup_stale_formwork_zip()
+            STATE["fem_preview_url"] = f"/outputs/latest_fem_preview.ply?t={ts}"
+            STATE["solver_meta"] = dict(fem_metrics)
+            STATE["stage_status"]["layout"] = "ready"
+            STATE["stage_status"]["fem"] = "ready"
+            STATE["stage_status"]["mesh"] = "pending"
+            STATE["stage_status"]["print_prep"] = "pending"
+            STATE["active_stage"] = 2
+            STATE["stage_timings"]["fem"] = round(time.perf_counter() - t0, 2)
+            STATE["state_version"] += 1
+        return _state_response()
+
+
+def _run_stage3_mesh(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
+    """Etap 3: High-Resolution Tight-AABB SDF + Taubin Fairing + manifold3d B-Rep CAD Booleans."""
+    with PIPELINE_LOCK:
+        if spec is not None:
+            _invalidate_for_spec(spec)
+        with STATE_LOCK:
+            active_spec: BionicSpec = STATE["current_spec"]
+            cache_key = _fem_cache_key(active_spec)
+            cached = STATE.get("cached_fem")
+
+        if cached is None or cached.get("key") != cache_key:
+            _run_stage2_fem(active_spec)
+            with STATE_LOCK:
+                cached = STATE["cached_fem"]
+
+        t0 = time.perf_counter()
+        if not _is_removable_mold_active(active_spec):
+            _cleanup_stale_formwork_zip()
+        fem_tuple = (cached["fem_res"], *cached["dims"])
+        mesh, solver_meta = generate_bionic_mesh(active_spec, OUTPUT_DIR, cached_fem=fem_tuple)
+
+        ts = f"{time.monotonic():.2f}_{id(mesh)}"
+        bed_fit = _apply_conceptual_bed_fit(active_spec, analyze_bed_fit(mesh, active_spec.bionic.printer_bed_mm))
+        with STATE_LOCK:
+            STATE["latest_mesh"] = mesh
+            STATE["mesh_key"] = _mesh_cache_key(active_spec)
+            STATE["solver_meta"] = solver_meta
+            STATE["stl_url"] = f"/outputs/latest_bionic.stl?t={ts}"
+            STATE["stress_ply_url"] = f"/outputs/latest_stress.ply?t={ts}"
+            STATE["bed_fit"] = bed_fit
+            STATE["split_report"] = None
+            STATE["stage_status"]["layout"] = "ready"
+            STATE["stage_status"]["fem"] = "ready"
+            STATE["stage_status"]["mesh"] = "ready"
+            STATE["stage_status"]["print_prep"] = "stale" if STATE["print_report"] else "pending"
+            STATE["active_stage"] = 3
+            STATE["stage_timings"]["mesh"] = round(time.perf_counter() - t0, 2)
+            STATE["state_version"] += 1
+        return _state_response()
+
+
+def _run_stage4_print_prep(
+    spec: Optional[BionicSpec] = None,
+    split_for_bed: bool = False,
+    add_dowel_pins: bool = True,
+    split_style: str = "bio_wave_2d",
+    seam_clearance_mm: float = 0.20,
+    stress_guided: bool = True,
+) -> Dict[str, Any]:
+    """Etap 4: DfAM Analysis, Printer Bed Fit Check & Optional Multi-Part Splitting."""
+    with PIPELINE_LOCK:
+        if spec is not None:
+            _invalidate_for_spec(spec)
+        with STATE_LOCK:
+            active_spec: BionicSpec = STATE["current_spec"]
+            need_mesh = STATE["latest_mesh"] is None or STATE["stage_status"]["mesh"] != "ready"
+
+        if need_mesh:
+            _run_stage3_mesh(active_spec)
+
+        t0 = time.perf_counter()
+        with STATE_LOCK:
+            mesh = STATE["latest_mesh"]
+            solver_meta = STATE.get("solver_meta")
+        print_report = analyze_3d_printability(
+            mesh,
+            active_spec,
+            solver_meta=solver_meta,
+            workspace_dir=WORKSPACE_DIR / "workspace",
+        )
+        bed_fit = _apply_conceptual_bed_fit(active_spec, analyze_bed_fit(mesh, active_spec.bionic.printer_bed_mm))
+        print_report["bed_fit"] = bed_fit
+
+        split_report = None
+        if split_for_bed:
+            split_report = split_mesh_for_bed(
+                mesh,
+                OUTPUT_DIR,
+                project_name=active_spec.project_name,
+                bed_mm=active_spec.bionic.printer_bed_mm,
+                add_dowel_pins=add_dowel_pins,
+                split_style=split_style,
+                seam_clearance_mm=seam_clearance_mm,
+                stress_guided=stress_guided,
+                stress_mesh_path=(OUTPUT_DIR / "latest_stress.ply"),
+            )
+
+        with STATE_LOCK:
+            STATE["print_report"] = print_report
+            STATE["bed_fit"] = bed_fit
+            STATE["split_report"] = split_report
+            if isinstance(split_report, dict) and split_report.get("status") == "too_many_parts":
+                STATE["ai_warning"] = split_report.get("error")
+            STATE["stage_status"]["print_prep"] = "ready"
+            STATE["active_stage"] = 4
+            STATE["stage_timings"]["print_prep"] = round(time.perf_counter() - t0, 2)
+            STATE["state_version"] += 1
+        return _state_response()
+
+
+def _run_to_stage(
+    spec: BionicSpec,
+    target_stage: int,
+    provider_label: Optional[str] = None,
+    ai_warning: Optional[str] = None,
+    force_reset: bool = True,
+) -> Dict[str, Any]:
+    with PIPELINE_LOCK:
+        _run_stage1_layout(spec, provider_label=provider_label, ai_warning=ai_warning, force_reset=force_reset)
+        if target_stage >= 2:
+            _run_stage2_fem()
+        if target_stage >= 3:
+            _run_stage3_mesh()
+        if target_stage >= 4:
+            _run_stage4_print_prep(split_for_bed=False)
+        return _state_response()
+
+
+def _ref_frame_url(fp: str) -> Optional[str]:
+    try:
+        rel = Path(fp).resolve().relative_to(REFERENCES_DIR.resolve())
+        return f"/ai_references/{rel.as_posix()}"
+    except Exception:
+        return None
+
+
+def _decorate_reference(item: Dict[str, Any]) -> Dict[str, Any]:
+    copy = dict(item)
+    copy["frame_urls"] = [u for u in (_ref_frame_url(p) for p in copy.get("frame_paths", [])) if u]
+    return copy
+
+
+def _deep_merge_dict(base: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
+    merged = dict(base)
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(merged.get(k), dict):
+            merged[k] = _deep_merge_dict(merged[k], v)
+        else:
+            merged[k] = v
+    return merged
+
+
+def _apply_named_list_patch(
+    items: List[Dict[str, Any]],
+    upsert_items: Optional[List[Dict[str, Any]]],
+    remove_names: Optional[List[str]],
+) -> List[Dict[str, Any]]:
+    """Incrementally remove/replace/append dict items keyed by 'name' while preserving order."""
+    out = [dict(it) for it in items if isinstance(it, dict)]
+    if remove_names:
+        rm_set = {str(n) for n in remove_names}
+        out = [it for it in out if str(it.get("name", "")) not in rm_set]
+    if upsert_items:
+        index_by_name = {str(it.get("name", "")): idx for idx, it in enumerate(out) if it.get("name")}
+        for new_it in upsert_items:
+            if not isinstance(new_it, dict):
+                continue
+            nm = str(new_it.get("name", ""))
+            if nm and nm in index_by_name:
+                out[index_by_name[nm]] = _deep_merge_dict(out[index_by_name[nm]], new_it)
+            else:
+                if nm:
+                    index_by_name[nm] = len(out)
+                out.append(dict(new_it))
+    return out
+
+
+def _apply_spec_patch_dict(cur_dict: Dict[str, Any], patch: Dict[str, Any]) -> BionicSpec:
+    """Apply deep-merge + named list upserts/removals onto a BionicSpec dict and validate."""
+    patch_clean = dict(patch)
+    upsert_strokes = patch_clean.pop("upsert_strokes", None)
+    remove_strokes = patch_clean.pop("remove_strokes", None)
+    upsert_zones = patch_clean.pop("upsert_zones", None)
+    remove_zones = patch_clean.pop("remove_zones", None)
+
+    merged = _deep_merge_dict(cur_dict, patch_clean)
+    if upsert_strokes or remove_strokes:
+        merged["strokes"] = _apply_named_list_patch(merged.get("strokes") or [], upsert_strokes, remove_strokes)
+    if upsert_zones or remove_zones:
+        merged["zones"] = _apply_named_list_patch(merged.get("zones") or [], upsert_zones, remove_zones)
+    try:
+        return BionicSpec.model_validate(merged)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Niepoprawny patch BionicSpec: {exc}") from exc
+
+
+def _ensure_preview_render(include_zones: bool = True, tag: str = "latest") -> Dict[str, Any]:
+    with PIPELINE_LOCK:
+        with STATE_LOCK:
+            spec: BionicSpec = STATE["current_spec"].model_copy(deep=True)
+            mesh = STATE.get("latest_mesh")
+            mesh_ready = STATE.get("stage_status", {}).get("mesh") == "ready"
+            solver_meta = dict(STATE.get("solver_meta") or {})
+            print_report = dict(STATE.get("print_report") or {})
+            stage = int(STATE.get("active_stage") or 1)
+            state_ver = int(STATE.get("state_version") or 0)
+            out_name = f"preview_{tag}.png"
+            out_path = RENDERS_DIR / out_name
+            is_blueprint = False
+
+        spec_eff = apply_effective_load_direction(spec)
+        if stage >= 3 and mesh_ready and mesh is not None and len(getattr(mesh, "faces", [])) > 0:
+            render_multiview_sheet(
+                mesh,
+                out_path,
+                project_name=spec.project_name,
+                meta={**solver_meta, **print_report},
+                zones=spec_eff.zones if include_zones else None,
+                strokes=spec_eff.strokes if include_zones else None,
+            )
+        else:
+            is_blueprint = True
+            render_stage1_blueprint(spec, out_path)
+
+        url = f"/outputs/renders/{out_name}?v={state_ver}_{int(time.time() * 100)}"
+        resolved_path = str(out_path.resolve())
+        with STATE_LOCK:
+            STATE["preview_render_path"] = resolved_path
+            STATE["preview_render_url"] = url
+        return {
+            "preview_path": resolved_path,
+            "preview_url": url,
+            "is_blueprint": is_blueprint,
+            "active_stage": stage,
+            "project_name": spec.project_name,
+        }
+
+
+def _state_response() -> Dict[str, Any]:
+    with STATE_LOCK:
+        spec: BionicSpec = STATE["current_spec"]
+        return {
+            "spec": spec.model_dump(),
+            "state_version": STATE["state_version"],
+            "active_stage": STATE["active_stage"],
+            "stage_status": dict(STATE["stage_status"]),
+            "stage_timings": dict(STATE["stage_timings"]),
+            "solver_meta": STATE["solver_meta"],
+            "print_report": STATE["print_report"],
+            "bed_fit": STATE["bed_fit"],
+            "split_report": STATE["split_report"],
+            "last_provider": STATE["last_provider"],
+            "active_project_id": STATE.get("active_project_id"),
+            "active_project_name": STATE.get("active_project_name"),
+            "ai_warning": STATE["ai_warning"],
+            "presets": {k: v.project_name for k, v in PRESETS.items()},
+            "preset_meta": PRESET_CATEGORIES,
+            "printer_presets": list_all_printer_profiles(WORKSPACE_DIR / "workspace"),
+            "materials": {k: v.model_dump() for k, v in MATERIALS.items()},
+            "fill_materials": {k: v.model_dump() for k, v in FILL_MATERIALS.items()},
+            "reinforcements": {k: v.model_dump() for k, v in REINFORCEMENTS.items()},
+            "gravity_presets": GRAVITY_PRESETS,
+            "ai_status": ai_router.get_status(),
+            "tools": {
+                "freecad_available": freecad_bridge.is_available(),
+                "blender_available": blender_bridge.is_available(),
+            },
+            "stl_url": STATE["stl_url"],
+            "stress_ply_url": STATE["stress_ply_url"],
+            "fem_preview_url": STATE["fem_preview_url"],
+            "preview_render_url": STATE.get("preview_render_url"),
+            "preview_render_path": STATE.get("preview_render_path"),
+            "ai_last_history": list(STATE.get("ai_last_history") or []),
+            "references": [_decorate_reference(r) for r in list_recent_references(REFERENCES_DIR, limit=12)],
+            "activity_version": int(STATE.get("activity_version") or 0),
+            "active_operation": dict(STATE["active_operation"]) if isinstance(STATE.get("active_operation"), dict) else None,
+            "activity_log": list(STATE.get("activity_log") or [])[:25],
+            "active_ai_job": _get_active_ai_job_snapshot(),
+            "mcp_status": _get_mcp_status_snapshot(),
+            "hardware": detect_host_hardware(),
+        }
+
+
+OPENAPI_TAGS = [
+    {"name": "System & Schematy", "description": "Diagnostyka serwera, schemat BionicSpec, katalog materiałów, drukarek i presetów."},
+    {"name": "Specyfikacja & Presety", "description": "Pobieranie, podmiana, walidacja i częściowa aktualizacja aktywnego modelu BionicSpec."},
+    {"name": "Rurociąg 4-Etapowy", "description": "Sterowanie krokowe: Etap 1 Layout -> Etap 2 MES 3D -> Etap 3 Siatka HD -> Etap 4 Druk 3D."},
+    {"name": "Automatyzacja & Batch", "description": "Jednoetapowy punkt wejścia `/api/pipeline/run` do automatycznej obsługi przez zewnętrzne programy."},
+    {"name": "AI & Media", "description": "Generacja projektów AI, wieloiteracyjna pętla Krytyka, referencje foto/wideo oraz skrzynka Antigravity MCP."},
+    {"name": "Wymiana AI (OpenClaw / Agenty)", "description": "Uniwersalny protokół wymiany danych `biotopo.ai_exchange.v1` dla OpenClaw, Antigravity, botów i asystentów AI."},
+    {"name": "Projekty", "description": "Zapis, lista, otwieranie i usuwanie projektów `.biotop.json` na serwerze."},
+    {"name": "Eksport & CAD", "description": "Pobieranie siatek STL/OBJ/PLY/ZIP oraz mosty FreeCAD (.FCStd/.STEP) i Blender (.blend)."},
+    {"name": "Dokumentacja", "description": "Wbudowana instrukcja użytkownika i dokumentacja klienta API offline."},
+]
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    startup_spec, startup_provider, startup_stage = _build_startup_spec()
+    _run_to_stage(startup_spec, target_stage=startup_stage, provider_label=startup_provider, force_reset=True)
+    yield
+
+
+app = FastAPI(
+    title="BIOTOP - Stwarzanie Organiczne (REST API & 4-Stage CAD/FEM Engine)",
+    version=__version__,
+    description=(
+        "Interfejs HTTP REST / OpenAPI dla **BioTopo Studio (BIOTOP)**.\n\n"
+        "Pozwala zewnętrznym programom, skryptom Python/Node/Bash oraz systemom CAD/CAM sterować "
+        "4-etapowym potokiem bionicznego projektowania (Layout -> Hex8 MES 3D -> Siatka HD & B-Rep -> DfAM/Podział 3D), "
+        "uruchamiać pętle AI oraz pobierać pliki STL, OBJ, PLY, STEP, .blend i paczki ZIP.\n\n"
+        "- Instrukcja offline w aplikacji: `/help`\n"
+        "- Dokumentacja OpenAPI: `/docs` oraz `/redoc`\n"
+        "- Opcjonalne uwierzytelnianie: ustaw zmienną `BIOTOPO_API_KEY` i przekazuj nagłówek `X-API-Key` lub `Authorization: Bearer <klucz>`."
+    ),
+    openapi_tags=OPENAPI_TAGS,
+    lifespan=lifespan,
+)
+
+
+@app.middleware("http")
+async def _api_key_auth_middleware(request: Request, call_next):
+    expected = os.getenv("BIOTOPO_API_KEY", "").strip()
+    path = request.url.path
+    is_protected = (
+        (path.startswith("/api/") and path != "/api/health")
+        or path == "/outputs"
+        or path.startswith("/outputs/")
+        or path == "/ai_references"
+        or path.startswith("/ai_references/")
+        or path in ("/docs", "/redoc", "/openapi.json")
+        or path.startswith("/docs/")
+        or path.startswith("/redoc/")
+    )
+    if expected and is_protected and request.method != "OPTIONS":
+        provided = (request.headers.get("X-API-Key") or "").strip()
+        if not provided:
+            auth_hdr = (request.headers.get("Authorization") or "").strip()
+            if auth_hdr.lower().startswith("bearer "):
+                provided = auth_hdr[7:].strip()
+        if not provided:
+            provided = (request.query_params.get("api_key") or "").strip()
+        if not provided or not hmac.compare_digest(provided, expected):
+            return JSONResponse(
+                status_code=401,
+                content={
+                    "detail": (
+                        "Nieprawidłowy lub brakujący klucz API "
+                        "(użyj nagłówka X-API-Key, Authorization: Bearer <klucz> lub parametru ?api_key=...)."
+                    )
+                },
+            )
+    client_hdr = (request.headers.get("X-Biotopo-Client") or "").strip().lower()
+    tool_hdr = (request.headers.get("X-Biotopo-Tool") or "").strip()
+    if client_hdr == "antigravity_mcp":
+        now_ep = time.time()
+        with STATE_LOCK:
+            STATE["mcp_last_seen_epoch"] = now_ep
+            STATE["mcp_last_seen_at"] = time.strftime("%H:%M:%S")
+            STATE["mcp_last_tool"] = tool_hdr or request.url.path
+            STATE["mcp_call_count"] = int(STATE.get("mcp_call_count") or 0) + 1
+    tok_client = _REQUEST_CLIENT.set(client_hdr)
+    tok_tool = _REQUEST_TOOL.set(tool_hdr)
+    try:
+        return await call_next(request)
+    finally:
+        _REQUEST_TOOL.reset(tok_tool)
+        _REQUEST_CLIENT.reset(tok_client)
+
+
+# Domyślnie tylko własny adres (same-origin): UI Studio działa bez CORS, a obca strona otwarta
+# w przeglądarce nie może wołać API na localhost (kasowanie projektów, zlecenia AI na limitach).
+# Dodatkowe frontendy: BIOTOPO_CORS_ORIGINS="http://localhost:3000,..."; dawne zachowanie: BIOTOPO_CORS_ORIGINS="*".
+_cors_raw = os.getenv("BIOTOPO_CORS_ORIGINS", "").strip()
+_cors_origins = [o.strip().rstrip("/") for o in _cors_raw.split(",") if o.strip()]
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+@app.middleware("http")
+async def _cross_origin_write_guard(request: Request, call_next):
+    """Blokuje zapisy z obcych stron (CSRF): CORS nie zatrzymuje „prostych” POST-ów (formularz, multipart)."""
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    if origin and request.method not in _SAFE_METHODS and "*" not in _cors_origins:
+        own = f"{request.url.scheme}://{request.headers.get('host', '')}"
+        if origin != own and origin not in _cors_origins:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": f"Żądanie z obcej strony ({origin}) zablokowane. Dopisz ją do BIOTOPO_CORS_ORIGINS."},
+            )
+    return await call_next(request)
+
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+_outputs_static = StaticFiles(directory=str(OUTPUT_DIR))
+_static_files = StaticFiles(directory=str(STATIC_DIR))
+_refs_static = StaticFiles(directory=str(REFERENCES_DIR))
+app.mount("/outputs", _outputs_static, name="outputs")
+app.mount("/static", _static_files, name="static")
+app.mount("/ai_references", _refs_static, name="ai_references")
+
+
+def _refresh_static_mount(sf: StaticFiles, new_dir: Path) -> None:
+    sf.directory = str(new_dir)
+    sf.all_directories = sf.get_directories(sf.directory, sf.packages)
+    sf.config_checked = False
+
+
+def reset_state(run_pipeline: bool = False) -> None:
+    """Przywraca czysty stan początkowy w pamięci oraz opróżnia kolejkę zadań AI."""
+    with JOBS_LOCK:
+        for job in AI_JOBS.values():
+            if job.get("status") in ("running", "awaiting_antigravity"):
+                job["cancel_requested"] = True
+        AI_JOBS.clear()
+    with VARIANTS_LOCK:
+        VARIANT_BATCHES.clear()
+    with PIPELINE_LOCK:
+        startup_spec, startup_provider, startup_stage = _build_startup_spec()
+        with STATE_LOCK:
+            STATE.update(
+                {
+                    "current_spec": startup_spec,
+                    "state_version": 0,
+                    "active_stage": startup_stage,
+                    "stage_status": {
+                        "layout": "pending",
+                        "fem": "pending",
+                        "mesh": "pending",
+                        "print_prep": "pending",
+                    },
+                    "stage_timings": {},
+                    "cached_fem": None,
+                    "mesh_key": None,
+                    "latest_mesh": None,
+                    "solver_meta": {},
+                    "print_report": {},
+                    "bed_fit": None,
+                    "split_report": None,
+                    "last_provider": startup_provider,
+                    "ai_warning": None,
+                    "stl_url": None,
+                    "stress_ply_url": None,
+                    "fem_preview_url": None,
+                    "preview_render_url": None,
+                    "preview_render_path": None,
+                    "ai_last_history": [],
+                    "cad_files": {},
+                    "blender_files": {},
+                    "activity_version": 0,
+                    "active_operation": None,
+                    "activity_log": [],
+                    "mcp_last_seen_epoch": None,
+                    "mcp_last_seen_at": None,
+                    "mcp_last_tool": None,
+                    "mcp_call_count": 0,
+                }
+            )
+            _cleanup_stale_formwork_zip()
+        if run_pipeline:
+            _run_to_stage(
+                startup_spec,
+                target_stage=startup_stage,
+                provider_label=startup_provider,
+                force_reset=True,
+            )
+
+
+def configure_workspace(workspace_dir: Path, *, reset_ai_inbox: bool = False) -> Path:
+    """Przekierowuje wszystkie ścieżki robocze aplikacji (workspace/outputs/references) i montowania StaticFiles."""
+    global WORKSPACE_DIR, OUTPUT_DIR, RENDERS_DIR, PROJECTS_DIR, VARIANTS_DIR, REFERENCES_DIR
+    global ai_router, freecad_bridge, blender_bridge
+
+    ws = Path(workspace_dir).resolve()
+    out_dir = ws / "workspace" / "outputs"
+    renders_dir = out_dir / "renders"
+    projects_dir = out_dir / "projects"
+    variants_dir = out_dir / "variants"
+    refs_dir = ws / "workspace" / "ai_references"
+    for d in (out_dir, renders_dir, projects_dir, variants_dir, refs_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    with PIPELINE_LOCK:
+        WORKSPACE_DIR = ws
+        OUTPUT_DIR = out_dir
+        RENDERS_DIR = renders_dir
+        PROJECTS_DIR = projects_dir
+        VARIANTS_DIR = variants_dir
+        REFERENCES_DIR = refs_dir
+        ai_router = AIRouter(ws)
+        if reset_ai_inbox and ai_router.active_task_path.exists():
+            ai_router.active_task_path.unlink()
+        freecad_bridge = FreeCADBridge(ws)
+        blender_bridge = BlenderBridge(ws)
+        _refresh_static_mount(_outputs_static, OUTPUT_DIR)
+        _refresh_static_mount(_refs_static, REFERENCES_DIR)
+        reset_state(run_pipeline=False)
+    return ws
+
+
+def _resolve_refs_http(reference_ids: Optional[List[str]]) -> List[Path]:
+    """Waliduje i rozwiązuje identyfikatory referencji w obrebie REFERENCES_DIR (HTTP 400 przy błędzie)."""
+    try:
+        return resolve_reference_paths(list(reference_ids or []), REFERENCES_DIR)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Nieprawidłowy identyfikator referencji: {exc}") from exc
+
+
+class PromptRequest(BaseModel):
+    prompt: str
+    provider: str = "heuristic_bionic"
+    model_name: Optional[str] = None
+    effort: str = "high"
+    refine: bool = False
+    stop_at_stage: int = 4
+    reference_ids: List[str] = Field(default_factory=list)
+    design_preferences: Optional[Dict[str, Any]] = None
+
+
+class StartAIJobRequest(BaseModel):
+    prompt: str
+    provider: str = "claude_cli"
+    model_name: Optional[str] = None
+    effort: str = "high"
+    max_iterations: int = 3
+    force_full_iterations: bool = True
+    refine: bool = False
+    stop_at_stage: int = 4
+    reference_ids: List[str] = Field(default_factory=list)
+    critic_provider: Optional[str] = None
+    critic_model: Optional[str] = None
+    architect_provider: Optional[str] = None
+    architect_model: Optional[str] = None
+    design_preferences: Optional[Dict[str, Any]] = None
+
+
+class AntigravityDispatchRequest(BaseModel):
+    prompt: str
+    model_name: str = "auto_hybrid"
+    effort: str = "xhigh"
+    max_iterations: int = 3
+    force_full_iterations: bool = True
+    refine: bool = False
+    reference_ids: List[str] = Field(default_factory=list)
+    critic_provider: Optional[str] = None
+    critic_model: Optional[str] = None
+    design_preferences: Optional[Dict[str, Any]] = None
+    target_assistant: str = "antigravity"
+
+
+class CompleteTaskRequest(BaseModel):
+    status: str = "completed"
+    notes: str = ""
+    critic_review: Optional[Dict[str, Any]] = None
+    assistant_name: Optional[str] = None
+
+
+class AIExchangeImportRequest(BaseModel):
+    spec: Optional[Dict[str, Any]] = None
+    patch: Optional[Dict[str, Any]] = None
+    raw_text: Optional[str] = None
+    assistant_name: str = "external_ai"
+    stop_at_stage: int = Field(default=4, ge=1, le=4)
+    validate_only: bool = False
+    render_preview: bool = True
+    include_preview_base64: bool = False
+    complete_pending_task: bool = False
+    task_status: str = "completed"
+    notes: str = ""
+    critic_review: Optional[Dict[str, Any]] = None
+
+
+class AIExchangeTaskRequest(BaseModel):
+    prompt: str
+    target_assistant: str = "any"
+    model_name: str = "auto_hybrid"
+    effort: str = "xhigh"
+    max_iterations: int = Field(default=3, ge=1, le=8)
+    force_full_iterations: bool = True
+    refine: bool = False
+    reference_ids: List[str] = Field(default_factory=list)
+    critic_provider: Optional[str] = None
+    critic_model: Optional[str] = None
+    design_preferences: Optional[Dict[str, Any]] = None
+
+
+class CritiqueRequest(BaseModel):
+    prompt: str
+    critic_provider: str = "claude_cli"
+    critic_model: Optional[str] = None
+    effort: str = "high"
+    reference_ids: List[str] = Field(default_factory=list)
+    design_preferences: Optional[Dict[str, Any]] = None
+
+
+class PatchSpecRequest(BaseModel):
+    patch: Dict[str, Any]
+    stop_at_stage: int = 1
+    provider_label: str = "Antigravity MCP (Patch)"
+
+
+class LayoutStageRequest(BaseModel):
+    spec: Optional[BionicSpec] = None
+    target_size_mm: Optional[Tuple[float, float, float]] = None
+    uniform_scale: Optional[float] = None
+    preserve_bolt_holes: bool = True
+
+
+class PrintPrepRequest(BaseModel):
+    spec: Optional[BionicSpec] = None
+    split_for_bed: bool = False
+    add_dowel_pins: bool = True
+    printer_profile: Optional[str] = None
+    split_style: Literal["flat", "bio_wave_2d", "cranial_suture", "organic_dovetail", "scarf_wave"] = "bio_wave_2d"
+    seam_clearance_mm: float = Field(default=0.20, ge=0.0, le=0.6)
+    stress_guided: bool = True
+
+
+class VariantsGenerateRequest(BaseModel):
+    spec: Optional[BionicSpec] = None
+    variants: Optional[List[Dict[str, Any]]] = None
+    mesh_quality: Literal["draft", "standard"] = "draft"
+    resolution_preset: Literal["local_fast", "local_rtx3060"] = "local_fast"
+    use_genetic: bool = False
+    prompt: Optional[str] = None
+    from_prompt: bool = False
+    provider: Optional[str] = None
+    model_name: Optional[str] = None
+    effort: Optional[str] = None
+    reference_ids: List[str] = Field(default_factory=list)
+
+
+class GeneticEvolveRequest(BaseModel):
+    spec: Optional[BionicSpec] = None
+    population_size: Optional[int] = Field(None, ge=4, le=16)
+    generations: Optional[int] = Field(None, ge=1, le=10)
+    mutation_rate: Optional[float] = Field(None, ge=0.05, le=0.8)
+    stop_at_stage: int = Field(3, ge=2, le=4)
+
+
+class VariantSelectRequest(BaseModel):
+    batch_id: str
+    variant_id: str
+    run_hd: bool = True
+    target_quality: Literal["draft", "standard", "high", "ultra"] = "high"
+
+
+class VariantsBreedRequest(BaseModel):
+    batch_id: Optional[str] = None
+    variant_id_a: Optional[str] = None
+    variant_a: Optional[str] = None
+    variant_id_b: Optional[str] = None
+    variant_b: Optional[str] = None
+    weight_a: float = 0.5
+    spec_a: Optional[Dict[str, Any]] = None
+    spec_b: Optional[Dict[str, Any]] = None
+    mesh_quality: Literal["draft", "standard"] = "draft"
+    resolution_preset: Literal["local_fast", "local_rtx3060"] = "local_fast"
+
+
+class SubscriptionPacketRequest(BaseModel):
+    prompt: str
+    refine: bool = False
+    model_name: Optional[str] = None
+    effort: str = "high"
+    max_iterations: int = 3
+    reference_ids: List[str] = Field(default_factory=list)
+    design_preferences: Optional[Dict[str, Any]] = None
+
+
+class ImportJsonRequest(BaseModel):
+    json_text: str
+    stop_at_stage: int = 4
+    provider_label: str = "Most Subskrypcyjny (Antigravity / Web JSON)"
+
+
+class PipelineRunRequest(BaseModel):
+    spec: Optional[BionicSpec] = None
+    preset_id: Optional[str] = None
+    prompt: Optional[str] = None
+    provider: str = "heuristic_bionic"
+    model_name: Optional[str] = None
+    effort: str = "high"
+    refine: bool = False
+    reference_ids: List[str] = Field(default_factory=list)
+    design_preferences: Optional[Dict[str, Any]] = None
+    patch: Optional[Dict[str, Any]] = None
+    target_size_mm: Optional[Tuple[float, float, float]] = None
+    uniform_scale: Optional[float] = None
+    preserve_bolt_holes: bool = True
+    stop_at_stage: int = 4
+    printer_profile: Optional[str] = None
+    split_for_bed: bool = False
+    add_dowel_pins: bool = True
+    split_style: Literal["flat", "bio_wave_2d", "cranial_suture", "organic_dovetail", "scarf_wave"] = "bio_wave_2d"
+    seam_clearance_mm: float = Field(default=0.20, ge=0.0, le=0.6)
+    stress_guided: bool = True
+    provider_label: Optional[str] = None
+    render_preview: bool = False
+    include_zones: bool = True
+    export_freecad: bool = False
+    export_blender: bool = False
+    include_full_state: bool = False
+
+
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+def index() -> HTMLResponse:
+    index_file = STATIC_DIR / "index.html"
+    if not index_file.is_file():
+        raise HTTPException(status_code=404, detail="Brak strony startowej (index.html).")
+    return HTMLResponse(index_file.read_text(encoding="utf-8"))
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> FileResponse:
+    icon_file = STATIC_DIR / "biotop-icon.svg"
+    if not icon_file.is_file():
+        raise HTTPException(status_code=404, detail="Brak ikony favicon.")
+    return FileResponse(icon_file, media_type="image/svg+xml")
+
+
+@app.get("/help", response_class=HTMLResponse, tags=["Dokumentacja"])
+def help_page() -> HTMLResponse:
+    help_file = STATIC_DIR / "help.html"
+    if not help_file.is_file():
+        raise HTTPException(status_code=404, detail="Brak strony pomocy (help.html).")
+    return HTMLResponse(help_file.read_text(encoding="utf-8"))
+
+
+def _resolve_doc_path(pl_name: str, en_name: str, lang: str = "pl") -> Path:
+    use_en = str(lang or "pl").strip().lower().startswith("en")
+    primary = DOCS_DIR / (en_name if use_en else pl_name)
+    if primary.is_file():
+        return primary
+    fallback = DOCS_DIR / pl_name
+    if fallback.is_file():
+        return fallback
+    raise HTTPException(status_code=404, detail=f"Nie znaleziono dokumentu {primary.name}.")
+
+
+def _doc_response(pl_name: str, en_name: str, lang: str = "pl", download: bool = False) -> PlainTextResponse:
+    doc_path = _resolve_doc_path(pl_name, en_name, lang)
+    headers: Dict[str, str] = {}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="{doc_path.name}"'
+    return PlainTextResponse(
+        doc_path.read_text(encoding="utf-8"),
+        media_type="text/markdown; charset=utf-8",
+        headers=headers,
+    )
+
+
+@app.get("/api/docs/user-manual", response_class=PlainTextResponse, tags=["Dokumentacja"])
+def api_docs_user_manual(lang: str = "pl", download: bool = False) -> PlainTextResponse:
+    return _doc_response("INSTRUKCJA_UZYTKOWNIKA.md", "USER_GUIDE_EN.md", lang, download=download)
+
+
+@app.get("/api/docs/api-guide", response_class=PlainTextResponse, tags=["Dokumentacja"])
+def api_docs_api_guide(lang: str = "pl", download: bool = False) -> PlainTextResponse:
+    return _doc_response("INSTRUKCJA_KLIENTA_API.md", "API_CLIENT_GUIDE_EN.md", lang, download=download)
+
+
+@app.get("/api/docs/ai-assistants", response_class=PlainTextResponse, tags=["Dokumentacja"])
+def api_docs_ai_assistants(lang: str = "pl", download: bool = False) -> PlainTextResponse:
+    return _doc_response("INSTRUKCJA_ASYSTENTOW_AI.md", "AI_ASSISTANTS_GUIDE_EN.md", lang, download=download)
+
+
+@app.get("/llms.txt", response_class=PlainTextResponse, tags=["Dokumentacja"])
+def llms_txt() -> PlainTextResponse:
+    """Zwięzły przewodnik odkrywania API i protokołu wymiany dla asystentów AI (OpenClaw, Antigravity, Claude)."""
+    auth_enabled = bool(os.getenv("BIOTOPO_API_KEY", "").strip())
+    lines = [
+        "# BIOTOP — BioTopo Studio (AI Assistant & OpenClaw Integration)",
+        "",
+        "> 4-stage bionic 3D CAD, Hex8 FEM topology optimization, DfAM 3D-print preparation, and multi-view PNG preview engine.",
+        f"> Version: {__version__}",
+        f"> Auth required for /api/* (except /api/health): {'YES (set X-API-Key or Authorization: Bearer <BIOTOPO_API_KEY>)' if auth_enabled else 'NO (open on localhost by default)'}",
+        "",
+        "## Quick Discovery Endpoints",
+        "- GET /api/health — server readiness, active stage, auth status",
+        "- GET /api/ai/exchange/manifest — machine-readable AI exchange capabilities (`biotopo.ai_exchange.v1`)",
+        "- GET /api/ai/exchange/bundle?include_spec=true&render_preview=true&include_preview_base64=false — export full project state, FEM/DfAM metrics, validation, downloads, and optional 4-view PNG",
+        "- POST /api/ai/exchange/import — apply full `BionicSpec`, surgical `patch`, or `raw_text` (including Markdown ```json``` blocks), with optional `validate_only=true` and `complete_pending_task=true`",
+        "- GET /api/ai/exchange/task?claim=true&assistant=openclaw — fetch & claim active task from shared AI inbox",
+        "- POST /api/ai/exchange/task — enqueue task for external AI assistants",
+        "- POST /api/ai/exchange/task/complete — mark active task completed / attach critic_review",
+        "- GET /api/ai/assistant/providers — list providers & billing tiers for conversational parameter assistant",
+        "- POST /api/ai/assistant/chat — run conversational parameter-tuning turn (sync or async Grok bridge)",
+        "- GET /api/ai/assistant/poll/{request_id} — poll asynchronous Grok Bot parameter assistant result",
+        "- GET /api/schema — full BionicSpec JSON Schema & valid enums",
+        "",
+        "## Coordinate System Rule (Critical)",
+        "- Units: millimeters (mm). Origin (0, 0, 0) is ALWAYS at the center of bounding_box_mm = [bx, by, bz].",
+        "- All zone centers and stroke points must lie within [-bx/2..bx/2, -by/2..by/2, -bz/2..bz/2].",
+        "",
+        "## CLI, MCP & OpenClaw Skill",
+        "- Remote CLI: `./biotop_cli.sh exchange export --preview --out bundle.json`",
+        "- Remote CLI import: `./biotop_cli.sh exchange import model.json --assistant openclaw --stage 4`",
+        "- MCP Server (`stdio`): `.venv/bin/python -m biotopo.mcp_server` (17 tools)",
+        "- OpenClaw Skill: `integrations/openclaw/biotopo-studio/SKILL.md` (installer: `./integrations/openclaw/install_openclaw_skill.sh`)",
+        "- Full AI Assistants Guide (PL / EN): `/api/docs/ai-assistants?lang=en` (or `/help?doc=ai&lang=en`)",
+    ]
+    return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; charset=utf-8")
+
+
+@app.get("/api/health", tags=["System & Schematy"])
+def get_health() -> Dict[str, Any]:
+    """Lekki endpoint kontrolny (zawsze otwarty, nawet przy włączonym BIOTOPO_API_KEY)."""
+    with STATE_LOCK:
+        return {
+            "status": "ok",
+            "app": "BIOTOP",
+            "version": __version__,
+            "state_version": STATE["state_version"],
+            "active_stage": STATE["active_stage"],
+            "stage_status": dict(STATE["stage_status"]),
+            "project_name": STATE["current_spec"].project_name,
+            "auth_enabled": bool(os.getenv("BIOTOPO_API_KEY", "").strip()),
+            "tools": {
+                "freecad_available": freecad_bridge.is_available(),
+                "blender_available": blender_bridge.is_available(),
+            },
+            "hardware": detect_host_hardware(),
+        }
+
+
+@app.get("/api/version", tags=["System & Schematy"])
+def get_version() -> Dict[str, Any]:
+    pending_summary, last_summary = _summarize_inbox_tasks()
+    mcp_snap = _get_mcp_status_snapshot()
+    with STATE_LOCK:
+        return {
+            "state_version": STATE["state_version"],
+            "active_stage": STATE["active_stage"],
+            "project_name": STATE["current_spec"].project_name,
+            "activity_version": int(STATE.get("activity_version") or 0),
+            "active_operation": dict(STATE["active_operation"]) if isinstance(STATE.get("active_operation"), dict) else None,
+            "pending_antigravity_task": pending_summary,
+            "last_antigravity_task": last_summary,
+            "active_ai_job": _get_active_ai_job_snapshot(),
+            "mcp_status": mcp_snap,
+        }
+
+
+@app.get("/api/activity", tags=["System & Schematy"])
+def get_activity() -> Dict[str, Any]:
+    """Zwraca dziennik aktywności backendu/MCP, trwającą operację i aktywne zadanie Antigravity."""
+    ai_st = ai_router.get_status()
+    mcp_snap = _get_mcp_status_snapshot()
+    with STATE_LOCK:
+        return {
+            "state_version": STATE["state_version"],
+            "activity_version": int(STATE.get("activity_version") or 0),
+            "active_operation": dict(STATE["active_operation"]) if isinstance(STATE.get("active_operation"), dict) else None,
+            "activity_log": list(STATE.get("activity_log") or [])[:25],
+            "active_ai_job": _get_active_ai_job_snapshot(),
+            "pending_antigravity_task": ai_st.get("pending_antigravity_task"),
+            "last_antigravity_task": ai_st.get("last_antigravity_task"),
+            "mcp_status": mcp_snap,
+        }
+
+
+@app.get("/api/schema", tags=["System & Schematy"])
+def get_schema() -> Dict[str, Any]:
+    """Zwraca schemat JSON BionicSpec oraz wszystkie dopuszczalne enumeracje dla klientów zewnętrznych."""
+    return {
+        "version": __version__,
+        "coordinate_frame": "Środek (0, 0, 0) znajduje się w centrum bounding_box_mm = [bx, by, bz] w milimetrach.",
+        "json_schema": BionicSpec.model_json_schema(),
+        "enums": {
+            "archetypes": ["mechanical_bracket", "bionic_architecture", "botanical_column", "organic_sculpt"],
+            "zone_roles": ["anchor", "ground_contact", "load", "keep_out", "solid_body", "room_cavity", "opening"],
+            "zone_shapes": ["cylinder", "sphere", "box", "dome", "ellipsoid"],
+            "stroke_kinds": ["spine", "plate", "ring", "cutout"],
+            "bio_patterns": [
+                "solid",
+                "plant_venation",
+                "arboreal_canopy",
+                "trabecular_bone",
+                "voronoi_truss",
+                "gyroid",
+                "schwarz_p",
+                "schwarz_d",
+                "spinodoid",
+                "auxetic",
+                "bamboo_nodes",
+                "honeycomb_diatom",
+                "nautilus_spiral",
+                "euplectella_glass",
+                "bouligand_helicoid",
+                "auto_supreme",
+                "hybrid_mix",
+            ],
+            "construction_modes": [
+                "solid_shell",
+                "openwork_lattice",
+                "skeletal_truss",
+                "exoskeleton_ribs",
+                "double_skin",
+                "hyper_spatial",
+                "graded_cellular",
+                "geodesic_diagrid",
+                "ribbed_monocoque",
+                "tension_membrane",
+                "auto_supreme",
+                "hybrid_mix",
+            ],
+            "spatial_freedom_range": [0.0, 1.0],
+            "bionic_flair_range": [0.0, 1.0],
+            "nozzle_mm_options": [0.25, 0.4, 0.6, 0.8],
+            "split_styles": ["bio_wave_2d", "organic_dovetail", "cranial_suture", "scarf_wave", "flat"],
+            "optimizer_methods": [
+                "simp",
+                "stress_constrained",
+                "bone_remodeling",
+                "sko_tree",
+                "auto_supreme",
+                "hybrid_mix",
+            ],
+            "primary_load_modes": ["auto", "custom"],
+            "mesh_qualities": ["draft", "standard", "high", "ultra"],
+            "hardware_profiles": ["auto", "local_fast", "local_rtx3060", "high_end_workstation"],
+            "design_scopes": ["conceptual", "print_3d"],
+            "print_structure_modes": ["auto", "solid_slicer", "bionic_infill", "hollow_shell", "formwork_fill"],
+            "formwork_modes": ["stay_in_place", "peel_away", "removable_mold"],
+            "download_formats": ["stl", "obj", "ply", "step", "blend", "split_zip", "formwork_zip"],
+            "stage_numbers": [1, 2, 3, 4],
+        },
+    }
+
+
+@app.get("/api/catalog", tags=["System & Schematy"])
+def get_catalog() -> Dict[str, Any]:
+    """Zwraca katalog materiałów, presetów, profili drukarek, grawitacji i status dostawców AI."""
+    return {
+        "materials": {k: v.model_dump() for k, v in MATERIALS.items()},
+        "fill_materials": {k: v.model_dump() for k, v in FILL_MATERIALS.items()},
+        "reinforcements": {k: v.model_dump() for k, v in REINFORCEMENTS.items()},
+        "presets": {
+            k: {
+                "id": k,
+                "project_name": v.project_name,
+                "description": v.description,
+                "bounding_box_mm": list(v.bounding_box_mm),
+                "archetype": v.bionic.archetype,
+                "bio_pattern": v.bionic.bio_pattern,
+                "construction_mode": v.bionic.construction_mode,
+                "design_scope": v.bionic.design_scope,
+                "print_structure_mode": v.bionic.print_structure_mode,
+                "material": v.material,
+                "optimizer_method": v.optimizer.method,
+                **PRESET_CATEGORIES.get(k, {}),
+            }
+            for k, v in PRESETS.items()
+        },
+        "printer_presets": list_all_printer_profiles(WORKSPACE_DIR / "workspace"),
+        "gravity_presets": GRAVITY_PRESETS,
+        "ai_status": ai_router.get_status(),
+        "tools": {
+            "freecad_available": freecad_bridge.is_available(),
+            "blender_available": blender_bridge.is_available(),
+        },
+    }
+
+
+@app.get("/api/state", tags=["Specyfikacja & Presety"])
+def get_state() -> Dict[str, Any]:
+    if _REQUEST_CLIENT.get() == "antigravity_mcp":
+        _record_activity(
+            "🤖 Antigravity odczytał aktualny stan projektu",
+            state="info",
+            source="antigravity_mcp",
+            set_active=False,
+        )
+    return _state_response()
+
+
+@app.get("/api/spec", tags=["Specyfikacja & Presety"])
+def get_spec() -> Dict[str, Any]:
+    """Zwraca wyłącznie aktywny obiekt BionicSpec jako czysty JSON."""
+    with STATE_LOCK:
+        return STATE["current_spec"].model_dump()
+
+
+@app.post("/api/spec", tags=["Specyfikacja & Presety"])
+def set_spec(
+    spec: BionicSpec,
+    stop_at_stage: int = 4,
+    provider_label: str = "External API",
+) -> Dict[str, Any]:
+    """Zastępuje aktywny BionicSpec i uruchamia rurociąg do wskazanego etapu (1..4)."""
+    stage = max(1, min(4, int(stop_at_stage)))
+    return _run_to_stage(spec, target_stage=stage, provider_label=provider_label, force_reset=True)
+
+
+@app.post("/api/project/clear", tags=["Projekty"])
+def clear_project_model() -> Dict[str, Any]:
+    """Reset the active model, viewport mesh, FEM cache, and variant batches for a clean new project."""
+    blank_spec = BionicSpec(
+        project_name="Nowy projekt",
+        description="",
+        bounding_box_mm=(160.0, 120.0, 80.0),
+    )
+    with PIPELINE_LOCK:
+        with STATE_LOCK:
+            STATE["current_spec"] = blank_spec
+            STATE["state_version"] = int(STATE.get("state_version") or 0) + 1
+            STATE["active_stage"] = 1
+            STATE["stage_status"] = {
+                "layout": "pending",
+                "fem": "pending",
+                "mesh": "pending",
+                "print_prep": "pending",
+            }
+            STATE["stage_timings"] = {}
+            STATE["cached_fem"] = None
+            STATE["mesh_key"] = None
+            STATE["latest_mesh"] = None
+            STATE["solver_meta"] = {}
+            STATE["print_report"] = {}
+            STATE["bed_fit"] = None
+            STATE["split_report"] = None
+            STATE["last_provider"] = "clean"
+            STATE["active_project_id"] = None
+            STATE["active_project_name"] = None
+            STATE["ai_warning"] = None
+            STATE["stl_url"] = None
+            STATE["stress_ply_url"] = None
+            STATE["fem_preview_url"] = None
+            STATE["preview_render_url"] = None
+            STATE["preview_render_path"] = None
+            STATE["ai_last_history"] = []
+            STATE["cad_files"] = {}
+            STATE["blender_files"] = {}
+            _cleanup_stale_formwork_zip()
+        with VARIANTS_LOCK:
+            VARIANT_BATCHES.clear()
+    _record_activity("🧹 Wyczyszczono pole modelu — gotowe pod nowy projekt / szybki draft", state="ready", source="ui")
+    return _state_response()
+
+
+@app.post("/api/preset/{preset_id}", tags=["Specyfikacja & Presety"])
+def load_preset(preset_id: str, stop_at_stage: int = 4) -> Dict[str, Any]:
+    if preset_id not in PRESETS:
+        raise HTTPException(status_code=404, detail="Nieznany preset")
+    spec = PRESETS[preset_id].model_copy(deep=True)
+    stage = max(1, min(4, stop_at_stage))
+    _record_activity(f"📦 Ładowanie wzorca '{preset_id}' (do Etapu {stage})...", state="running", source="preset")
+    try:
+        with STATE_LOCK:
+            STATE["active_project_id"] = None
+            STATE["active_project_name"] = None
+        res = _run_to_stage(spec, target_stage=stage, provider_label=f"preset:{preset_id}", force_reset=True)
+        _record_activity(f"✅ Załadowano wzorzec '{spec.project_name}' (Etap {stage})", state="ready", source="preset")
+        return res
+    except Exception as exc:
+        _record_activity(f"❌ Błąd ładowania wzorca '{preset_id}': {exc}", state="error", source="preset")
+        raise
+
+
+@app.post("/api/ai/generate", tags=["AI & Media"])
+@app.post("/api/generate_ai", tags=["AI & Media"])
+def generate_ai(req: PromptRequest) -> Dict[str, Any]:
+    with STATE_LOCK:
+        cur = STATE["current_spec"] if req.refine else None
+    ref_paths = _resolve_refs_http(req.reference_ids)
+    spec, used_provider, warn = ai_router.generate_spec(
+        req.prompt,
+        provider=req.provider,
+        current_spec=cur,
+        model_name=req.model_name,
+        refine=req.refine,
+        effort=req.effort,
+        image_paths=ref_paths,
+        design_preferences=req.design_preferences,
+    )
+    target = max(1, min(4, req.stop_at_stage))
+    with STATE_LOCK:
+        STATE["ai_last_history"] = []
+    return _run_to_stage(spec, target_stage=target, provider_label=used_provider, ai_warning=warn, force_reset=not req.refine)
+
+
+@app.post("/api/update_spec", tags=["Specyfikacja & Presety"])
+def update_spec(spec: BionicSpec) -> Dict[str, Any]:
+    """Smart parametric update: reuses Stage 2 FEM & Stage 3 Mesh caches whenever unchanged."""
+    with PIPELINE_LOCK:
+        _invalidate_for_spec(spec)
+        with STATE_LOCK:
+            fem_ready = STATE["stage_status"]["fem"] == "ready"
+            mesh_ready = STATE["stage_status"]["mesh"] == "ready"
+            split_active = STATE.get("split_report") is not None
+        if not fem_ready:
+            _run_stage2_fem()
+        if not mesh_ready:
+            _run_stage3_mesh()
+        return _run_stage4_print_prep(split_for_bed=split_active)
+
+
+def _validate_scale_and_printer(
+    target_size_mm: Optional[Tuple[float, float, float]],
+    uniform_scale: Optional[float],
+    printer_profile: Optional[str],
+) -> None:
+    if target_size_mm is not None:
+        if len(target_size_mm) != 3 or any(
+            not math.isfinite(float(v)) or float(v) <= 0.0 for v in target_size_mm
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Parametr target_size_mm musi zawierać 3 dodatnie, skończone wymiary w mm.",
+            )
+    if uniform_scale is not None:
+        if not math.isfinite(float(uniform_scale)) or float(uniform_scale) <= 0.05:
+            raise HTTPException(
+                status_code=400,
+                detail="Parametr uniform_scale musi być skończoną liczbą większą od 0.05.",
+            )
+    if printer_profile is not None and str(printer_profile).strip():
+        prof_id = str(printer_profile).strip()
+        if prof_id != "custom" and get_printer_profile(prof_id, WORKSPACE_DIR / "workspace") is None:
+            raise HTTPException(status_code=400, detail=f"Nieznany profil drukarki: {prof_id}")
+
+
+def _mesh_needs_rebuild_locked() -> Tuple[bool, Optional[Path]]:
+    stl_raw = STATE.get("solver_meta", {}).get("stl_path")
+    stl_path = Path(stl_raw) if stl_raw else None
+    need_mesh = (
+        STATE["stage_status"].get("mesh") != "ready"
+        or STATE.get("latest_mesh") is None
+        or stl_path is None
+        or not stl_path.is_file()
+    )
+    return need_mesh, stl_path
+
+
+def _safe_download_stem(name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "biotopo_model")).strip("._")
+    return cleaned or "biotopo_model"
+
+
+@app.post("/api/stage/layout", tags=["Rurociąg 4-Etapowy"])
+def api_stage_layout(req: LayoutStageRequest) -> Dict[str, Any]:
+    _validate_scale_and_printer(req.target_size_mm, req.uniform_scale, None)
+    with STATE_LOCK:
+        spec = (req.spec or STATE["current_spec"]).model_copy(deep=True)
+    if req.uniform_scale is not None or req.target_size_mm is not None:
+        spec = rescale_spec_geometry(
+            spec,
+            target_size_mm=req.target_size_mm,
+            uniform_factor=req.uniform_scale,
+            preserve_bolt_holes=req.preserve_bolt_holes,
+        )
+    _record_activity("📐 Etap 1: aktualizacja układu i wymiarów...", state="running", source="pipeline")
+    try:
+        res = _run_stage1_layout(spec, force_reset=False)
+        _record_activity(f"✅ Etap 1 ukończony — {spec.project_name}", state="ready", source="pipeline")
+        return res
+    except Exception as exc:
+        _record_activity(f"❌ Błąd Etapu 1: {exc}", state="error", source="pipeline")
+        raise
+
+
+@app.post("/api/stage/fem", tags=["Rurociąg 4-Etapowy"])
+def api_stage_fem(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
+    _record_activity("🔬 Etap 2: obliczenia MES 3D i topologii...", state="running", source="pipeline")
+    try:
+        res = _run_stage2_fem(spec)
+        _record_activity("✅ Etap 2 (MES 3D) ukończony", state="ready", source="pipeline")
+        return res
+    except Exception as exc:
+        _record_activity(f"❌ Błąd Etapu 2 (MES): {exc}", state="error", source="pipeline")
+        raise
+
+
+@app.post("/api/evolve", tags=["Rurociąg 4-Etapowy"])
+def api_evolve(req: GeneticEvolveRequest) -> Dict[str, Any]:
+    """Run Memetic Genetic Algorithm + SGLD exploration and apply the champion topology to STATE."""
+    with PIPELINE_LOCK:
+        with STATE_LOCK:
+            base_spec = (req.spec or STATE["current_spec"]).model_copy(deep=True)
+        if not base_spec.zones and not base_spec.strokes:
+            raise HTTPException(
+                status_code=400,
+                detail="Model jest pusty — najpierw wygeneruj lub wczytaj model przed ewolucją genetyczną.",
+            )
+        opt_data = base_spec.optimizer.model_dump()
+        opt_data["genetic_enabled"] = True
+        if req.population_size is not None:
+            opt_data["ga_population_size"] = int(req.population_size)
+        if req.generations is not None:
+            opt_data["ga_generations"] = int(req.generations)
+        if req.mutation_rate is not None:
+            opt_data["ga_mutation_rate"] = float(req.mutation_rate)
+        spec_dict = base_spec.model_dump()
+        spec_dict["optimizer"] = opt_data
+        evolve_spec = BionicSpec.model_validate(spec_dict)
+
+        _record_activity(
+            f"🧬 Ewolucja genetyczna ({evolve_spec.optimizer.ga_population_size} os. × {evolve_spec.optimizer.ga_generations} pok.)...",
+            state="running",
+            source="genetic",
+        )
+        try:
+            ga_out = run_genetic_topology_evolution(
+                evolve_spec,
+                return_top_k=3,
+                progress_cb=lambda msg: _record_activity(msg, state="running", source="genetic"),
+            )
+            champ_spec: BionicSpec = ga_out["champion_spec"]
+            champ_x3d = ga_out.get("champion_xphys_3d")
+            ga_report = ga_out["genetic_report"]
+
+            _run_stage1_layout(champ_spec, force_reset=True)
+            t0 = time.perf_counter()
+            fem_res, dims = run_fem_analysis_and_optimization(champ_spec, _initial_x_3d=champ_x3d)
+            fem_metrics = build_fem_metrics(champ_spec, fem_res, *dims, genetic_report=ga_report)
+            preview_mesh = build_fem_preview_mesh(fem_res, *dims, champ_spec)
+            fem_ply_path = OUTPUT_DIR / "latest_fem_preview.ply"
+            preview_mesh.export(str(fem_ply_path))
+            ts = f"{time.monotonic():.2f}_{id(fem_res)}"
+            with STATE_LOCK:
+                STATE["cached_fem"] = {
+                    "fem_res": fem_res,
+                    "dims": dims,
+                    "key": _fem_cache_key(champ_spec),
+                }
+                STATE["mesh_key"] = None
+                STATE["latest_mesh"] = None
+                STATE["stl_url"] = None
+                STATE["stress_ply_url"] = None
+                STATE["print_report"] = {}
+                STATE["split_report"] = None
+                STATE["cad_files"] = {}
+                STATE["blender_files"] = {}
+                STATE["fem_preview_url"] = f"/outputs/latest_fem_preview.ply?t={ts}"
+                STATE["solver_meta"] = dict(fem_metrics)
+                STATE["stage_status"]["layout"] = "ready"
+                STATE["stage_status"]["fem"] = "ready"
+                STATE["stage_status"]["mesh"] = "pending"
+                STATE["stage_status"]["print_prep"] = "pending"
+                STATE["active_stage"] = 2
+                STATE["stage_timings"]["fem"] = round(time.perf_counter() - t0, 2)
+                STATE["state_version"] += 1
+            if req.stop_at_stage >= 3:
+                _run_stage3_mesh()
+            if req.stop_at_stage >= 4:
+                _run_stage4_print_prep(split_for_bed=False)
+            with STATE_LOCK:
+                if isinstance(STATE.get("solver_meta"), dict):
+                    STATE["solver_meta"]["genetic_report"] = ga_report
+                STATE["state_version"] += 1
+            _record_activity(
+                f"✅ Ewolucja genetyczna ukończona (fitness={ga_report['best_fitness']:.2f}, SF={fem_metrics.get('safety_factor', 0):.2f})",
+                state="ready",
+                source="genetic",
+            )
+            return _state_response()
+        except Exception as exc:
+            _record_activity(f"❌ Błąd ewolucji genetycznej: {exc}", state="error", source="genetic")
+            raise
+
+
+@app.post("/api/stage/mesh", tags=["Rurociąg 4-Etapowy"])
+def api_stage_mesh(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
+    _record_activity("🕸️ Etap 3: generowanie siatki HD bionicznej...", state="running", source="pipeline")
+    try:
+        res = _run_stage3_mesh(spec)
+        _record_activity("✅ Etap 3 (Siatka HD) ukończony", state="ready", source="pipeline")
+        return res
+    except Exception as exc:
+        _record_activity(f"❌ Błąd Etapu 3 (Siatka): {exc}", state="error", source="pipeline")
+        raise
+
+
+@app.post("/api/stage/print_prep", tags=["Rurociąg 4-Etapowy"])
+def api_stage_print_prep(req: PrintPrepRequest) -> Dict[str, Any]:
+    _validate_scale_and_printer(None, None, req.printer_profile)
+    spec = req.spec
+    if req.printer_profile:
+        prof = get_printer_profile(req.printer_profile, WORKSPACE_DIR / "workspace")
+        with STATE_LOCK:
+            target_spec = (spec or STATE["current_spec"]).model_copy(deep=True)
+        target_spec.bionic.printer_profile = req.printer_profile
+        if prof is not None:
+            target_spec.bionic.printer_bed_mm = tuple(prof["bed_mm"])  # type: ignore[assignment]
+        spec = target_spec
+    _record_activity("🖨️ Etap 4: analiza druku 3D (DfAM)...", state="running", source="pipeline")
+    try:
+        res = _run_stage4_print_prep(
+            spec=spec,
+            split_for_bed=req.split_for_bed,
+            add_dowel_pins=req.add_dowel_pins,
+            split_style=req.split_style,
+            seam_clearance_mm=req.seam_clearance_mm,
+            stress_guided=req.stress_guided,
+        )
+        _record_activity("✅ Etap 4 (Druk 3D / DfAM) ukończony", state="ready", source="pipeline")
+        return res
+    except Exception as exc:
+        _record_activity(f"❌ Błąd Etapu 4 (DfAM): {exc}", state="error", source="pipeline")
+        raise
+
+
+@app.post("/api/pipeline/run", tags=["Automatyzacja & Batch"])
+def api_pipeline_run(req: PipelineRunRequest) -> Dict[str, Any]:
+    """Jednoetapowe uruchomienie pełnego lub częściowego potoku BIOTOP dla programów zewnętrznych."""
+    _validate_scale_and_printer(req.target_size_mm, req.uniform_scale, req.printer_profile)
+    with PIPELINE_LOCK:
+        ai_warn: Optional[str] = None
+        if req.spec is not None:
+            base_spec = req.spec.model_copy(deep=True)
+            resolved_label = req.provider_label or "External API (BionicSpec)"
+            reset_needed = True
+        elif req.preset_id is not None:
+            if req.preset_id not in PRESETS:
+                raise HTTPException(status_code=404, detail=f"Nieznany preset: {req.preset_id}")
+            base_spec = PRESETS[req.preset_id].model_copy(deep=True)
+            resolved_label = req.provider_label or f"preset:{req.preset_id}"
+            reset_needed = True
+        elif req.prompt is not None and req.prompt.strip():
+            with STATE_LOCK:
+                cur_spec = STATE["current_spec"] if req.refine else None
+            ref_paths = _resolve_refs_http(req.reference_ids)
+            base_spec, used_provider, ai_warn = ai_router.generate_spec(
+                req.prompt,
+                provider=req.provider,
+                current_spec=cur_spec,
+                model_name=req.model_name,
+                refine=req.refine,
+                effort=req.effort,
+                image_paths=ref_paths,
+                design_preferences=req.design_preferences,
+            )
+            resolved_label = req.provider_label or used_provider
+            reset_needed = not req.refine
+        else:
+            with STATE_LOCK:
+                base_spec = STATE["current_spec"].model_copy(deep=True)
+            resolved_label = req.provider_label
+            reset_needed = False
+
+        if req.patch is not None:
+            base_spec = _apply_spec_patch_dict(base_spec.model_dump(), req.patch)
+
+        if req.target_size_mm is not None or req.uniform_scale is not None:
+            base_spec = rescale_spec_geometry(
+                base_spec,
+                target_size_mm=req.target_size_mm,
+                uniform_factor=req.uniform_scale,
+                preserve_bolt_holes=req.preserve_bolt_holes,
+            )
+
+        if req.printer_profile:
+            prof = get_printer_profile(req.printer_profile, WORKSPACE_DIR / "workspace")
+            base_spec.bionic.printer_profile = req.printer_profile
+            if prof is not None:
+                base_spec.bionic.printer_bed_mm = tuple(prof["bed_mm"])  # type: ignore[assignment]
+
+        val = validate_bionic_spec(base_spec)
+        val["formatted"] = format_validation_feedback(val)
+
+        stage = max(1, min(4, int(req.stop_at_stage)))
+        _run_stage1_layout(base_spec, provider_label=resolved_label, ai_warning=ai_warn, force_reset=reset_needed)
+        if stage >= 2:
+            _run_stage2_fem()
+        if stage >= 3:
+            _run_stage3_mesh()
+        if stage >= 4:
+            _run_stage4_print_prep(
+                split_for_bed=req.split_for_bed,
+                add_dowel_pins=req.add_dowel_pins,
+                split_style=req.split_style,
+                seam_clearance_mm=req.seam_clearance_mm,
+                stress_guided=req.stress_guided,
+            )
+
+        preview_info: Optional[Dict[str, Any]] = None
+        if req.render_preview:
+            preview_info = _ensure_preview_render(include_zones=req.include_zones, tag="latest")
+
+        exports: Dict[str, Any] = {}
+        if req.export_freecad or req.export_blender:
+            with STATE_LOCK:
+                need_mesh, stl_path = _mesh_needs_rebuild_locked()
+            if need_mesh:
+                _run_stage3_mesh()
+            with STATE_LOCK:
+                cur_spec_for_cad = STATE["current_spec"].model_copy(deep=True)
+                stl_path = Path(STATE["solver_meta"]["stl_path"])
+            if req.export_freecad:
+                exports["freecad"] = freecad_bridge.build_cad_project(cur_spec_for_cad, stl_path, OUTPUT_DIR)
+            if req.export_blender:
+                exports["blender"] = blender_bridge.build_blender_scene(cur_spec_for_cad, stl_path, OUTPUT_DIR)
+
+        with STATE_LOCK:
+            cur_spec_dl: BionicSpec = STATE["current_spec"].model_copy(deep=True)
+        state = _state_response()
+        out: Dict[str, Any] = {
+            "status": "ok",
+            "project_name": state["spec"]["project_name"],
+            "state_version": state["state_version"],
+            "active_stage": state["active_stage"],
+            "stage_status": state["stage_status"],
+            "stage_timings": state["stage_timings"],
+            "validation": val,
+            "solver_meta": state["solver_meta"],
+            "print_report": state["print_report"],
+            "bed_fit": state["bed_fit"],
+            "split_report": state["split_report"],
+            "preview": preview_info,
+            "exports": exports,
+            "downloads": {
+                "stl": "/api/download/stl",
+                "obj": "/api/download/obj",
+                "ply": "/api/download/ply",
+                "step": "/api/download/step",
+                "blend": "/api/download/blend",
+                "field_npz": "/api/download/field_npz",
+                "wolff_json": "/api/download/wolff_json",
+                "organ_recipe_zip": "/api/download/organ_recipe_zip",
+                "calibration_coupons_stl": "/api/download/calibration_coupons_stl",
+                "split_zip": "/api/download/split_zip" if state["split_report"] else None,
+                "formwork_zip": _formwork_zip_download_url(cur_spec_dl, state["solver_meta"]),
+            },
+            "spec": state["spec"],
+        }
+        if req.include_full_state:
+            out["state"] = state
+        return out
+
+
+@app.post("/api/subscription_packet", tags=["AI & Media"])
+def api_subscription_packet(req: SubscriptionPacketRequest) -> Dict[str, Any]:
+    ref_paths = _resolve_refs_http(req.reference_ids)
+    with STATE_LOCK:
+        cur_spec = STATE["current_spec"] if req.refine else None
+        cur_prev = STATE.get("preview_render_path")
+    packet = ai_router.build_subscription_prompt_packet(
+        req.prompt,
+        current_spec=cur_spec,
+        refine=req.refine,
+        target_model=req.model_name,
+        effort=req.effort,
+        max_iterations=req.max_iterations,
+        reference_images=ref_paths,
+        current_render_path=cur_prev,
+        design_preferences=req.design_preferences,
+    )
+    return {"prompt_packet": packet}
+
+
+@app.post("/api/ai/upload_reference", tags=["AI & Media"])
+async def api_upload_reference(file: UploadFile = File(...)) -> Dict[str, Any]:
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Pusty plik referencyjny.")
+    if len(raw_bytes) > 80 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Plik przekracza limit 80 MB.")
+    try:
+        item = process_uploaded_reference(file.filename or "reference.png", raw_bytes, REFERENCES_DIR)
+        return _decorate_reference(item)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Błąd przetwarzania pliku referencyjnego: {exc}") from exc
+
+
+@app.get("/api/ai/references", tags=["AI & Media"])
+def api_list_references() -> Dict[str, Any]:
+    if _REQUEST_CLIENT.get() == "antigravity_mcp":
+        _record_activity(
+            "🖼️ Antigravity sprawdził referencje foto/wideo",
+            state="info",
+            source="antigravity_mcp",
+            set_active=False,
+        )
+    items = [_decorate_reference(r) for r in list_recent_references(REFERENCES_DIR, limit=20)]
+    return {"references": items}
+
+
+_ALLOWED_ASSISTANT_PROVIDERS = {
+    "claude_cli",
+    "grok_bridge",
+    "ollama_local",
+    "gemini_api",
+    "claude_api",
+    "openai_api",
+    "heuristic_assistant",
+}
+
+
+class AssistantMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class AssistantChatRequest(BaseModel):
+    messages: List[AssistantMessage] = Field(min_length=1, max_length=40)
+    lang: str = Field(default="pl")
+    provider: str = Field(default="claude_cli")
+    model: Optional[str] = Field(default=None)
+    effort: Optional[str] = Field(default="low")
+    current_params: Dict[str, Any] = Field(default_factory=dict)
+    reference_ids: List[str] = Field(default_factory=list)
+    current_diagnostics: Dict[str, Any] = Field(default_factory=dict)
+    viewport_snapshot_base64: Optional[str] = None
+    user_preferences: Dict[str, Any] = Field(default_factory=dict)
+
+
+class AssistantCommandRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    lang: str = Field(default="pl")
+    provider: str = Field(default="heuristic_assistant")
+    model: Optional[str] = Field(default=None)
+    current_params: Dict[str, Any] = Field(default_factory=dict)
+    current_diagnostics: Dict[str, Any] = Field(default_factory=dict)
+    viewport_snapshot_base64: Optional[str] = None
+    allow_llm_fallback: bool = True
+
+
+_COPILOT_SNAPSHOT_MAX_BYTES = int(2.5 * 1024 * 1024)
+_COPILOT_SNAPSHOT_NAME = "_copilot_viewport_snap.jpg"
+_DATA_URL_IMAGE_RE = re.compile(r"^data:image/(?:png|jpe?g|webp);base64,", re.IGNORECASE)
+
+
+def _assistant_memory_dir() -> Path:
+    return WORKSPACE_DIR / "workspace"
+
+
+def _save_copilot_viewport_snapshot(data_url: Optional[str]) -> Optional[str]:
+    """Decode a (<= 2.5 MB) image data URL into REFERENCES_DIR/_copilot_viewport_snap.jpg; None when invalid."""
+    if not data_url or not isinstance(data_url, str):
+        return None
+    raw = data_url.strip()
+    m = _DATA_URL_IMAGE_RE.match(raw)
+    if not m:
+        return None
+    b64 = raw[m.end():]
+    if not b64 or len(b64) > int(_COPILOT_SNAPSHOT_MAX_BYTES * 4 / 3) + 16:
+        return None
+    try:
+        blob = base64.b64decode(b64, validate=False)
+    except Exception:
+        return None
+    if not blob or len(blob) > _COPILOT_SNAPSHOT_MAX_BYTES:
+        return None
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(blob)) as im:
+            im.load()
+            rgb = im.convert("RGB")
+            if max(rgb.size) > 1600:
+                rgb.thumbnail((1600, 1600))
+            REFERENCES_DIR.mkdir(parents=True, exist_ok=True)
+            out_path = REFERENCES_DIR / _COPILOT_SNAPSHOT_NAME
+            rgb.save(out_path, format="JPEG", quality=85)
+            return str(out_path)
+    except Exception:
+        return None
+
+
+def _assistant_context_diagnostics(
+    diagnostics: Dict[str, Any],
+    user_preferences: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Return diagnostics (copy) + merged designer memory/user preferences under `designer_memory` (only when non-empty)."""
+    out: Dict[str, Any] = dict(diagnostics or {})
+    mem = load_designer_memory(_assistant_memory_dir())
+    if isinstance(user_preferences, dict) and user_preferences:
+        mem.update(sanitize_designer_memory(user_preferences))
+    if mem:
+        out["designer_memory"] = mem
+    return out
+
+
+@app.get("/api/ai/assistant/providers", tags=["AI & Media"])
+def api_assistant_providers() -> Dict[str, Any]:
+    return list_assistant_providers(ai_router)
+
+
+@app.post("/api/ai/assistant/chat", tags=["AI & Media"])
+def api_assistant_chat(req: AssistantChatRequest) -> Dict[str, Any]:
+    prov = (req.provider or "claude_cli").strip()
+    if prov not in _ALLOWED_ASSISTANT_PROVIDERS:
+        raise HTTPException(status_code=400, detail=f"Nieznany dostawca asystenta: {prov}")
+    norm_lang = "en" if str(req.lang).lower().startswith("en") else "pl"
+    msgs = [{"role": m.role, "content": m.content} for m in req.messages]
+
+    if prov == "grok_bridge":
+        try:
+            request_id = submit_grok_turn(msgs, lang=norm_lang, current_params=req.current_params)
+            return {"ok": True, "pending": True, "request_id": request_id}
+        except Exception as exc:
+            return heuristic_turn(
+                msgs,
+                lang=norm_lang,
+                current_params=req.current_params,
+                warning=f"Grok Bot niedostępny ({exc}) — użyto trybu offline.",
+            )
+
+    try:
+        resolved_refs = resolve_reference_paths(list(req.reference_ids or []), REFERENCES_DIR)
+    except ValueError:
+        resolved_refs = []
+    image_paths = [str(p) for p in resolved_refs]
+    snap_path = _save_copilot_viewport_snapshot(req.viewport_snapshot_base64)
+    if snap_path:
+        image_paths = [snap_path] + image_paths
+
+    ctx_diag = _assistant_context_diagnostics(req.current_diagnostics, req.user_preferences)
+
+    try:
+        return run_assistant_turn(
+            ai_router,
+            msgs,
+            lang=norm_lang,
+            provider=prov,
+            model=req.model,
+            effort=req.effort,
+            current_params=req.current_params,
+            image_paths=image_paths,
+            current_diagnostics=ctx_diag,
+        )
+    except Exception as exc:
+        return heuristic_turn(
+            msgs,
+            lang=norm_lang,
+            current_params=req.current_params,
+            warning=f"Błąd asystenta ({exc}) — użyto trybu offline.",
+            current_diagnostics=req.current_diagnostics,
+        )
+
+
+@app.post("/api/ai/assistant/command", tags=["AI & Media"])
+def api_assistant_command(req: AssistantCommandRequest) -> Dict[str, Any]:
+    """Studio Copilot: instant deterministic local parser first, optional LLM escalation for open-ended requests."""
+    prov = (req.provider or "heuristic_assistant").strip()
+    if prov not in _ALLOWED_ASSISTANT_PROVIDERS:
+        raise HTTPException(status_code=400, detail=f"Nieznany dostawca asystenta: {prov}")
+    norm_lang = "en" if str(req.lang).lower().startswith("en") else "pl"
+    text = req.text.strip()
+
+    local = parse_local_studio_command(
+        text,
+        lang=norm_lang,
+        current_params=req.current_params,
+        current_diagnostics=req.current_diagnostics,
+    )
+    if local is not None:
+        local["instant_local"] = True
+        return local
+
+    if not req.allow_llm_fallback:
+        return {
+            "ok": True,
+            "pending": False,
+            "reply": (
+                "I did not recognise a Studio command. Rephrase it or enable AI fallback."
+                if norm_lang == "en"
+                else "Nie rozpoznałem polecenia Studio. Sformułuj je inaczej lub włącz fallback AI."
+            ),
+            "params": {},
+            "dropped": [],
+            "questions": [],
+            "ready": False,
+            "design_prompt": "",
+            "used": "local_studio_parser:no_match",
+            "warning": None,
+            "actions": [],
+            "instant_local": False,
+        }
+
+    chat_req = AssistantChatRequest(
+        messages=[AssistantMessage(role="user", content=text)],
+        lang=norm_lang,
+        provider=prov,
+        model=req.model,
+        current_params=req.current_params,
+        current_diagnostics=req.current_diagnostics,
+        viewport_snapshot_base64=req.viewport_snapshot_base64,
+    )
+    out = api_assistant_chat(chat_req)
+    if isinstance(out, dict):
+        out.setdefault("actions", [])
+        out["instant_local"] = False
+    return out
+
+
+@app.get("/api/ai/assistant/memory", tags=["AI & Media"])
+def api_assistant_memory_get() -> Dict[str, Any]:
+    return {"ok": True, "memory": load_designer_memory(_assistant_memory_dir())}
+
+
+@app.post("/api/ai/assistant/memory", tags=["AI & Media"])
+def api_assistant_memory_save(payload: Dict[str, Any] = Body(default_factory=dict)) -> Dict[str, Any]:
+    data = payload.get("memory") if isinstance(payload.get("memory"), dict) else payload
+    try:
+        saved = save_designer_memory(_assistant_memory_dir(), data if isinstance(data, dict) else {})
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Nie udało się zapisać pamięci asystenta: {exc}") from exc
+    return {"ok": True, "memory": saved}
+
+
+@app.get("/api/ai/assistant/poll/{request_id}", tags=["AI & Media"])
+def api_assistant_poll(request_id: str, lang: str = "pl") -> Dict[str, Any]:
+    norm_lang = "en" if str(lang).lower().startswith("en") else "pl"
+    try:
+        return poll_grok_turn(request_id, lang=norm_lang)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/preview_render", tags=["Eksport & CAD"])
+@app.post("/api/preview_render", tags=["Eksport & CAD"])
+def api_preview_render(include_zones: bool = True) -> Dict[str, Any]:
+    _record_activity("📸 Renderowanie podglądu 4 rzutów...", state="running", source="render")
+    try:
+        res = _ensure_preview_render(include_zones=include_zones, tag="latest")
+        with STATE_LOCK:
+            STATE["state_version"] += 1
+        _record_activity("📸 Wyrenderowano podgląd 4 rzutów", state="ready", source="render")
+        return res
+    except Exception as exc:
+        _record_activity(f"❌ Błąd renderu podglądu: {exc}", state="error", source="render")
+        raise HTTPException(status_code=500, detail=f"Błąd renderu podglądu 4-rzutowego: {exc}") from exc
+
+
+@app.post("/api/ai/validate_spec", tags=["Specyfikacja & Presety"])
+def api_validate_spec(payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+    try:
+        if payload is None:
+            with STATE_LOCK:
+                target: Any = STATE["current_spec"].model_copy(deep=True)
+        elif isinstance(payload, dict) and isinstance(payload.get("spec"), dict) and "bounding_box_mm" not in payload:
+            target = BionicSpec.model_validate(payload["spec"])
+        else:
+            target = BionicSpec.model_validate(payload)
+    except Exception as exc:
+        _record_activity(f"❌ Błąd walidacji BionicSpec: {exc}", state="error", source="validator")
+        raise HTTPException(status_code=400, detail=f"Niepoprawny BionicSpec: {exc}") from exc
+    val = validate_bionic_spec(target)
+    val["formatted"] = format_validation_feedback(val)
+    _record_activity(
+        f"🔍 Walidacja BionicSpec: {'OK' if val.get('is_valid') else 'wykryto uwagi'}",
+        state="ready",
+        source="validator",
+    )
+    return val
+
+
+def _enforce_active_inbox_preferences(
+    spec: BionicSpec,
+    *,
+    is_patch: bool = False,
+    provider_label: str = "",
+) -> BionicSpec:
+    """Enforce active UI inbox task design_preferences so MCP/exchange specs never reset user sliders."""
+    if str(provider_label or "").strip().startswith("Plik:"):
+        return spec
+    pending = ai_router.get_pending_task()
+    if not isinstance(pending, dict) or pending.get("status") not in ("pending", "in_progress"):
+        return spec
+    prefs = pending.get("design_preferences")
+    if not isinstance(prefs, dict) or not prefs:
+        return spec
+    if is_patch:
+        lock_keys = [
+            "primary_load_mode",
+            "primary_load_dir",
+            "nozzle_mm",
+        ]
+        if prefs.get("apply_material", True):
+            lock_keys.extend(["material", "apply_material"])
+        if prefs.get("preserve_character", True):
+            lock_keys.extend([
+                "preserve_character",
+                "bio_pattern",
+                "bio_patterns_mix",
+                "construction_mode",
+                "construction_modes_mix",
+                "spatial_freedom",
+                "bionic_flair",
+                "target_safety_factor",
+            ])
+        locked = {k: prefs[k] for k in lock_keys if k in prefs}
+        if not prefs.get("apply_material", True):
+            locked["apply_material"] = False
+        locked["apply_dimensions"] = False
+        out = apply_design_preferences(spec, locked) if locked else spec
+    else:
+        out = apply_design_preferences(spec, prefs)
+    if isinstance(prefs.get("printer_profile"), str):
+        out.bionic.printer_profile = prefs["printer_profile"]
+    return out
+
+
+@app.post("/api/ai/patch_spec", tags=["Specyfikacja & Presety"])
+def api_patch_spec(req: PatchSpecRequest) -> Dict[str, Any]:
+    with STATE_LOCK:
+        cur_dict = STATE["current_spec"].model_dump()
+    new_spec = _apply_spec_patch_dict(cur_dict, req.patch)
+    new_spec = _enforce_active_inbox_preferences(new_spec, is_patch=True, provider_label=req.provider_label)
+    stage = max(1, min(4, int(req.stop_at_stage)))
+    src = _source_from_provider_label(req.provider_label)
+    _record_activity(f"🔧 {req.provider_label}: korekta modelu (Etap {stage})...", state="running", source=src)
+    try:
+        res = _run_to_stage(new_spec, target_stage=stage, provider_label=req.provider_label, force_reset=False)
+        _record_activity(f"✅ Zaktualizowano model '{new_spec.project_name}' (Etap {stage})", state="ready", source=src)
+        return res
+    except Exception as exc:
+        _record_activity(f"❌ Błąd korekty modelu: {exc}", state="error", source=src)
+        raise
+
+
+def _dispatch_inbox_task_internal(
+    *,
+    prompt: str,
+    model_name: str,
+    effort: str,
+    max_iterations: int,
+    force_full_iterations: bool,
+    refine: bool,
+    reference_ids: List[str],
+    critic_provider: Optional[str],
+    critic_model: Optional[str],
+    design_preferences: Optional[Dict[str, Any]],
+    target_assistant: str = "antigravity",
+) -> Dict[str, Any]:
+    render_info: Optional[Dict[str, Any]] = None
+    if refine:
+        try:
+            render_info = _ensure_preview_render(include_zones=True, tag="antigravity_ctx")
+        except Exception:
+            render_info = None
+    ref_paths = _resolve_refs_http(reference_ids)
+    with STATE_LOCK:
+        cur_spec = STATE["current_spec"].model_copy(deep=True) if refine else None
+    task = ai_router.dispatch_antigravity_task(
+        user_prompt=prompt,
+        model_name=model_name,
+        effort=effort,
+        max_iterations=max_iterations,
+        force_full_iterations=force_full_iterations,
+        refine=refine,
+        current_spec=cur_spec,
+        reference_images=ref_paths,
+        current_render_path=render_info["preview_path"] if (refine and render_info) else None,
+        critic_model=critic_model,
+        critic_provider=critic_provider,
+        design_preferences=design_preferences,
+        target_assistant=target_assistant,
+    )
+    with STATE_LOCK:
+        if isinstance(design_preferences, dict) and design_preferences:
+            STATE["current_spec"] = apply_design_preferences(
+                STATE["current_spec"],
+                {**design_preferences, "apply_dimensions": False},
+            )
+        STATE["state_version"] += 1
+        cur_ver = STATE["state_version"]
+    assistant_label = "Antigravity MCP" if target_assistant == "antigravity" else target_assistant
+    src = "antigravity_mcp" if target_assistant == "antigravity" else _source_from_provider_label(target_assistant)
+    _record_activity(
+        f"🤖 Wysłano zadanie do {assistant_label} ({task['task_id']})",
+        state="info",
+        source=src,
+        set_active=False,
+    )
+    return {
+        "task": task,
+        "ai_status": ai_router.get_status(),
+        "preview": render_info,
+        "mcp_status": _get_mcp_status_snapshot(),
+        "state_version": cur_ver,
+    }
+
+
+def _claim_inbox_task_internal(*, claim: bool = False, assistant: Optional[str] = None) -> Dict[str, Any]:
+    task = ai_router.get_pending_task()
+    if claim and task and task.get("status") == "pending":
+        task = ai_router.claim_pending_task(assistant_name=assistant)
+        if task:
+            task_id = task.get("task_id")
+            actor = (assistant or "").strip() or "Antigravity"
+            with JOBS_LOCK:
+                for job_obj in AI_JOBS.values():
+                    if job_obj.get("status") == "awaiting_antigravity" and (job_obj.get("task") or {}).get("task_id") == task_id:
+                        job_obj["step"] = f"{actor} pobrał zadanie ({task_id}) i pracuje..."
+                        job_obj["task"] = task
+            with STATE_LOCK:
+                STATE["state_version"] += 1
+            src = "antigravity_mcp" if actor.lower() in ("antigravity", "antigravity_mcp") else _source_from_provider_label(actor)
+            _record_activity(
+                f"🤖 {actor} pobrał zadanie {task_id} i tworzy model...",
+                state="running",
+                source=src,
+            )
+    has_pending = bool(task and task.get("status") in ("pending", "in_progress"))
+    return {"task": task, "has_pending": has_pending}
+
+
+def _complete_inbox_task_internal(
+    *,
+    status: str,
+    notes: str = "",
+    critic_review: Optional[Dict[str, Any]] = None,
+    assistant_name: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    task = ai_router.complete_pending_task(
+        status=status,
+        notes=notes,
+        critic_review=critic_review,
+        assistant_name=assistant_name,
+    )
+    if not task:
+        return None
+    task_id = task.get("task_id")
+    actor = (assistant_name or task.get("completed_by") or task.get("claimed_by") or "Antigravity").strip()
+    with JOBS_LOCK:
+        for job_obj in AI_JOBS.values():
+            if job_obj.get("status") == "awaiting_antigravity" and (job_obj.get("task") or {}).get("task_id") == task_id:
+                job_obj["status"] = status
+                job_obj["step"] = notes or f"Zakończono w {actor} ({status})"
+                job_obj["task"] = task
+    with STATE_LOCK:
+        STATE["ai_warning"] = None
+        STATE["state_version"] += 1
+    note_suffix = f" — {notes}" if notes else ""
+    done_state = "cancelled" if status == "cancelled" else "ready"
+    src = "antigravity_mcp" if actor.lower() in ("antigravity", "antigravity_mcp") else _source_from_provider_label(actor)
+    _record_activity(
+        f"{'⛔' if done_state == 'cancelled' else '✅'} {actor} zakończył zadanie {task_id} ({status}){note_suffix}",
+        state=done_state,
+        source=src,
+    )
+    return task
+
+
+@app.post("/api/ai/dispatch_antigravity", tags=["AI & Media"])
+def api_dispatch_antigravity(req: AntigravityDispatchRequest) -> Dict[str, Any]:
+    return _dispatch_inbox_task_internal(
+        prompt=req.prompt,
+        model_name=req.model_name,
+        effort=req.effort,
+        max_iterations=req.max_iterations,
+        force_full_iterations=req.force_full_iterations,
+        refine=req.refine,
+        reference_ids=req.reference_ids,
+        critic_provider=req.critic_provider,
+        critic_model=req.critic_model,
+        design_preferences=req.design_preferences,
+        target_assistant=req.target_assistant,
+    )
+
+
+@app.post("/api/ai/antigravity/launch", tags=["AI & Media"])
+def api_antigravity_launch() -> Dict[str, Any]:
+    """Opcjonalne bezpośrednie uruchomienie czatu Antigravity przez ConversationService (gdy ustawione są zmienne LS)."""
+    ls_addr = os.getenv("ANTIGRAVITY_LS_ADDRESS", "").strip()
+    csrf_tok = os.getenv("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+    if not ls_addr or not csrf_tok:
+        raise HTTPException(
+            status_code=503,
+            detail="Bezpośrednie uruchamianie Antigravity wymaga zmiennych ANTIGRAVITY_LS_ADDRESS i ANTIGRAVITY_CSRF_TOKEN w środowisku serwera.",
+        )
+
+    pending = ai_router.get_pending_task() or {}
+    raw_prompt = str(pending.get("prompt") or "").strip()
+    short_prompt = (raw_prompt[:57] + "...") if len(raw_prompt) > 60 else raw_prompt
+    title = f"BioTopo Studio: {short_prompt}" if short_prompt else "BioTopo Studio Task"
+
+    payload: Dict[str, Any] = {
+        "title": title,
+        "tags": ["biotopo-studio"],
+        "prompt": [{"text": "Wykonaj pending task w biotopo-studio"}],
+    }
+    project_id = os.getenv("ANTIGRAVITY_PROJECT_ID", "").strip()
+    if project_id:
+        payload["projectId"] = project_id
+
+    import httpx
+
+    url = f"http://{ls_addr}/product.v1.ConversationService/CreateConversation"
+    headers = {
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+        "x-antigravity-csrf-token": csrf_tok,
+    }
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.post(url, json=payload, headers=headers)
+            resp.raise_for_status()
+            data = resp.json() if resp.content else {}
+    except httpx.ConnectError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"Nie udało się połączyć z Antigravity ({ls_addr}) — sesja Antigravity, z której uruchomiono serwer BioTopo, "
+                "prawdopodobnie została zamknięta lub zmieniła port. Zrestartuj serwer BioTopo z bieżącej sesji Antigravity "
+                "albo wklej skopiowane polecenie w czacie (Ctrl+V → Enter)."
+            ),
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Nie udało się uruchomić czatu Antigravity: {exc}") from exc
+
+    _record_activity(
+        f"🚀 Uruchomiono czat Antigravity dla zadania ({pending.get('task_id') or 'inbox'})",
+        state="info",
+        source="studio",
+        set_active=False,
+    )
+    return {"ok": True, "conversation": data.get("conversation")}
+
+
+@app.get("/api/ai/pending_task", tags=["AI & Media"])
+def api_get_pending_task(claim: bool = False, assistant: Optional[str] = None) -> Dict[str, Any]:
+    return _claim_inbox_task_internal(claim=claim, assistant=assistant)
+
+
+@app.post("/api/ai/complete_pending_task", tags=["AI & Media"])
+def api_complete_pending_task(req: CompleteTaskRequest) -> Dict[str, Any]:
+    task = _complete_inbox_task_internal(
+        status=req.status,
+        notes=req.notes,
+        critic_review=req.critic_review,
+        assistant_name=req.assistant_name,
+    )
+    if not task:
+        raise HTTPException(status_code=404, detail="Brak aktywnego zadania Antigravity w skrzynce.")
+    return {"task": task}
+
+
+def _extract_exchange_payload(raw_text: str) -> Dict[str, Any]:
+    """Extract a JSON dictionary from raw text or Markdown code fences."""
+    cleaned = (raw_text or "").strip()
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="Pusty tekst JSON w żądaniu wymiany AI.")
+    candidates = [
+        blk.strip()
+        for blk in re.findall(r"```(?:json)?\s*(.*?)```", cleaned, re.DOTALL | re.IGNORECASE)
+        if blk.strip()
+    ]
+    if not candidates:
+        candidates = [cleaned]
+
+    decoder = json.JSONDecoder()
+    for cand in reversed(candidates):
+        try:
+            obj = json.loads(cand)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pos = 0
+            found: List[Dict[str, Any]] = []
+            while True:
+                idx = cand.find("{", pos)
+                if idx == -1:
+                    break
+                try:
+                    decoded, end_idx = decoder.raw_decode(cand, idx)
+                    if isinstance(decoded, dict):
+                        found.append(decoded)
+                    pos = max(idx + 1, end_idx)
+                except Exception:
+                    pos = idx + 1
+            if found:
+                return found[-1]
+    raise HTTPException(status_code=400, detail="Nie udało się wyodrębnić poprawnego obiektu JSON z raw_text.")
+
+
+def _build_exchange_bundle(
+    *,
+    include_spec: bool = True,
+    render_preview: bool = False,
+    include_preview_base64: bool = False,
+    include_schema_summary: bool = False,
+    include_references: bool = True,
+) -> Dict[str, Any]:
+    """Assemble a self-contained AI Exchange bundle (`biotopo.ai_exchange.v1`)."""
+    with STATE_LOCK:
+        existing_preview = STATE.get("preview_render_path")
+    need_render = bool(render_preview or (include_preview_base64 and (not existing_preview or not Path(str(existing_preview)).is_file())))
+    rendered_info: Optional[Dict[str, Any]] = None
+    if need_render:
+        try:
+            rendered_info = _ensure_preview_render(include_zones=True, tag="exchange")
+        except Exception:
+            rendered_info = None
+
+    with STATE_LOCK:
+        cur_spec: BionicSpec = STATE["current_spec"].model_copy(deep=True)
+        state_ver = int(STATE.get("state_version") or 0)
+        active_stage = int(STATE.get("active_stage") or 1)
+        stage_status = dict(STATE.get("stage_status") or {})
+        stage_timings = dict(STATE.get("stage_timings") or {})
+        last_provider = STATE.get("last_provider")
+        solver_meta = dict(STATE.get("solver_meta") or {})
+        print_report = dict(STATE.get("print_report") or {})
+        bed_fit = dict(STATE["bed_fit"]) if isinstance(STATE.get("bed_fit"), dict) else None
+        split_report = dict(STATE["split_report"]) if isinstance(STATE.get("split_report"), dict) else None
+        preview_path = (rendered_info or {}).get("preview_path") or STATE.get("preview_render_path")
+        preview_url = (rendered_info or {}).get("preview_url") or STATE.get("preview_render_url")
+
+    val = validate_bionic_spec(cur_spec)
+    val["formatted"] = format_validation_feedback(val)
+
+    preview_payload: Dict[str, Any] = {
+        "preview_path": preview_path,
+        "preview_url": preview_url,
+        "is_blueprint": bool((rendered_info or {}).get("is_blueprint", active_stage < 3)),
+    }
+    if include_preview_base64 and preview_path and Path(str(preview_path)).is_file():
+        png_bytes = Path(str(preview_path)).read_bytes()
+        preview_payload["preview_png_base64"] = base64.b64encode(png_bytes).decode("ascii")
+        preview_payload["preview_png_bytes"] = len(png_bytes)
+
+    pending = ai_router.get_pending_task()
+    active_task = pending if isinstance(pending, dict) and pending.get("status") in ("pending", "in_progress") else None
+
+    bundle: Dict[str, Any] = {
+        "protocol": "biotopo.ai_exchange.v1",
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "app_version": __version__,
+        "state_version": state_ver,
+        "project": {
+            "project_name": cur_spec.project_name,
+            "description": cur_spec.description,
+            "bounding_box_mm": list(cur_spec.bounding_box_mm),
+            "material": cur_spec.material,
+            "print_material": cur_spec.print_material,
+            "archetype": cur_spec.bionic.archetype,
+            "bio_pattern": cur_spec.bionic.bio_pattern,
+            "bio_patterns_mix": list(getattr(cur_spec.bionic, "bio_patterns_mix", []) or []),
+            "construction_mode": cur_spec.bionic.construction_mode,
+            "construction_modes_mix": list(getattr(cur_spec.bionic, "construction_modes_mix", []) or []),
+            "spatial_freedom": cur_spec.bionic.spatial_freedom,
+            "bionic_flair": float(getattr(cur_spec.bionic, "bionic_flair", 0.55)),
+            "design_scope": cur_spec.bionic.design_scope,
+            "print_structure_mode": cur_spec.bionic.print_structure_mode,
+            "mesh_quality": cur_spec.bionic.mesh_quality,
+            "active_stage": active_stage,
+            "stage_status": stage_status,
+            "stage_timings": stage_timings,
+            "last_provider": last_provider,
+        },
+        "metrics": {
+            "solver_meta": solver_meta,
+            "print_report": print_report,
+            "bed_fit": bed_fit,
+            "split_report": split_report,
+        },
+        "validation": val,
+        "preview": preview_payload,
+        "downloads": {
+            "stl": "/api/download/stl",
+            "obj": "/api/download/obj",
+            "ply": "/api/download/ply",
+            "step": "/api/download/step",
+            "blend": "/api/download/blend",
+            "field_npz": "/api/download/field_npz",
+            "wolff_json": "/api/download/wolff_json",
+            "organ_recipe_zip": "/api/download/organ_recipe_zip",
+            "calibration_coupons_stl": "/api/download/calibration_coupons_stl",
+            "split_zip": "/api/download/split_zip" if split_report else None,
+            "formwork_zip": _formwork_zip_download_url(cur_spec, solver_meta),
+        },
+        "pending_task": active_task,
+    }
+    if include_spec:
+        bundle["spec"] = cur_spec.model_dump()
+    if include_references:
+        bundle["references"] = [_decorate_reference(r) for r in list_recent_references(REFERENCES_DIR, limit=12)]
+    if include_schema_summary:
+        schema_data = get_schema()
+        bundle["schema_summary"] = {
+            "coordinate_frame": schema_data["coordinate_frame"],
+            "enums": schema_data["enums"],
+            "materials": list(MATERIALS.keys()),
+            "presets": list(PRESETS.keys()),
+            "printer_presets": list(list_all_printer_profiles(WORKSPACE_DIR / "workspace").keys()),
+        }
+    return bundle
+
+
+@app.get("/api/ai/exchange/manifest", tags=["Wymiana AI (OpenClaw / Agenty)"])
+def api_ai_exchange_manifest() -> Dict[str, Any]:
+    """Zwraca maszynowy manifest integracji AI Exchange (`biotopo.ai_exchange.v1`) dla OpenClaw i innych agentów."""
+    auth_enabled = bool(os.getenv("BIOTOPO_API_KEY", "").strip())
+    return {
+        "protocol": "biotopo.ai_exchange.v1",
+        "app": "BIOTOP",
+        "app_version": __version__,
+        "auth_enabled": auth_enabled,
+        "auth_headers": ["X-API-Key", "Authorization: Bearer <token>"],
+        "tracking_headers": ["X-Biotopo-Client", "X-Biotopo-Tool"],
+        "coordinate_system_rule": "Środek (0, 0, 0) znajduje się zawsze w centrum bounding_box_mm = [bx, by, bz] w mm.",
+        "supported_import_modes": ["spec", "patch", "raw_text"],
+        "endpoints": {
+            "discovery": "/llms.txt",
+            "manifest": "/api/ai/exchange/manifest",
+            "export_bundle": "/api/ai/exchange/bundle",
+            "import_bundle": "/api/ai/exchange/import",
+            "task_inbox": "/api/ai/exchange/task",
+            "task_complete": "/api/ai/exchange/task/complete",
+            "schema": "/api/schema",
+            "catalog": "/api/catalog",
+            "pipeline_run": "/api/pipeline/run",
+            "preview_render": "/api/preview_render",
+            "ai_guide": "/api/docs/ai-assistants",
+        },
+        "cli_examples": {
+            "export": "./biotop_cli.sh exchange export --preview --out model.biotop-exchange.json",
+            "import": "./biotop_cli.sh exchange import model.json --assistant openclaw --stage 4",
+            "task_get": "./biotop_cli.sh exchange task-get --claim --assistant openclaw",
+            "task_complete": "./biotop_cli.sh exchange task-complete --assistant openclaw --notes 'Gotowe'",
+        },
+        "mcp_server": {
+            "name": "biotopo-studio",
+            "transport": "stdio",
+            "command": ".venv/bin/python -m biotopo.mcp_server",
+        },
+        "openclaw_skill": {
+            "skill_dir": "integrations/openclaw/biotopo-studio",
+            "skill_file": "integrations/openclaw/biotopo-studio/SKILL.md",
+            "installer": "integrations/openclaw/install_openclaw_skill.sh",
+            "mcp_example": "integrations/openclaw/mcp-config.example.json",
+        },
+    }
+
+
+@app.get("/api/ai/exchange/bundle", tags=["Wymiana AI (OpenClaw / Agenty)"])
+def api_ai_exchange_bundle(
+    include_spec: bool = True,
+    render_preview: bool = False,
+    include_preview_base64: bool = False,
+    include_schema_summary: bool = False,
+    include_references: bool = True,
+) -> Dict[str, Any]:
+    """Eksportuje kompletny pakiet wymiany AI (`biotopo.ai_exchange.v1`) ze stanem, metrykami MES/DfAM, walidacją i opcjonalnym rzutem PNG."""
+    return _build_exchange_bundle(
+        include_spec=include_spec,
+        render_preview=render_preview,
+        include_preview_base64=include_preview_base64,
+        include_schema_summary=include_schema_summary,
+        include_references=include_references,
+    )
+
+
+@app.post("/api/ai/exchange/import", tags=["Wymiana AI (OpenClaw / Agenty)"])
+def api_ai_exchange_import(req: AIExchangeImportRequest) -> Dict[str, Any]:
+    """Importuje pełny `BionicSpec`, chirurgiczny `patch` lub surowy tekst JSON/Markdown od zewnętrznego asystenta AI."""
+    assistant = (req.assistant_name or "external_ai").strip() or "external_ai"
+    applied_mode: str
+    candidate: BionicSpec
+
+    if req.spec is not None:
+        raw_spec = req.spec.get("spec") if isinstance(req.spec.get("spec"), dict) and "bounding_box_mm" not in req.spec else req.spec
+        try:
+            candidate = BionicSpec.model_validate(raw_spec)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Niepoprawny obiekt BionicSpec: {exc}") from exc
+        applied_mode = "spec"
+    elif req.patch is not None:
+        with STATE_LOCK:
+            cur_dict = STATE["current_spec"].model_dump()
+        candidate = _apply_spec_patch_dict(cur_dict, req.patch)
+        applied_mode = "patch"
+    elif req.raw_text is not None and req.raw_text.strip():
+        extracted = _extract_exchange_payload(req.raw_text)
+        if isinstance(extracted.get("spec"), dict) and "bounding_box_mm" in extracted["spec"]:
+            extracted = extracted["spec"]
+        if "bounding_box_mm" in extracted and "zones" in extracted:
+            try:
+                candidate = BionicSpec.model_validate(extracted)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Niepoprawny BionicSpec z raw_text: {exc}") from exc
+            applied_mode = "spec"
+        else:
+            patch_dict = extracted.get("patch") if isinstance(extracted.get("patch"), dict) else extracted
+            with STATE_LOCK:
+                cur_dict = STATE["current_spec"].model_dump()
+            candidate = _apply_spec_patch_dict(cur_dict, patch_dict)
+            applied_mode = "patch"
+    else:
+        raise HTTPException(status_code=400, detail="Podaj co najmniej jedno z pól: `spec`, `patch` lub `raw_text`.")
+
+    if not req.validate_only:
+        candidate = _enforce_active_inbox_preferences(
+            candidate,
+            is_patch=(applied_mode == "patch"),
+            provider_label=assistant,
+        )
+    val = validate_bionic_spec(candidate)
+    val["formatted"] = format_validation_feedback(val)
+    if req.validate_only:
+        return {
+            "protocol": "biotopo.ai_exchange.v1",
+            "status": "ok",
+            "applied_mode": "validate_only",
+            "assistant_name": assistant,
+            "candidate_project_name": candidate.project_name,
+            "validation": val,
+        }
+
+    stage = max(1, min(4, int(req.stop_at_stage)))
+    provider_label = f"AI Exchange ({assistant})"
+    src = _source_from_provider_label(assistant)
+    _record_activity(
+        f"🤖 {assistant}: import {applied_mode} dla '{candidate.project_name}' (Etap {stage})...",
+        state="running",
+        source=src,
+    )
+    try:
+        _run_to_stage(
+            candidate,
+            target_stage=stage,
+            provider_label=provider_label,
+            force_reset=(applied_mode == "spec"),
+        )
+    except Exception as exc:
+        _record_activity(f"❌ {assistant}: błąd importu ({exc})", state="error", source=src)
+        raise
+
+    task_completed = False
+    if req.complete_pending_task:
+        done_task = _complete_inbox_task_internal(
+            status=req.task_status,
+            notes=req.notes or f"Zastosowano model od {assistant} ({applied_mode}, Etap {stage})",
+            critic_review=req.critic_review,
+            assistant_name=assistant,
+        )
+        task_completed = done_task is not None
+    else:
+        _record_activity(
+            f"✅ {assistant}: zastosowano '{candidate.project_name}' (Etap {stage})",
+            state="ready",
+            source=src,
+        )
+
+    out = _build_exchange_bundle(
+        include_spec=False,
+        render_preview=req.render_preview,
+        include_preview_base64=req.include_preview_base64,
+        include_schema_summary=False,
+        include_references=False,
+    )
+    out.update(
+        {
+            "status": "ok",
+            "applied_mode": applied_mode,
+            "assistant_name": assistant,
+            "task_completed": task_completed,
+        }
+    )
+    return out
+
+
+@app.post("/api/ai/exchange/task", tags=["Wymiana AI (OpenClaw / Agenty)"])
+def api_ai_exchange_dispatch_task(req: AIExchangeTaskRequest) -> Dict[str, Any]:
+    """Zleca zadanie projektowe do współdzielonej skrzynki AI (dla OpenClaw, Antigravity lub dowolnego agenta)."""
+    return _dispatch_inbox_task_internal(
+        prompt=req.prompt,
+        model_name=req.model_name,
+        effort=req.effort,
+        max_iterations=req.max_iterations,
+        force_full_iterations=req.force_full_iterations,
+        refine=req.refine,
+        reference_ids=req.reference_ids,
+        critic_provider=req.critic_provider,
+        critic_model=req.critic_model,
+        design_preferences=req.design_preferences,
+        target_assistant=req.target_assistant,
+    )
+
+
+@app.get("/api/ai/exchange/task", tags=["Wymiana AI (OpenClaw / Agenty)"])
+def api_ai_exchange_get_task(claim: bool = False, assistant: Optional[str] = None) -> Dict[str, Any]:
+    """Pobiera (i opcjonalnie przejmuje przez `claim=true`) aktywne zadanie ze skrzynki AI."""
+    return _claim_inbox_task_internal(claim=claim, assistant=assistant)
+
+
+@app.post("/api/ai/exchange/task/complete", tags=["Wymiana AI (OpenClaw / Agenty)"])
+def api_ai_exchange_complete_task(req: CompleteTaskRequest) -> Dict[str, Any]:
+    """Zamyka aktywne zadanie w skrzynce AI z opcjonalną recenzją Krytyka."""
+    task = _complete_inbox_task_internal(
+        status=req.status,
+        notes=req.notes,
+        critic_review=req.critic_review,
+        assistant_name=req.assistant_name or "external_ai",
+    )
+    if not task:
+        raise HTTPException(status_code=404, detail="Brak aktywnego zadania w skrzynce AI.")
+    return {"task": task}
+
+
+@app.post("/api/ai/critique", tags=["AI & Media"])
+def api_critique_current_model(req: CritiqueRequest) -> Dict[str, Any]:
+    _record_activity(f"🧐 Krytyk ({req.critic_provider}) ocenia model...", state="running", source="critic")
+    try:
+        render_info = _ensure_preview_render(include_zones=False, tag="critic")
+        ref_paths = _resolve_refs_http(req.reference_ids)
+        preview_path = Path(render_info["preview_path"]) if render_info.get("preview_path") else None
+        with STATE_LOCK:
+            cur_spec = STATE["current_spec"].model_copy(deep=True)
+            cur_sm = dict(STATE.get("solver_meta") or {})
+            cur_pr = dict(STATE.get("print_report") or {})
+            cur_bf = dict(STATE.get("bed_fit") or {})
+        res = run_single_critic_evaluation(
+            router=ai_router,
+            user_prompt=req.prompt,
+            spec=cur_spec,
+            solver_meta=cur_sm,
+            print_report=cur_pr,
+            bed_fit=cur_bf,
+            rendered_path=preview_path,
+            reference_image_paths=ref_paths,
+            critic_provider=req.critic_provider,
+            critic_model=req.critic_model,
+            effort=req.effort,
+            design_preferences=req.design_preferences,
+        )
+        score = res.get("score_0_10")
+        score_txt = f" ({score}/10)" if score is not None else ""
+        _record_activity(f"🧐 Ocena Krytyka ukończona{score_txt}", state="ready", source="critic")
+        return res
+    except Exception as exc:
+        _record_activity(f"❌ Błąd oceny Krytyka: {exc}", state="error", source="critic")
+        raise
+
+
+def _apply_iter_result_to_state(
+    spec: BionicSpec,
+    mesh: Any,
+    solver_meta: Dict[str, Any],
+    print_report: Dict[str, Any],
+    bed_fit: Dict[str, Any],
+    fem_tuple: Optional[Tuple[Any, Any]],
+    provider_label: str,
+    preview_path: Optional[str],
+    preview_url: Optional[str],
+    history: List[Dict[str, Any]],
+    warning_msg: Optional[str],
+    copy_stl_from_tmp: bool = False,
+) -> None:
+    meta_copy = dict(solver_meta or {})
+    with PIPELINE_LOCK:
+        with STATE_LOCK:
+            STATE["current_spec"] = spec
+            STATE["last_provider"] = provider_label
+            STATE["ai_warning"] = warning_msg
+            STATE["ai_last_history"] = list(history)
+            STATE["bed_fit"] = _apply_conceptual_bed_fit(spec, bed_fit) if isinstance(bed_fit, dict) else bed_fit
+            STATE["split_report"] = None
+            STATE["cad_files"] = {}
+            STATE["blender_files"] = {}
+            if not _is_removable_mold_active(spec):
+                _cleanup_stale_formwork_zip()
+            if preview_path:
+                STATE["preview_render_path"] = preview_path
+            if preview_url:
+                STATE["preview_render_url"] = preview_url
+
+            if mesh is not None and meta_copy.get("faces", 0) > 0:
+                if copy_stl_from_tmp:
+                    orig_stl = meta_copy.get("stl_path")
+                    # Ensure OUTPUT_DIR/latest_bionic.* & latest_stress.ply reflect the live mesh without mutating caller dicts
+                    for fname_key, dst_name in (("stl_path", "latest_bionic.stl"), ("obj_path", "latest_bionic.obj")):
+                        src = meta_copy.get(fname_key)
+                        if src and Path(src).is_file() and Path(src).parent != OUTPUT_DIR:
+                            dst = OUTPUT_DIR / dst_name
+                            dst.write_bytes(Path(src).read_bytes())
+                            meta_copy[fname_key] = str(dst)
+                    if orig_stl:
+                        tmp_ply = Path(orig_stl).parent / "latest_stress.ply"
+                        if tmp_ply.is_file() and tmp_ply.parent != OUTPUT_DIR:
+                            (OUTPUT_DIR / "latest_stress.ply").write_bytes(tmp_ply.read_bytes())
+
+                STATE["latest_mesh"] = mesh
+                STATE["mesh_key"] = _mesh_cache_key(spec)
+                STATE["solver_meta"] = meta_copy
+                STATE["print_report"] = dict(print_report or {})
+                ts = f"{time.monotonic():.2f}_{id(mesh)}"
+                STATE["stl_url"] = f"/outputs/latest_bionic.stl?t={ts}"
+                STATE["stress_ply_url"] = f"/outputs/latest_stress.ply?t={ts}"
+                if fem_tuple is not None:
+                    fem_res, dims = fem_tuple
+                    STATE["cached_fem"] = {"fem_res": fem_res, "dims": dims, "key": _fem_cache_key(spec)}
+                    STATE["fem_preview_url"] = f"/outputs/latest_fem_preview.ply?t={ts}"
+                STATE["active_stage"] = 4
+                STATE["stage_status"] = {"layout": "ready", "fem": "ready", "mesh": "ready", "print_prep": "ready"}
+            else:
+                STATE["latest_mesh"] = None
+                STATE["mesh_key"] = None
+                STATE["solver_meta"] = meta_copy
+                STATE["print_report"] = dict(print_report or {})
+                STATE["stl_url"] = None
+                STATE["stress_ply_url"] = None
+                STATE["active_stage"] = 1
+                STATE["stage_status"] = {"layout": "ready", "fem": "pending", "mesh": "pending", "print_prep": "pending"}
+            STATE["state_version"] += 1
+
+
+def _prune_ai_jobs_locked(max_keep: int = 50) -> None:
+    if len(AI_JOBS) <= max_keep:
+        return
+    terminal = [jid for jid, job in AI_JOBS.items() if job.get("status") in ("completed", "failed", "cancelled")]
+    excess = len(AI_JOBS) - max_keep
+    for jid in terminal[:excess]:
+        AI_JOBS.pop(jid, None)
+
+
+def _snapshot_job(job: Dict[str, Any]) -> Dict[str, Any]:
+    snap = dict(job)
+    snap["history"] = list(job.get("history") or [])
+    snap["warnings"] = list(job.get("warnings") or [])
+    if isinstance(job.get("task"), dict):
+        snap["task"] = dict(job["task"])
+    return snap
+
+
+def _is_job_cancelled(job_id: str) -> bool:
+    with JOBS_LOCK:
+        job = AI_JOBS.get(job_id)
+        return bool(job and job.get("cancel_requested"))
+
+
+@app.post("/api/ai/start_job", tags=["AI & Media"])
+def api_start_ai_job(req: StartAIJobRequest) -> Dict[str, Any]:
+    job_id = f"job_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+    ref_paths = _resolve_refs_http(req.reference_ids)
+
+    status_info = ai_router.get_status()
+    norm_prov = ai_router._normalize_provider(req.provider)
+    ag_info = next(
+        (p for p in (status_info.get("providers") or []) if isinstance(p, dict) and p.get("id") == "antigravity_mcp"),
+        {},
+    )
+    if norm_prov == "antigravity_mcp" and not ag_info.get("direct_cli_available"):
+        render_info = None
+        if req.refine:
+            try:
+                render_info = _ensure_preview_render(include_zones=True, tag="antigravity_ctx")
+            except Exception:
+                render_info = None
+        with STATE_LOCK:
+            cur_spec_ag = STATE["current_spec"].model_copy(deep=True) if req.refine else None
+        task = ai_router.dispatch_antigravity_task(
+            user_prompt=req.prompt,
+            model_name=req.model_name or "auto_hybrid",
+            effort=req.effort,
+            max_iterations=req.max_iterations,
+            force_full_iterations=req.force_full_iterations,
+            refine=req.refine,
+            current_spec=cur_spec_ag,
+            reference_images=ref_paths,
+            current_render_path=render_info["preview_path"] if render_info else None,
+            critic_provider=req.critic_provider,
+            critic_model=req.critic_model,
+            design_preferences=req.design_preferences,
+        )
+        job_obj = {
+            "job_id": job_id,
+            "status": "awaiting_antigravity",
+            "step": f"Zadanie wysłane do skrzynki Antigravity MCP ({task['task_id']})",
+            "current_iter": 0,
+            "max_iterations": req.max_iterations,
+            "history": [],
+            "task": task,
+            "warnings": [
+                f"Zadanie '{task['task_id']}' czeka w skrzynce Antigravity MCP (`biotopo_get_pending_task`). "
+                "Powiedz w czacie Antigravity: 'Wykonaj pending task w biotopo-studio'."
+            ],
+        }
+        with JOBS_LOCK:
+            AI_JOBS[job_id] = job_obj
+            _prune_ai_jobs_locked()
+            snap = _snapshot_job(job_obj)
+        with STATE_LOCK:
+            STATE["ai_warning"] = snap["warnings"][0]
+            STATE["state_version"] += 1
+        _record_activity(
+            f"🤖 Wysłano zadanie pętli do Antigravity MCP ({task['task_id']})",
+            state="info",
+            source="antigravity_mcp",
+            set_active=False,
+        )
+        return snap
+
+    with STATE_LOCK:
+        init_spec = STATE["current_spec"].model_copy(deep=True) if req.refine else None
+    job_obj: Dict[str, Any] = {
+        "job_id": job_id,
+        "status": "running",
+        "step": "Inicjalizacja pętli projektowej...",
+        "current_iter": 0,
+        "max_iterations": max(1, min(8, int(req.max_iterations))),
+        "history": [],
+        "latest_preview_url": None,
+        "best_iteration": None,
+        "error": None,
+        "warnings": [],
+    }
+    with JOBS_LOCK:
+        AI_JOBS[job_id] = job_obj
+        _prune_ai_jobs_locked()
+        initial_snap = _snapshot_job(job_obj)
+
+    def _worker() -> None:
+        try:
+            _record_activity(f"🤖 {norm_prov}: start pętli projektowej...", state="running", source=norm_prov)
+
+            def on_prog(p: Dict[str, Any]) -> None:
+                step_txt = p.get("step", job_obj["step"])
+                with JOBS_LOCK:
+                    if job_obj.get("cancel_requested"):
+                        raise DesignCancelledError("Anulowano przez użytkownika")
+                    job_obj["step"] = step_txt
+                    job_obj["current_iter"] = int(p.get("current_iter", job_obj["current_iter"]))
+                _record_activity(f"🤖 {norm_prov}: {step_txt}", state="running", source=norm_prov)
+
+            def on_iter_done(rec, best_spec, best_mesh, best_sm, best_pr, best_bf, best_fem_tuple=None) -> None:
+                with JOBS_LOCK:
+                    if job_obj.get("cancel_requested"):
+                        raise DesignCancelledError("Anulowano przez użytkownika")
+                    job_obj["history"].append(rec)
+                    job_obj["latest_preview_url"] = rec.get("preview_url")
+                    hist_copy = list(job_obj["history"])
+                with PIPELINE_LOCK:
+                    if _is_job_cancelled(job_id):
+                        raise DesignCancelledError("Anulowano przez użytkownika")
+                    _apply_iter_result_to_state(
+                        spec=best_spec,
+                        mesh=best_mesh,
+                        solver_meta=best_sm,
+                        print_report=best_pr,
+                        bed_fit=best_bf,
+                        fem_tuple=best_fem_tuple,
+                        provider_label=f"{norm_prov}:{req.model_name or 'default'} (iter {rec['iteration']}/{job_obj['max_iterations']})",
+                        preview_path=rec.get("preview_path"),
+                        preview_url=rec.get("preview_url"),
+                        history=hist_copy,
+                        warning_msg=None,
+                        copy_stl_from_tmp=True,
+                    )
+
+            res = run_iterative_design(
+                router=ai_router,
+                user_prompt=req.prompt,
+                output_dir=OUTPUT_DIR,
+                job_id=job_id,
+                provider=norm_prov,
+                model_name=req.model_name,
+                effort=req.effort,
+                max_iterations=req.max_iterations,
+                force_full_iterations=req.force_full_iterations,
+                refine_existing=req.refine,
+                initial_spec=init_spec,
+                reference_image_paths=ref_paths,
+                critic_provider=req.critic_provider,
+                critic_model=req.critic_model,
+                architect_provider=req.architect_provider,
+                architect_model=req.architect_model,
+                stop_at_stage=req.stop_at_stage,
+                design_preferences=req.design_preferences,
+                on_progress=on_prog,
+                on_iteration_complete=on_iter_done,
+                cancel_check=lambda: _is_job_cancelled(job_id),
+                output_lock=PIPELINE_LOCK,
+            )
+            warn_str = " | ".join(res.get("warnings") or []) or None
+            with PIPELINE_LOCK:
+                if _is_job_cancelled(job_id):
+                    raise DesignCancelledError("Anulowano przez użytkownika")
+                _apply_iter_result_to_state(
+                    spec=res["best_spec"],
+                    mesh=res["mesh"],
+                    solver_meta=res["solver_meta"],
+                    print_report=res["print_report"],
+                    bed_fit=res["bed_fit"],
+                    fem_tuple=res.get("fem_tuple"),
+                    provider_label=res["provider_summary"],
+                    preview_path=res.get("final_preview_path"),
+                    preview_url=res.get("final_preview_url"),
+                    history=res["history"],
+                    warning_msg=warn_str,
+                    copy_stl_from_tmp=False,
+                )
+            with JOBS_LOCK:
+                if job_obj.get("cancel_requested"):
+                    job_obj["status"] = "cancelled"
+                    job_obj["step"] = "Anulowano przez użytkownika"
+                else:
+                    job_obj["best_iteration"] = res["best_iteration"]
+                    job_obj["final_preview_url"] = res.get("final_preview_url")
+                    job_obj["architect_plan"] = res.get("architect_plan")
+                    job_obj["warnings"] = res.get("warnings") or []
+                    job_obj["step"] = f"Zakończono (wybrano iterację #{res['best_iteration']}/{len(res['history'])})"
+                    job_obj["status"] = "completed"
+                    _record_activity(f"✅ {norm_prov}: {job_obj['step']}", state="ready", source=norm_prov)
+        except DesignCancelledError:
+            with JOBS_LOCK:
+                job_obj["status"] = "cancelled"
+                job_obj["step"] = "Anulowano przez użytkownika"
+            _record_activity(f"⛔ {norm_prov}: anulowano przez użytkownika", state="cancelled", source=norm_prov)
+        except Exception as exc:
+            with JOBS_LOCK:
+                if job_obj.get("cancel_requested"):
+                    job_obj["status"] = "cancelled"
+                    job_obj["step"] = "Anulowano przez użytkownika"
+                    _record_activity(f"⛔ {norm_prov}: anulowano przez użytkownika", state="cancelled", source=norm_prov)
+                else:
+                    job_obj["status"] = "failed"
+                    job_obj["error"] = str(exc)
+                    job_obj["step"] = f"Błąd pętli AI: {exc}"
+                    _record_activity(f"❌ {norm_prov}: błąd pętli AI — {exc}", state="error", source=norm_prov)
+
+    t = threading.Thread(target=_worker, name=f"biotopo-{job_id}", daemon=True)
+    t.start()
+    return initial_snap
+
+
+@app.get("/api/ai/job/{job_id}", tags=["AI & Media"])
+def api_get_ai_job(job_id: str) -> Dict[str, Any]:
+    with JOBS_LOCK:
+        job = AI_JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Nieznane zadanie AI")
+        return _snapshot_job(job)
+
+
+@app.post("/api/ai/job/{job_id}/cancel", tags=["AI & Media"])
+def api_cancel_ai_job(job_id: str) -> Dict[str, Any]:
+    task_id_to_cancel: Optional[str] = None
+    with JOBS_LOCK:
+        job = AI_JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Nieznane zadanie AI")
+        was_ag = job.get("status") == "awaiting_antigravity"
+        if was_ag and isinstance(job.get("task"), dict):
+            task_id_to_cancel = job["task"].get("task_id")
+        job["cancel_requested"] = True
+        if job.get("status") in ("running", "awaiting_antigravity"):
+            job["status"] = "cancelled"
+            job["step"] = "Anulowano przez użytkownika"
+        res = {"status": job["status"], "job_id": job_id, "step": job["step"]}
+    if task_id_to_cancel:
+        pt = ai_router.get_pending_task()
+        if isinstance(pt, dict) and pt.get("task_id") == task_id_to_cancel and pt.get("status") in ("pending", "in_progress"):
+            ai_router.complete_pending_task(status="cancelled", notes="Anulowano przez użytkownika")
+        with STATE_LOCK:
+            STATE["ai_warning"] = None
+            STATE["state_version"] += 1
+    _record_activity("⛔ Anulowano zadanie AI", state="cancelled", source="studio")
+    return res
+
+
+def _project_file_path(project_id: str) -> Path:
+    safe = "".join(ch for ch in str(project_id) if ch.isalnum() or ch in ("-", "_")).strip()
+    if not safe:
+        raise HTTPException(status_code=400, detail="Nieprawidłowy identyfikator projektu")
+    return PROJECTS_DIR / f"{safe}.biotop.json"
+
+
+def _project_thumb_path(project_id: str) -> Path:
+    safe = "".join(ch for ch in str(project_id) if ch.isalnum() or ch in ("-", "_")).strip()
+    if not safe:
+        raise HTTPException(status_code=400, detail="Nieprawidłowy identyfikator projektu")
+    return PROJECTS_DIR / f"{safe}.thumb.png"
+
+
+def _list_saved_projects() -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    for p in sorted(PROJECTS_DIR.glob("*.biotop.json"), key=lambda f: f.stat().st_mtime, reverse=True):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            spec = data.get("spec") or {}
+            bionic = spec.get("bionic") or {}
+            meta = data.get("solver_meta") or {}
+            pid = str(data.get("id") or p.name.replace(".biotop.json", ""))
+            has_thumb = _project_thumb_path(pid).is_file()
+            items.append({
+                "id": pid,
+                "name": data.get("name") or spec.get("project_name") or p.stem,
+                "saved_at": data.get("saved_at") or "",
+                "active_stage": int(data.get("active_stage") or 4),
+                "design_scope": bionic.get("design_scope", "conceptual"),
+                "print_structure_mode": bionic.get("print_structure_mode", "auto"),
+                "bio_pattern": bionic.get("bio_pattern", "trabecular_bone"),
+                "construction_mode": bionic.get("construction_mode", "solid_shell"),
+                "construction_modes_mix": bionic.get("construction_modes_mix", []),
+                "material": spec.get("material", "pa12_cf"),
+                "bounds_mm": spec.get("bounding_box_mm") or spec.get("domain_bounds_mm", [0, 0, 0]),
+                "faces": meta.get("faces", 0),
+                "provider_label": data.get("provider_label", ""),
+                "has_thumbnail": has_thumb,
+                "thumbnail_url": f"/api/projects/{pid}/thumbnail" if has_thumb else None,
+            })
+        except Exception:
+            continue
+    return items
+
+
+class SaveProjectRequest(BaseModel):
+    name: Optional[str] = None
+    spec: Optional[Dict[str, Any]] = None
+    project_id: Optional[str] = None
+    overwrite: bool = True
+    thumbnail_data_url: Optional[str] = None
+
+
+@app.get("/api/printer_profiles", tags=["Druk 3D & Profile"])
+def api_list_printer_profiles() -> Dict[str, Any]:
+    return {
+        "printer_presets": list_all_printer_profiles(WORKSPACE_DIR / "workspace"),
+    }
+
+
+@app.get("/api/printer_profiles/{profile_id}", tags=["Druk 3D & Profile"])
+def api_get_printer_profile(profile_id: str) -> Dict[str, Any]:
+    prof = get_printer_profile(profile_id, WORKSPACE_DIR / "workspace")
+    if prof is None:
+        raise HTTPException(status_code=404, detail=f"Nieznany profil drukarki: {profile_id}")
+    return {"profile": prof}
+
+
+@app.post("/api/printer_profiles", tags=["Druk 3D & Profile"])
+def api_save_printer_profile(profile: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    try:
+        saved = save_custom_printer_profile(profile, WORKSPACE_DIR / "workspace")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "profile": saved,
+        "printer_presets": list_all_printer_profiles(WORKSPACE_DIR / "workspace"),
+    }
+
+
+@app.post("/api/printer_profiles/{profile_id}/calibrate", tags=["Druk 3D & Profile"])
+def api_calibrate_printer_profile(
+    profile_id: str,
+    measurements: Dict[str, Any] = Body(default={}),
+) -> Dict[str, Any]:
+    ws_dir = WORKSPACE_DIR / "workspace"
+    if not profile_id or profile_id == "custom":
+        raise HTTPException(
+            status_code=400,
+            detail="Najpierw zapisz własny profil drukarki przed zapisaniem kalibracji Reality Bridge.",
+        )
+    existing = get_printer_profile(profile_id, ws_dir)
+    if existing is None:
+        raise HTTPException(status_code=404, detail=f"Nieznany profil drukarki: {profile_id}")
+
+    with STATE_LOCK:
+        cur_spec: BionicSpec = STATE["current_spec"].model_copy(deep=True)
+    default_wall = float(
+        getattr(cur_spec.bionic, "cortical_shell_mm", 0.0)
+        or compute_wall_from_perimeters(float(existing.get("default_nozzle_mm", 0.4)), 4)
+    )
+    nom_wall = float(measurements.get("nominal_wall_mm") or default_wall)
+    nom_span = float(measurements.get("nominal_span_mm") or 60.0)
+
+    calibration_report = compute_reality_calibration(
+        measurements or {},
+        nominal_wall_mm=nom_wall,
+        nominal_span_mm=nom_span,
+    )
+    try:
+        updated_profile = calibrate_printer_profile(profile_id, calibration_report, workspace_dir=ws_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "status": "ok",
+        "profile_id": profile_id,
+        "profile": updated_profile,
+        "calibration": updated_profile.get("reality_calibration", calibration_report),
+        "calibration_report": calibration_report,
+        "reality_calibration": updated_profile.get("reality_calibration", calibration_report),
+        "printer_presets": list_all_printer_profiles(ws_dir),
+    }
+
+
+@app.delete("/api/printer_profiles/{profile_id}", tags=["Druk 3D & Profile"])
+def api_delete_printer_profile(profile_id: str) -> Dict[str, Any]:
+    ok = delete_custom_printer_profile(profile_id, WORKSPACE_DIR / "workspace")
+    if not ok:
+        raise HTTPException(status_code=404, detail="Nie znaleziono własnego profilu lub jest to profil wbudowany")
+    return {
+        "deleted": profile_id,
+        "printer_presets": list_all_printer_profiles(WORKSPACE_DIR / "workspace"),
+    }
+
+
+@app.get("/api/projects", tags=["Projekty"])
+def api_list_projects() -> Dict[str, Any]:
+    return {"projects": _list_saved_projects()}
+
+
+@app.post("/api/projects/save", tags=["Projekty"])
+def api_save_project(req: Optional[SaveProjectRequest] = Body(default=None)) -> Dict[str, Any]:
+    with STATE_LOCK:
+        spec_obj: BionicSpec = BionicSpec.model_validate(req.spec) if (req and req.spec) else STATE["current_spec"]
+        raw_name = (req.name.strip() if req and req.name else "") or spec_obj.project_name or "Projekt_BIOTOP"
+        slug = "".join(ch if (ch.isalnum() or ch in ("-", "_")) else "_" for ch in raw_name).strip("_")[:48] or "projekt"
+        req_pid = (req.project_id.strip() if req and req.project_id else "")
+        if req_pid and bool(getattr(req, "overwrite", True)):
+            pid = "".join(ch for ch in req_pid if ch.isalnum() or ch in ("-", "_")).strip() or f"{slug}_{int(time.time())}"
+        else:
+            pid = f"{slug}_{int(time.time())}"
+        spec_dump = spec_obj.model_dump()
+        spec_dump["project_name"] = raw_name
+        payload = {
+            "id": pid,
+            "name": raw_name,
+            "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "active_stage": int(STATE.get("active_stage", 4)),
+            "provider_label": STATE.get("last_provider", "saved"),
+            "spec": spec_dump,
+            "solver_meta": {
+                "faces": STATE.get("solver_meta", {}).get("faces", 0),
+                "structural_label": STATE.get("solver_meta", {}).get("structural_label", ""),
+            },
+        }
+        _project_file_path(pid).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        if req and req.thumbnail_data_url and req.thumbnail_data_url.startswith("data:image/png;base64,"):
+            try:
+                b64 = req.thumbnail_data_url.split(",", 1)[1]
+                raw_png = base64.b64decode(b64, validate=True)
+                if 32 <= len(raw_png) <= 2_500_000:
+                    _project_thumb_path(pid).write_bytes(raw_png)
+            except Exception:
+                pass
+        STATE["active_project_id"] = pid
+        STATE["active_project_name"] = raw_name
+    return {"saved": pid, "name": raw_name, "projects": _list_saved_projects()}
+
+
+@app.get("/api/projects/{project_id}/thumbnail", tags=["Projekty"])
+def api_get_project_thumbnail(project_id: str) -> FileResponse:
+    tp = _project_thumb_path(project_id)
+    if not tp.is_file():
+        raise HTTPException(status_code=404, detail="Brak miniatury projektu")
+    return FileResponse(tp, media_type="image/png")
+
+
+@app.post("/api/projects/{project_id}/open", tags=["Projekty"])
+def api_open_project(project_id: str) -> Dict[str, Any]:
+    p = _project_file_path(project_id)
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail="Nie znaleziono zapisanego projektu")
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or "spec" not in data:
+            raise ValueError("Brak sekcji spec w pliku projektu")
+        spec = BionicSpec.model_validate(data["spec"])
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Uszkodzony lub niepoprawny plik projektu: {exc}") from exc
+    target_stage = max(1, min(4, int(data.get("active_stage") or 4)))
+    res = _run_to_stage(
+        spec,
+        target_stage=target_stage,
+        provider_label=f"Projekt: {data.get('name', spec.project_name)}",
+        force_reset=True,
+    )
+    with STATE_LOCK:
+        STATE["active_project_id"] = str(data.get("id") or project_id)
+        STATE["active_project_name"] = str(data.get("name") or spec.project_name)
+    res["active_project_id"] = STATE["active_project_id"]
+    res["active_project_name"] = STATE["active_project_name"]
+    return res
+
+
+@app.delete("/api/projects/{project_id}", tags=["Projekty"])
+def api_delete_project(project_id: str) -> Dict[str, Any]:
+    p = _project_file_path(project_id)
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail="Nie znaleziono projektu")
+    p.unlink()
+    tp = _project_thumb_path(project_id)
+    if tp.is_file():
+        tp.unlink()
+    with STATE_LOCK:
+        if STATE.get("active_project_id") == project_id:
+            STATE["active_project_id"] = None
+            STATE["active_project_name"] = None
+    return {"deleted": project_id, "projects": _list_saved_projects()}
+
+
+@app.get("/api/project/export_bundle", tags=["Projekty"])
+def api_export_project_bundle() -> StreamingResponse:
+    with STATE_LOCK:
+        spec_obj: BionicSpec = STATE["current_spec"].model_copy(deep=True)
+        safe_stem = _safe_download_stem(spec_obj.project_name)
+        safe_cad = re.sub(r"[^A-Za-z0-9_.-]+", "_", spec_obj.project_name).strip("_") or "Bionic_Part"
+        solver_meta = dict(STATE.get("solver_meta") or {})
+        stl_raw = solver_meta.get("stl_path")
+        obj_raw = solver_meta.get("obj_path")
+        preview_raw = STATE.get("preview_render_path")
+        split_report = dict(STATE["split_report"]) if isinstance(STATE.get("split_report"), dict) else None
+        cad_files = dict(STATE.get("cad_files") or {})
+        blender_files = dict(STATE.get("blender_files") or {})
+        summary = {
+            "project_name": spec_obj.project_name,
+            "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "active_stage": int(STATE.get("active_stage", 1)),
+            "solver_meta": solver_meta,
+            "print_report": STATE.get("print_report", {}),
+            "bed_fit": STATE.get("bed_fit"),
+        }
+        spec_json = json.dumps(spec_obj.model_dump(), ensure_ascii=False, indent=2)
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(f"{safe_stem}.biotop.json", spec_json)
+        zf.writestr("summary.json", json.dumps(summary, ensure_ascii=False, indent=2, default=str))
+        stl_path = Path(stl_raw) if stl_raw else (OUTPUT_DIR / "latest_bionic.stl")
+        if stl_path.is_file():
+            zf.write(stl_path, arcname=f"{safe_stem}.stl")
+        obj_path = Path(obj_raw) if obj_raw else (OUTPUT_DIR / "latest_bionic.obj")
+        if obj_path.is_file():
+            zf.write(obj_path, arcname=f"{safe_stem}.obj")
+        ply_path = OUTPUT_DIR / "latest_stress.ply"
+        if ply_path.is_file():
+            zf.write(ply_path, arcname=f"{safe_stem}_stress.ply")
+        if preview_raw and Path(preview_raw).is_file():
+            zf.write(Path(preview_raw), arcname=f"{safe_stem}_multiview.png")
+        fw_zip = OUTPUT_DIR / "formwork_mold.zip"
+        if _is_removable_mold_active(spec_obj) and fw_zip.is_file():
+            zf.write(fw_zip, arcname=f"{safe_stem}_formwork_mold.zip")
+        if split_report:
+            sz_raw = split_report.get("zip_path")
+            sz_path = Path(sz_raw) if sz_raw else (OUTPUT_DIR / "latest_split_parts.zip")
+            if sz_path.is_file():
+                zf.write(sz_path, arcname=f"{safe_stem}_split_parts.zip")
+        fcstd_raw = cad_files.get("fcstd_path")
+        fcstd_path = Path(fcstd_raw) if fcstd_raw else (OUTPUT_DIR / f"{safe_cad}.FCStd")
+        if fcstd_path.is_file():
+            zf.write(fcstd_path, arcname=f"{safe_stem}.FCStd")
+        step_raw = cad_files.get("step_path")
+        step_path = Path(step_raw) if step_raw else (OUTPUT_DIR / f"{safe_cad}_interfaces.step")
+        if step_path.is_file():
+            zf.write(step_path, arcname=f"{safe_stem}_interfaces.step")
+        blend_raw = blender_files.get("blend_path")
+        blend_path = Path(blend_raw) if blend_raw else (OUTPUT_DIR / f"{safe_cad}.blend")
+        if blend_path.is_file():
+            zf.write(blend_path, arcname=f"{safe_stem}.blend")
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{safe_stem}.biotop.zip"'},
+    )
+
+
+def _default_variant_strategies(base_spec: BionicSpec) -> List[Dict[str, Any]]:
+    cur_mode = getattr(base_spec.bionic, "construction_mode", "solid_shell")
+    mode_b = "skeletal_truss" if cur_mode == "geodesic_diagrid" else "geodesic_diagrid"
+    return [
+        {
+            "id": "A",
+            "label": "A: Monokok Żebrowany",
+            "construction_mode": "ribbed_monocoque",
+            "construction_modes_mix": [],
+            "bio_pattern": "plant_venation",
+            "bionic_flair": 0.65,
+        },
+        {
+            "id": "B",
+            "label": "B: Geodezyjny Diagrid / Kratownica" if mode_b == "geodesic_diagrid" else "B: Szkieletowa Kratownica 3D",
+            "construction_mode": mode_b,
+            "construction_modes_mix": [],
+            "bio_pattern": "voronoi_truss",
+            "bionic_flair": 0.80,
+        },
+        {
+            "id": "C",
+            "label": "C: Auto-Supreme Hybryda 3D",
+            "construction_mode": "auto_supreme",
+            "construction_modes_mix": ["ribbed_monocoque", "tension_membrane", "skeletal_truss"],
+            "bio_pattern": "auto_supreme",
+            "bionic_flair": 0.90,
+        },
+    ]
+
+
+def _render_variant_cards_batch(
+    batch_id: str,
+    strategies: List[Dict[str, Any]],
+    base_spec: BionicSpec,
+    mesh_quality: str,
+    resolution_preset: str,
+    t_batch: float,
+    ga_report: Optional[Dict[str, Any]] = None,
+    breeding_report: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Render fast draft cards + multiview PNGs for a list of variant strategies and persist in VARIANT_BATCHES."""
+    batch_dir = VARIANTS_DIR / batch_id
+    batch_dir.mkdir(parents=True, exist_ok=True)
+
+    cards: List[Dict[str, Any]] = []
+    stored_specs: Dict[str, Dict[str, Any]] = {}
+    seen_vids: set[str] = set()
+
+    for idx, strat in enumerate(strategies):
+        vid = re.sub(r"[^A-Za-z0-9_-]+", "", str(strat.get("id") or chr(65 + idx))) or chr(65 + idx)
+        if vid in seen_vids:
+            vid = f"{vid}_{idx + 1}"
+        seen_vids.add(vid)
+        v_label = str(strat.get("label") or f"Wariant {vid}")
+        pre_spec = strat.get("_pre_spec")
+        src_spec = pre_spec if isinstance(pre_spec, BionicSpec) else base_spec
+        restore_src = base_spec if ga_report is not None else src_spec
+        orig_quality = restore_src.bionic.mesh_quality
+        orig_hw = restore_src.bionic.hardware_profile
+        orig_cad = restore_src.bionic.exact_cad_booleans
+
+        v_spec = src_spec.model_copy(deep=True)
+        b_dict = v_spec.model_dump()
+        if strat.get("construction_mode"):
+            b_dict["bionic"]["construction_mode"] = strat["construction_mode"]
+        if "construction_modes_mix" in strat:
+            b_dict["bionic"]["construction_modes_mix"] = list(strat.get("construction_modes_mix") or [])
+        if strat.get("bio_pattern"):
+            b_dict["bionic"]["bio_pattern"] = strat["bio_pattern"]
+        if strat.get("bionic_flair") is not None:
+            b_dict["bionic"]["bionic_flair"] = float(strat["bionic_flair"])
+        if strat.get("spatial_freedom") is not None:
+            b_dict["bionic"]["spatial_freedom"] = float(strat["spatial_freedom"])
+        b_dict["bionic"]["mesh_quality"] = mesh_quality
+        b_dict["bionic"]["hardware_profile"] = resolution_preset
+        b_dict["bionic"]["exact_cad_booleans"] = False
+        try:
+            v_spec = BionicSpec.model_validate(b_dict)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Niepoprawna konfiguracja wariantu '{vid}': {exc}") from exc
+
+        v_dir = batch_dir / f"variant_{vid}"
+        v_dir.mkdir(parents=True, exist_ok=True)
+        v_fem_res, v_dims = run_fem_analysis_and_optimization(v_spec, _initial_x_3d=strat.get("_seed_x3d"))
+        v_fem_metrics = build_fem_metrics(v_spec, v_fem_res, *v_dims, genetic_report=ga_report)
+        v_mesh, v_meta = generate_bionic_mesh(v_spec, v_dir, cached_fem=(v_fem_res, *v_dims))
+        v_meta_merged = {**v_fem_metrics, **v_meta}
+        v_print = analyze_3d_printability(
+            v_mesh,
+            v_spec,
+            solver_meta=v_meta_merged,
+            workspace_dir=WORKSPACE_DIR / "workspace",
+        )
+        v_bed = _apply_conceptual_bed_fit(v_spec, analyze_bed_fit(v_mesh, v_spec.bionic.printer_bed_mm))
+
+        spec_eff = apply_effective_load_direction(v_spec)
+        prev_path = v_dir / "preview.png"
+        render_multiview_sheet(
+            v_mesh,
+            prev_path,
+            project_name=f"{v_spec.project_name} ({vid})",
+            meta={**v_meta_merged, **v_print},
+            zones=spec_eff.zones,
+            strokes=spec_eff.strokes,
+        )
+
+        sel_spec_dict = v_spec.model_dump()
+        sel_spec_dict["bionic"]["mesh_quality"] = orig_quality
+        sel_spec_dict["bionic"]["hardware_profile"] = orig_hw
+        sel_spec_dict["bionic"]["exact_cad_booleans"] = orig_cad
+        (v_dir / "spec.json").write_text(json.dumps(sel_spec_dict, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        card = {
+            "id": vid,
+            "label": v_label,
+            "construction_mode": v_spec.bionic.construction_mode,
+            "construction_modes_mix": list(v_spec.bionic.construction_modes_mix),
+            "bio_pattern": v_spec.bionic.bio_pattern,
+            "bionic_flair": round(float(v_spec.bionic.bionic_flair), 2),
+            "preview_url": f"/outputs/variants/{batch_id}/variant_{vid}/preview.png",
+            "stl_url": f"/outputs/variants/{batch_id}/variant_{vid}/latest_bionic.stl",
+            "metrics": {
+                "mass_g": v_print.get("selected_mass_g"),
+                "mass_reduction_pct": v_print.get("mass_reduction_vs_envelope_pct"),
+                "safety_factor": v_meta_merged.get("safety_factor"),
+                "max_vm_mpa": v_meta_merged.get("max_von_mises_mpa"),
+                "first_eigenfreq_hz": v_meta_merged.get("first_eigenfreq_hz"),
+                "buckling_load_factor": v_meta_merged.get("buckling_load_factor"),
+                "stability_ok": v_meta_merged.get("stability_ok"),
+                "overhang_pct": v_print.get("best_orientation_overhang_pct"),
+                "print_time_min": v_print.get("estimated_print_time_min"),
+                "cost_pln": v_print.get("selected_cost_pln"),
+                "thin_wall_pct": v_print.get("thin_wall_pct"),
+                "wall_thickness_ok": v_print.get("wall_thickness_ok"),
+                "connected_components": v_meta_merged.get("connected_components"),
+                "is_watertight": v_print.get("is_watertight"),
+                "fits_bed": v_bed.get("fits_on_bed"),
+            },
+            "spec": sel_spec_dict,
+        }
+        cards.append(card)
+        stored_specs[vid] = sel_spec_dict
+
+    batch_payload: Dict[str, Any] = {
+        "batch_id": batch_id,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "elapsed_s": round(time.perf_counter() - t_batch, 2),
+        "variants": cards,
+        "specs": stored_specs,
+        "genetic_report": ga_report,
+        "breeding_report": breeding_report,
+    }
+    with VARIANTS_LOCK:
+        VARIANT_BATCHES[batch_id] = batch_payload
+        if len(VARIANT_BATCHES) > MAX_VARIANT_BATCHES_ON_DISK:
+            oldest_key = next(iter(VARIANT_BATCHES))
+            if oldest_key != batch_id:
+                VARIANT_BATCHES.pop(oldest_key, None)
+        _prune_old_variant_batches(max_keep=MAX_VARIANT_BATCHES_ON_DISK, keep_batch_id=batch_id)
+
+    return batch_payload
+
+
+def _resolve_variant_spec_for_breed(
+    batch_id: Optional[str],
+    variant_id: Optional[str],
+    explicit_spec: Optional[Dict[str, Any]],
+) -> BionicSpec:
+    """Resolve a parent BionicSpec from explicit payload, VARIANT_BATCHES, or disk variant folder."""
+    if explicit_spec is not None:
+        return BionicSpec.model_validate(explicit_spec)
+    if not variant_id:
+        raise HTTPException(status_code=400, detail="Podaj `variant_id_a` i `variant_id_b` (lub jawne `spec_a` i `spec_b`).")
+    clean_vid = re.sub(r"[^A-Za-z0-9_-]+", "", str(variant_id))
+    clean_batch = re.sub(r"[^A-Za-z0-9_-]+", "", str(batch_id)) if batch_id else None
+
+    spec_dict: Optional[Dict[str, Any]] = None
+    with VARIANTS_LOCK:
+        if clean_batch and clean_batch in VARIANT_BATCHES:
+            spec_dict = VARIANT_BATCHES[clean_batch].get("specs", {}).get(clean_vid)
+        elif not clean_batch and VARIANT_BATCHES:
+            last_batch = list(VARIANT_BATCHES.values())[-1]
+            clean_batch = str(last_batch.get("batch_id") or "")
+            spec_dict = last_batch.get("specs", {}).get(clean_vid)
+    if spec_dict is None and clean_batch:
+        disk_spec = VARIANTS_DIR / clean_batch / f"variant_{clean_vid}" / "spec.json"
+        if disk_spec.is_file():
+            spec_dict = json.loads(disk_spec.read_text(encoding="utf-8"))
+    if spec_dict is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Nie znaleziono wariantu '{variant_id}' w paczce '{batch_id or 'latest'}'.",
+        )
+    return BionicSpec.model_validate(spec_dict)
+
+
+@app.post("/api/variants/generate", tags=["Galeria Wariantów"])
+def api_variants_generate(req: VariantsGenerateRequest) -> Dict[str, Any]:
+    """Generate 3 isolated A/B/C structural variants in fast draft mode without overwriting STATE."""
+    t_batch = time.perf_counter()
+    with PIPELINE_LOCK:
+        prompt_txt = (req.prompt or "").strip()
+        with STATE_LOCK:
+            base_spec = (req.spec or STATE["current_spec"]).model_copy(deep=True)
+        if req.from_prompt or (not base_spec.zones and not base_spec.strokes and prompt_txt):
+            if not prompt_txt:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Wpisz opis nowego projektu w polu promptu, aby wygenerować warianty.",
+                )
+            ref_paths = _resolve_refs_http(req.reference_ids)
+            base_spec, _used_prov, _warn = ai_router.generate_spec(
+                prompt_txt,
+                provider=req.provider or "heuristic",
+                current_spec=None,
+                model_name=req.model_name,
+                refine=False,
+                effort=req.effort,
+                image_paths=ref_paths,
+            )
+        elif not base_spec.zones and not base_spec.strokes:
+            raise HTTPException(
+                status_code=400,
+                detail="Model jest pusty — wpisz opis projektu w prompt lub wczytaj wzorzec, aby wygenerować warianty.",
+            )
+
+        ga_report: Optional[Dict[str, Any]] = None
+        if req.use_genetic:
+            ga_out = run_genetic_topology_evolution(base_spec, return_top_k=3)
+            ga_report = ga_out.get("genetic_report")
+            strategies = [
+                {
+                    "id": f"GA{idx + 1}",
+                    "label": f"GA #{idx + 1}: {entry['bio_pattern']} ({entry['optimizer_method']}, fit={entry['fitness']:.1f})",
+                    "_pre_spec": entry["spec"],
+                    "_seed_x3d": entry.get("xphys_3d"),
+                    "_ga_fitness": entry.get("fitness"),
+                }
+                for idx, entry in enumerate(ga_out.get("top_specs", [])[:3])
+            ]
+        else:
+            strategies = list(req.variants or _default_variant_strategies(base_spec))[:3]
+        if not strategies:
+            raise HTTPException(status_code=400, detail="Brak definicji wariantów do wygenerowania.")
+
+        batch_id = f"var_{uuid.uuid4().hex[:8]}"
+        batch_payload = _render_variant_cards_batch(
+            batch_id=batch_id,
+            strategies=strategies,
+            base_spec=base_spec,
+            mesh_quality=req.mesh_quality,
+            resolution_preset=req.resolution_preset,
+            t_batch=t_batch,
+            ga_report=ga_report,
+        )
+        return {
+            "batch_id": batch_id,
+            "elapsed_s": batch_payload["elapsed_s"],
+            "variants": batch_payload["variants"],
+            "genetic_report": ga_report,
+        }
+
+
+@app.post("/api/variants/breed", tags=["Galeria Wariantów"])
+def api_variants_breed(req: VariantsBreedRequest) -> Dict[str, Any]:
+    """Crossbreed two variants from VARIANT_BATCHES (or explicit specs) into 3 hybrid offspring cards."""
+    t_batch = time.perf_counter()
+    with PIPELINE_LOCK:
+        spec_a = _resolve_variant_spec_for_breed(
+            req.batch_id, req.variant_id_a or req.variant_a, req.spec_a
+        )
+        spec_b = _resolve_variant_spec_for_breed(
+            req.batch_id, req.variant_id_b or req.variant_b, req.spec_b
+        )
+        breed_out = breed_variants(spec_a, spec_b, weight_a=float(req.weight_a))
+        offspring = breed_out.get("offspring") or []
+        breeding_report = breed_out.get("breeding_report") or {}
+
+        strategies = [
+            {
+                "id": str(entry.get("id") or f"child_{idx + 1}"),
+                "label": str(entry.get("label") or f"Potomek {idx + 1}"),
+                "_pre_spec": entry["spec"],
+                "_seed_x3d": entry.get("xphys_3d"),
+            }
+            for idx, entry in enumerate(offspring)
+        ]
+        batch_id = f"breed_{uuid.uuid4().hex[:8]}"
+        batch_payload = _render_variant_cards_batch(
+            batch_id=batch_id,
+            strategies=strategies,
+            base_spec=spec_a,
+            mesh_quality=req.mesh_quality,
+            resolution_preset=req.resolution_preset,
+            t_batch=t_batch,
+            breeding_report=breeding_report,
+        )
+        return {
+            "batch_id": batch_id,
+            "elapsed_s": batch_payload["elapsed_s"],
+            "variants": batch_payload["variants"],
+            "breeding_report": breeding_report,
+        }
+
+
+@app.get("/api/variants/latest", tags=["Galeria Wariantów"])
+def api_variants_latest() -> Dict[str, Any]:
+    with VARIANTS_LOCK:
+        if not VARIANT_BATCHES:
+            return {"batch_id": None, "variants": []}
+        last_batch = list(VARIANT_BATCHES.values())[-1]
+        return {
+            "batch_id": last_batch["batch_id"],
+            "elapsed_s": last_batch["elapsed_s"],
+            "variants": last_batch["variants"],
+        }
+
+
+@app.post("/api/variants/select", tags=["Galeria Wariantów"])
+def api_variants_select(req: VariantSelectRequest) -> Dict[str, Any]:
+    """Apply a generated variant to STATE and optionally rebuild in HD Stage 4."""
+    clean_batch = re.sub(r"[^A-Za-z0-9_-]+", "", req.batch_id)
+    clean_vid = re.sub(r"[^A-Za-z0-9_-]+", "", req.variant_id)
+    spec_dict: Optional[Dict[str, Any]] = None
+    with VARIANTS_LOCK:
+        batch = VARIANT_BATCHES.get(clean_batch)
+        if batch:
+            spec_dict = batch.get("specs", {}).get(clean_vid)
+    if spec_dict is None:
+        disk_spec = VARIANTS_DIR / clean_batch / f"variant_{clean_vid}" / "spec.json"
+        if disk_spec.is_file():
+            try:
+                spec_dict = json.loads(disk_spec.read_text(encoding="utf-8"))
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Uszkodzony plik spec.json wariantu {clean_vid}: {exc}") from exc
+    if spec_dict is None:
+        raise HTTPException(status_code=404, detail=f"Nie znaleziono wariantu {req.variant_id} w paczce {req.batch_id}")
+
+    chosen = BionicSpec.model_validate(spec_dict)
+    if req.run_hd:
+        chosen.bionic.mesh_quality = req.target_quality
+        chosen.bionic.exact_cad_booleans = True
+
+    return _run_to_stage(
+        chosen,
+        target_stage=4 if req.run_hd else 1,
+        provider_label=f"Galeria Wariantów ({clean_vid})",
+        force_reset=True,
+    )
+
+
+@app.post("/api/server/shutdown", tags=["System & Schematy"])
+def api_server_shutdown() -> Dict[str, Any]:
+    """Gracefully shut down the BIOTOP server after sending the HTTP response."""
+    def _delayed_exit() -> None:
+        time.sleep(0.35)
+        if sys.platform == "win32":
+            try:
+                signal.raise_signal(signal.SIGINT)
+            except Exception:
+                os._exit(0)
+        else:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Thread(target=_delayed_exit, daemon=True).start()
+    return {"status": "shutting_down", "message": "Serwer BIOTOP zostanie zamknięty."}
+
+
+@app.post("/api/import_subscription_json", tags=["Specyfikacja & Presety"])
+def api_import_subscription_json(req: ImportJsonRequest) -> Dict[str, Any]:
+    spec = ai_router.extract_json_spec(req.json_text)
+    if spec is None:
+        raise HTTPException(status_code=400, detail="Nie udało się odczytać poprawnego JSON BionicSpec")
+    spec = _enforce_active_inbox_preferences(spec, is_patch=False, provider_label=req.provider_label)
+    stage = max(1, min(4, req.stop_at_stage))
+    src = _source_from_provider_label(req.provider_label)
+    _record_activity(
+        f"🤖 {req.provider_label}: budowanie modelu '{spec.project_name}' (do Etapu {stage})...",
+        state="running",
+        source=src,
+    )
+    try:
+        res = _run_to_stage(
+            spec,
+            target_stage=stage,
+            provider_label=req.provider_label,
+            force_reset=True,
+        )
+        _record_activity(
+            f"✅ Zastosowano model '{spec.project_name}' ({req.provider_label}, Etap {stage})",
+            state="ready",
+            source=src,
+        )
+        return res
+    except Exception as exc:
+        _record_activity(f"❌ Błąd ładowania modelu ({req.provider_label}): {exc}", state="error", source=src)
+        raise
+
+
+@app.post("/api/open_blender", tags=["Eksport & CAD"])
+def api_open_blender(launch_gui: bool = True) -> Dict[str, Any]:
+    _record_activity("🎨 Eksport projektu do Blendera (.blend)...", state="running", source="cad")
+    try:
+        with PIPELINE_LOCK:
+            with STATE_LOCK:
+                need_mesh, _ = _mesh_needs_rebuild_locked()
+            if need_mesh:
+                _run_stage3_mesh()
+            with STATE_LOCK:
+                spec = STATE["current_spec"].model_copy(deep=True)
+                stl_path = Path(STATE["solver_meta"]["stl_path"])
+            res = blender_bridge.build_blender_scene(spec, stl_path, OUTPUT_DIR, install_user_integration=True)
+            with STATE_LOCK:
+                STATE["blender_files"] = dict(res)
+                STATE["state_version"] += 1
+        if launch_gui and res.get("blend_path"):
+            launch_res = blender_bridge.launch_gui(Path(res["blend_path"]))
+            res["gui"] = launch_res
+        _record_activity("✅ Wyeksportowano scenę Blendera (.blend)", state="ready", source="cad")
+        return res
+    except Exception as exc:
+        _record_activity(f"❌ Błąd eksportu do Blendera: {exc}", state="error", source="cad")
+        raise
+
+
+@app.post("/api/open_freecad", tags=["Eksport & CAD"])
+def api_open_freecad(launch_gui: bool = True) -> Dict[str, Any]:
+    _record_activity("📐 Eksport projektu do FreeCAD (.FCStd/.STEP)...", state="running", source="cad")
+    try:
+        with PIPELINE_LOCK:
+            with STATE_LOCK:
+                need_mesh, _ = _mesh_needs_rebuild_locked()
+            if need_mesh:
+                _run_stage3_mesh()
+            with STATE_LOCK:
+                spec = STATE["current_spec"].model_copy(deep=True)
+                stl_path = Path(STATE["solver_meta"]["stl_path"])
+            res = freecad_bridge.build_cad_project(spec, stl_path, OUTPUT_DIR, install_user_integration=True)
+            with STATE_LOCK:
+                STATE["cad_files"] = dict(res)
+                STATE["state_version"] += 1
+        if launch_gui and res.get("fcstd_path"):
+            launch_res = freecad_bridge.launch_gui(Path(res["fcstd_path"]))
+            res["gui"] = launch_res
+        _record_activity("✅ Wyeksportowano projekt FreeCAD (.FCStd/.STEP)", state="ready", source="cad")
+        return res
+    except Exception as exc:
+        _record_activity(f"❌ Błąd eksportu do FreeCAD: {exc}", state="error", source="cad")
+        raise
+
+
+def _ensure_cached_fem_data() -> Tuple[BionicSpec, Any, Tuple[int, int, int], Any]:
+    """Return active spec, solved FEMResult, grid dims, and world FEM bounds (running Stage 2 if needed)."""
+    with PIPELINE_LOCK:
+        with STATE_LOCK:
+            spec: BionicSpec = STATE["current_spec"].model_copy(deep=True)
+            cached = STATE.get("cached_fem")
+            cache_key = _fem_cache_key(spec)
+        if cached is None or cached.get("key") != cache_key:
+            _run_stage2_fem(spec)
+            with STATE_LOCK:
+                spec = STATE["current_spec"].model_copy(deep=True)
+                cached = STATE.get("cached_fem")
+        if not cached or not cached.get("fem_res") or not cached.get("dims"):
+            raise HTTPException(status_code=500, detail="Brak wyników MES 3D do analizy pól Wolffa.")
+        fem_res = cached["fem_res"]
+        dims = tuple(int(d) for d in cached["dims"])
+        bounds_mm = (getattr(fem_res, "solver_stats", None) or {}).get("fem_bounds") or compute_fem_domain_bounds(spec)
+        return spec, fem_res, (dims[0], dims[1], dims[2]), bounds_mm
+
+
+def _compute_wolff_lines_payload() -> Dict[str, Any]:
+    """Compute Wolff principal stress streamlines from cached (or freshly solved) Stage 2 FEM."""
+    spec, fem_res, dims, bounds_mm = _ensure_cached_fem_data()
+    pdirs = getattr(fem_res, "principal_dirs", None)
+    psigmas = getattr(fem_res, "principal_sigmas", None)
+    if pdirs is None or psigmas is None:
+        return {
+            "lines": [],
+            "tension_lines": 0,
+            "compression_lines": 0,
+            "mean_alignment_score": 0.0,
+            "dims": list(dims),
+            "bounds_mm": [list(b) for b in bounds_mm],
+        }
+    res = trace_wolff_streamlines(
+        fem_res.xphys.reshape(dims),
+        np.asarray(pdirs, dtype=np.float32).reshape(*dims, 3),
+        np.asarray(psigmas, dtype=np.float32).reshape(*dims, 3),
+        bounds_mm,
+    )
+    res["dims"] = list(dims)
+    res["bounds_mm"] = [[round(float(b[0]), 3), round(float(b[1]), 3)] for b in bounds_mm]
+    return res
+
+
+def _ensure_latest_mesh_for_export() -> Tuple[BionicSpec, Any, Dict[str, Any]]:
+    """Ensure Stage 3 mesh exists for the active spec and return (spec, mesh, solver_meta)."""
+    with PIPELINE_LOCK:
+        with STATE_LOCK:
+            need_mesh, _ = _mesh_needs_rebuild_locked()
+        if need_mesh:
+            _run_stage3_mesh()
+        with STATE_LOCK:
+            spec: BionicSpec = STATE["current_spec"].model_copy(deep=True)
+            mesh = STATE.get("latest_mesh")
+            solver_meta = dict(STATE.get("solver_meta") or {})
+        if mesh is None:
+            raise HTTPException(status_code=404, detail="Brak wygenerowanej siatki 3D.")
+        return spec, mesh, solver_meta
+
+
+@app.get("/api/wolff_lines", tags=["Morfogeneza & Pola"])
+def api_wolff_lines() -> Dict[str, Any]:
+    """Return 3D RK2 Wolff principal stress streamlines (tension vs compression) for viewport visualization."""
+    return _compute_wolff_lines_payload()
+
+
+@app.get("/api/morpho/growth_frames", tags=["Morfogeneza & Pola"])
+def api_morpho_growth_frames() -> Dict[str, Any]:
+    """Return quantized FEM morphogenesis optimization keyframes for 3D timeline scrub & playback."""
+    _spec, fem_res, dims, bounds_mm = _ensure_cached_fem_data()
+    frames = list(getattr(fem_res, "growth_frames", None) or [])
+    return serialize_growth_frames_json(frames, dims, bounds_mm)
+
+
+@app.get("/api/specimen_report", response_class=HTMLResponse, tags=["Morfogeneza & Pola"])
+def api_specimen_report() -> HTMLResponse:
+    """Render a standalone bilingual Living Specimen Report (Karta Okazu) HTML page."""
+    with STATE_LOCK:
+        spec: BionicSpec = STATE["current_spec"].model_copy(deep=True)
+        sm = dict(STATE.get("solver_meta") or {})
+        pr = dict(STATE.get("print_report") or {})
+        state_ver = int(STATE.get("state_version") or 0)
+        preview_raw = STATE.get("preview_render_path")
+        latest_mesh = STATE.get("latest_mesh")
+    with VARIANTS_LOCK:
+        last_batch = list(VARIANT_BATCHES.values())[-1] if VARIANT_BATCHES else None
+
+    preview_b64 = ""
+    prev_path = Path(preview_raw) if preview_raw else None
+    if (prev_path is None or not prev_path.is_file()) and latest_mesh is not None:
+        try:
+            fallback_prev = RENDERS_DIR / "specimen_report_preview.png"
+            spec_eff = apply_effective_load_direction(spec)
+            render_multiview_sheet(
+                latest_mesh,
+                fallback_prev,
+                project_name=spec.project_name,
+                meta={**sm, **pr},
+                zones=spec_eff.zones,
+                strokes=spec_eff.strokes,
+            )
+            prev_path = fallback_prev
+        except Exception:
+            prev_path = None
+    if prev_path is not None and prev_path.is_file():
+        try:
+            preview_b64 = base64.b64encode(prev_path.read_bytes()).decode("ascii")
+        except Exception:
+            preview_b64 = ""
+
+    def _fmt(val: Any, suffix: str = "", default: str = "—") -> str:
+        if val is None or val == "":
+            return default
+        return f"{html_lib.escape(str(val))}{suffix}"
+
+    esc = html_lib.escape
+    sf = sm.get("safety_factor")
+    target_sf = sm.get("target_safety_factor", spec.optimizer.target_safety_factor)
+    max_vm = sm.get("max_von_mises_mpa")
+    kt = sm.get("stress_concentration_kt")
+    eigen_hz = sm.get("first_eigenfreq_hz")
+    buckling = sm.get("buckling_load_factor")
+    stability_ok = sm.get("stability_ok")
+    mass_g = pr.get("selected_mass_g") or sm.get("mass_g")
+    vol_cm3 = pr.get("volume_cm3") or sm.get("volume_cm3")
+    mass_red = pr.get("mass_reduction_vs_envelope_pct")
+    overhang = pr.get("best_orientation_overhang_pct")
+    watertight = pr.get("is_watertight")
+    comps = sm.get("connected_components")
+    mat_obj = MATERIALS.get(spec.material)
+    mat_label = mat_obj.name if mat_obj else spec.material
+
+    vasc = sm.get("vascular_report") if isinstance(sm.get("vascular_report"), dict) else None
+    ga_rep = sm.get("genetic_report") if isinstance(sm.get("genetic_report"), dict) else (
+        last_batch.get("genetic_report") if isinstance(last_batch, dict) else None
+    )
+    breed_rep = last_batch.get("breeding_report") if isinstance(last_batch, dict) else None
+
+    if vasc:
+        vasc_html = (
+            f"<p><strong>Murray's Law Vascular Tree:</strong> Active • "
+            f"r<sub>0</sub>={_fmt(vasc.get('trunk_radius_mm'), ' mm')}, "
+            f"r<sub>1</sub>={_fmt(vasc.get('branch_radius_mm'), ' mm')}, "
+            f"ratio={_fmt(vasc.get('murray_ratio'))} (n={_fmt(vasc.get('murray_exponent'))}), "
+            f"branches={_fmt(vasc.get('branch_count'))}, "
+            f"channel vol={_fmt(vasc.get('channel_volume_cm3'), ' cm³')}, "
+            f"wall guard={_fmt(vasc.get('wall_guard_mm'), ' mm')}</p>"
+        )
+    else:
+        vasc_html = "<p class='muted'>Kanały naczyniowe Murraya nieaktywne / Murray vascular channels inactive.</p>"
+
+    lineage_parts: List[str] = []
+    if ga_rep:
+        pf = ga_rep.get("pareto_front") or []
+        lineage_parts.append(
+            f"<p><strong>GA / NSGA-II / MAP-Elites:</strong> evals={_fmt(ga_rep.get('evaluations_count'))}, "
+            f"winner={_fmt(ga_rep.get('winner_bio_pattern'))} ({_fmt(ga_rep.get('winner_method'))}), "
+            f"fitness={_fmt(ga_rep.get('best_fitness'))}, "
+            f"Pareto front={len(pf)} pts, niches={_fmt(ga_rep.get('map_elites_niches_filled'))}</p>"
+        )
+    if breed_rep:
+        lineage_parts.append(
+            f"<p><strong>Variant Breeding Lineage:</strong> "
+            f"{_fmt((breed_rep.get('parent_a') or {}).get('bio_pattern'))} × "
+            f"{_fmt((breed_rep.get('parent_b') or {}).get('bio_pattern'))} "
+            f"(w<sub>A</sub>={_fmt(breed_rep.get('weight_a'))}) → winner {_fmt(breed_rep.get('winner_id'))}</p>"
+        )
+    lineage_html = "".join(lineage_parts) if lineage_parts else "<p class='muted'>Pojedynczy bieg deterministyczny / Single deterministic run.</p>"
+
+    img_block = (
+        f"<div class='preview-box'><img src='data:image/png;base64,{preview_b64}' alt='4-view specimen preview'/></div>"
+        if preview_b64
+        else "<div class='preview-box muted'>Podgląd 4-rzutowy PNG nie został jeszcze wygenerowany / Preview PNG not rendered yet.</div>"
+    )
+    stab_badge = (
+        "<span class='badge ok'>STABLE / STATECZNY</span>"
+        if stability_ok is True
+        else ("<span class='badge warn'>BUCKLING RISK / RYZYKO WYBOCZENIA</span>" if stability_ok is False else "<span class='badge'>N/A</span>")
+    )
+    generated_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+    html_doc = f"""<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Karta Okazu / Living Specimen Report — {esc(spec.project_name)}</title>
+<style>
+  :root {{ --bg:#0b1120; --card:#111827; --border:#1f2937; --fg:#f3f4f6; --muted:#9ca3af; --acc:#10b981; --amber:#f59e0b; --cyan:#06b6d4; }}
+  body {{ margin:0; padding:28px; background:var(--bg); color:var(--fg); font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; line-height:1.5; }}
+  .wrap {{ max-width:1040px; margin:0 auto; }}
+  header {{ display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-end; gap:12px; border-bottom:1px solid var(--border); padding-bottom:14px; margin-bottom:20px; }}
+  h1 {{ margin:0; font-size:1.55rem; color:#fff; }}
+  .sub {{ color:var(--cyan); font-size:0.88rem; margin-top:4px; }}
+  .grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(175px,1fr)); gap:12px; margin-bottom:18px; }}
+  .kpi {{ background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px 14px; }}
+  .kpi .lbl {{ font-size:0.75rem; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }}
+  .kpi .val {{ font-size:1.25rem; font-weight:700; margin-top:4px; color:#fff; }}
+  .card {{ background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px 18px; margin-bottom:16px; }}
+  .card h2 {{ margin:0 0 10px 0; font-size:1.05rem; color:var(--acc); }}
+  .badge {{ display:inline-block; padding:2px 8px; border-radius:999px; font-size:0.75rem; font-weight:600; background:#1f2937; color:var(--muted); }}
+  .badge.ok {{ background:rgba(16,185,129,.18); color:#34d399; border:1px solid rgba(16,185,129,.4); }}
+  .badge.warn {{ background:rgba(245,158,11,.18); color:#fbbf24; border:1px solid rgba(245,158,11,.4); }}
+  .preview-box {{ background:#060a14; border:1px solid var(--border); border-radius:10px; padding:10px; text-align:center; margin-bottom:16px; }}
+  .preview-box img {{ max-width:100%; height:auto; border-radius:6px; }}
+  .muted {{ color:var(--muted); font-size:0.9rem; }}
+  footer {{ margin-top:24px; padding-top:14px; border-top:1px solid var(--border); display:flex; flex-wrap:wrap; justify-content:space-between; gap:10px; font-size:0.85rem; color:var(--muted); }}
+  a {{ color:var(--cyan); text-decoration:none; }} a:hover {{ text-decoration:underline; }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Karta Okazu / Living Specimen Report: {esc(spec.project_name)}</h1>
+      <div class="sub">BIOTOP v{esc(__version__)} • {esc(spec.bionic.archetype)} • {esc(spec.bionic.bio_pattern)} / {esc(spec.bionic.construction_mode)} • {esc(mat_label)}</div>
+    </div>
+    <div>{stab_badge} <span class="badge">v{state_ver} • {esc(generated_utc)}</span></div>
+  </header>
+  {img_block}
+  <div class="grid">
+    <div class="kpi"><div class="lbl">Współczynnik bezp. / Safety Factor</div><div class="val">{_fmt(sf)} <span class="muted">(cel {_fmt(target_sf)})</span></div></div>
+    <div class="kpi"><div class="lbl">Max Von Mises / Kt</div><div class="val">{_fmt(max_vm, ' MPa')} <span class="muted">/ Kt={_fmt(kt)}</span></div></div>
+    <div class="kpi"><div class="lbl">1. Częstotliwość własna / Eigenfreq</div><div class="val">{_fmt(eigen_hz, ' Hz')}</div></div>
+    <div class="kpi"><div class="lbl">Wyboczenie / Buckling Factor</div><div class="val">{_fmt(buckling, '×')}</div></div>
+    <div class="kpi"><div class="lbl">Masa / Objętość (Mass / Vol)</div><div class="val">{_fmt(mass_g, ' g')} <span class="muted">/ {_fmt(vol_cm3, ' cm³')}</span></div></div>
+    <div class="kpi"><div class="lbl">Redukcja masy / Mass Reduction</div><div class="val">{_fmt(mass_red, '%')}</div></div>
+    <div class="kpi"><div class="lbl">Zwis / Szczelność (Overhang / WT)</div><div class="val">{_fmt(overhang, '%')} <span class="muted">• WT={_fmt(watertight)} • C={_fmt(comps)}</span></div></div>
+  </div>
+  <div class="card">
+    <h2>Morfologia Naczyniowa &amp; Linia Ewolucyjna / Vascular &amp; Evolutionary Lineage</h2>
+    {vasc_html}
+    {lineage_html}
+    <p class="muted">Zakres / Scope: {esc(str(getattr(spec.bionic, 'design_scope', 'conceptual')))} • Tryb druku / Print mode: {esc(str(getattr(spec.bionic, 'print_structure_mode', 'auto')))} • Profil / Profile: {esc(str(getattr(spec.bionic, 'printer_profile', 'custom')))}</p>
+  </div>
+  <footer>
+    <span>BIOTOP — Stwarzanie Organiczne (CAD &amp; Hex8 FEM 3D)</span>
+    <span><a href="https://quantumidea.pl" target="_blank" rel="noopener">QuantumIdea.pl</a> • <a href="https://quantumidea.tech" target="_blank" rel="noopener">QuantumIdea.tech</a></span>
+  </footer>
+</div>
+</body>
+</html>"""
+    return HTMLResponse(content=html_doc, status_code=200)
+
+
+@app.get("/api/download/field_npz", tags=["Eksport & CAD"])
+def api_download_field_npz() -> FileResponse:
+    """Export 3D FEM density, Von Mises stress, and principal stress tensor fields as .biotop.field.npz."""
+    spec, fem_res, dims, bounds_mm = _ensure_cached_fem_data()
+    with STATE_LOCK:
+        solver_meta = dict(STATE.get("solver_meta") or {})
+    safe_stem = _safe_download_stem(spec.project_name)
+    xphys_3d = fem_res.xphys.reshape(dims)
+    vm_3d = fem_res.vm_stress.reshape(dims)
+    pdirs_3d = (
+        np.asarray(fem_res.principal_dirs, dtype=np.float32).reshape(*dims, 3)
+        if getattr(fem_res, "principal_dirs", None) is not None
+        else np.zeros((*dims, 3), dtype=np.float32)
+    )
+    psigmas_3d = (
+        np.asarray(fem_res.principal_sigmas, dtype=np.float32).reshape(*dims, 3)
+        if getattr(fem_res, "principal_sigmas", None) is not None
+        else np.zeros((*dims, 3), dtype=np.float32)
+    )
+    meta = {
+        "project_name": spec.project_name,
+        "material": spec.material,
+        "dims": list(dims),
+        "safety_factor": solver_meta.get("safety_factor"),
+        "first_eigenfreq_hz": solver_meta.get("first_eigenfreq_hz"),
+        "buckling_load_factor": solver_meta.get("buckling_load_factor"),
+        "stability_ok": solver_meta.get("stability_ok"),
+    }
+    out_path = export_volumetric_field_npz(
+        OUTPUT_DIR / "latest_field.biotop.field.npz",
+        xphys_3d,
+        vm_3d,
+        pdirs_3d,
+        psigmas_3d,
+        bounds_mm,
+        meta,
+    )
+    return FileResponse(out_path, media_type="application/octet-stream", filename=f"{safe_stem}.biotop.field.npz")
+
+
+@app.get("/api/download/wolff_json", tags=["Eksport & CAD"])
+def api_download_wolff_json() -> FileResponse:
+    """Export traced 3D Wolff principal stress streamlines as JSON (`biotop_wolff_paths.json`)."""
+    payload = _compute_wolff_lines_payload()
+    out_path = OUTPUT_DIR / "biotop_wolff_paths.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return FileResponse(out_path, media_type="application/json", filename="biotop_wolff_paths.json")
+
+
+@app.get("/api/download/organ_recipe_zip", tags=["Eksport & CAD"])
+def api_download_organ_recipe_zip() -> FileResponse:
+    """Export multi-material Organ-Fabrication bundle ZIP (cortical_skin.stl, core_body.stl, wolff_fiber_paths.json, organ_recipe.json)."""
+    spec, mesh, solver_meta = _ensure_latest_mesh_for_export()
+    wolff_data = _compute_wolff_lines_payload()
+    zip_path = export_organ_recipe_bundle(spec, mesh, OUTPUT_DIR, solver_meta, wolff_data)
+    safe_stem = _safe_download_stem(spec.project_name)
+    return FileResponse(zip_path, media_type="application/zip", filename=f"{safe_stem}_organ_recipe_bundle.zip")
+
+
+@app.get("/api/download/calibration_coupons_stl", tags=["Eksport & CAD"])
+def api_download_calibration_coupons_stl(profile_id: Optional[str] = None) -> FileResponse:
+    """Generate and download the 65x28x8 mm 3-in-1 Reality Bridge physical calibration coupons STL."""
+    with STATE_LOCK:
+        spec: BionicSpec = STATE["current_spec"].model_copy(deep=True)
+    eff_profile_id = profile_id or getattr(spec.bionic, "printer_profile", None)
+    profile = get_printer_profile(eff_profile_id, WORKSPACE_DIR / "workspace")
+    coupon_mesh, _coupon_report = generate_calibration_coupons_mesh(spec, profile)
+    out_path = OUTPUT_DIR / "biotop_calibration_coupons.stl"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    coupon_mesh.export(str(out_path))
+    return FileResponse(out_path, media_type="model/stl", filename="biotop_calibration_coupons.stl")
+
+
+@app.get("/api/download/{fmt}", tags=["Eksport & CAD"])
+def api_download(fmt: str) -> FileResponse:
+    if fmt == "field_npz":
+        return api_download_field_npz()
+    if fmt == "wolff_json":
+        return api_download_wolff_json()
+    if fmt == "organ_recipe_zip":
+        return api_download_organ_recipe_zip()
+    if fmt == "calibration_coupons_stl":
+        return api_download_calibration_coupons_stl()
+    if fmt not in ("stl", "obj", "ply", "step", "blend", "split_zip", "formwork_zip"):
+        raise HTTPException(status_code=400, detail="Nieznany format pliku")
+
+    with STATE_LOCK:
+        spec: BionicSpec = STATE["current_spec"].model_copy(deep=True)
+        safe_stem = _safe_download_stem(spec.project_name)
+        split_report = STATE.get("split_report")
+        print_ready = STATE["stage_status"].get("print_prep") == "ready"
+
+    if fmt == "split_zip":
+        zip_raw = split_report.get("zip_path") if isinstance(split_report, dict) else None
+        zip_path = Path(zip_raw) if zip_raw else (OUTPUT_DIR / "latest_split_parts.zip")
+        if not split_report or not print_ready or not zip_path.is_file():
+            raise HTTPException(status_code=404, detail="Brak paczki podzielonych części. Wykonaj podział w Etapie 4.")
+        return FileResponse(zip_path, filename=f"{safe_stem}_split_parts.zip")
+
+    if fmt == "formwork_zip":
+        if not _is_removable_mold_active(spec):
+            raise HTTPException(
+                status_code=404,
+                detail="Tryb 'Forma rozbieralna (removable_mold)' nie jest aktywny dla bieżącego projektu.",
+            )
+        with PIPELINE_LOCK:
+            with STATE_LOCK:
+                need_mesh, _ = _mesh_needs_rebuild_locked()
+            if need_mesh:
+                _run_stage3_mesh()
+            fw_zip = OUTPUT_DIR / "formwork_mold.zip"
+            if not fw_zip.is_file():
+                raise HTTPException(
+                    status_code=404,
+                    detail="Brak paczki formy 2-częściowej. Włącz tryb 'Forma rozbieralna (removable_mold)' i uruchom Etap 3.",
+                )
+            return FileResponse(fw_zip, media_type="application/zip", filename=f"{safe_stem}_formwork_mold.zip")
+
+    with PIPELINE_LOCK:
+        with STATE_LOCK:
+            need_mesh, _ = _mesh_needs_rebuild_locked()
+        if need_mesh:
+            _run_stage3_mesh()
+        with STATE_LOCK:
+            spec = STATE["current_spec"].model_copy(deep=True)
+            safe_stem = _safe_download_stem(spec.project_name)
+            stl_raw = STATE["solver_meta"].get("stl_path")
+            obj_raw = STATE["solver_meta"].get("obj_path")
+        stl_path = Path(stl_raw) if stl_raw else (OUTPUT_DIR / "latest_bionic.stl")
+
+        if fmt == "stl":
+            if not stl_path.is_file():
+                raise HTTPException(status_code=404, detail="Plik STL nie został jeszcze wygenerowany.")
+            return FileResponse(stl_path, filename=f"{safe_stem}.stl")
+        if fmt == "obj":
+            obj_path = Path(obj_raw) if obj_raw else (OUTPUT_DIR / "latest_bionic.obj")
+            if not obj_path.is_file():
+                raise HTTPException(status_code=404, detail="Plik OBJ nie został jeszcze wygenerowany.")
+            return FileResponse(obj_path, filename=f"{safe_stem}.obj")
+        if fmt == "ply":
+            ply_path = OUTPUT_DIR / "latest_stress.ply"
+            if not ply_path.is_file():
+                _run_stage3_mesh()
+            if not ply_path.is_file():
+                raise HTTPException(status_code=404, detail="Plik mapy naprężeń PLY nie został jeszcze wygenerowany.")
+            return FileResponse(ply_path, filename=f"{safe_stem}_stress.ply")
+        if fmt == "step":
+            res = freecad_bridge.build_cad_project(spec, stl_path, OUTPUT_DIR)
+            step_raw = res.get("step_path")
+            if res.get("status") == "ok" and (not step_raw or not Path(step_raw).is_file()):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Brak stref interfejsów mechanicznych (anchor/ground_contact/load) lub geometrii do eksportu STEP.",
+                )
+            if res.get("status") != "ok" or not step_raw or not Path(step_raw).is_file():
+                status_code = 503 if res.get("status") == "unavailable" else 500
+                raise HTTPException(
+                    status_code=status_code,
+                    detail=res.get("error") or res.get("message") or "Eksport STEP (FreeCAD) nie powiódł się.",
+                )
+            return FileResponse(Path(step_raw), filename=f"{safe_stem}_interfaces.step")
+        if fmt == "blend":
+            res = blender_bridge.build_blender_scene(spec, stl_path, OUTPUT_DIR)
+            blend_raw = res.get("blend_path")
+            if res.get("status") != "ok" or not blend_raw or not Path(blend_raw).is_file():
+                status_code = 503 if res.get("status") == "unavailable" else 500
+                raise HTTPException(
+                    status_code=status_code,
+                    detail=res.get("error") or res.get("message") or "Eksport Blend (Blender) nie powiódł się.",
+                )
+            return FileResponse(Path(blend_raw), filename=f"{safe_stem}.blend")
+    raise HTTPException(status_code=400, detail="Nieznany format pliku")

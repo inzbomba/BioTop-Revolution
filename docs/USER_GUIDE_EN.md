@@ -1,0 +1,431 @@
+# User Guide — BIOTOP (BioTopo Studio)
+
+**BIOTOP — Organic Creation** is an engineering environment for biomimetic 3D design, two-scale 3D Finite Element topology optimization (**Hex8 FEM**), and Design for Additive Manufacturing (**DfAM**). It combines AI-assisted geometry synthesis (local models, CLI, APIs, and Antigravity MCP integration), nature-inspired physics, and CAD/3D export (STL, OBJ, PLY, STEP, FreeCAD, Blender).
+
+---
+
+## Table of Contents
+
+1. [Requirements and Launching the Application](#1-requirements-and-launching-the-application)
+2. [4-Stage Pipeline Concept and *Character-First* Strategy](#2-4-stage-pipeline-concept-and-character-first-strategy)
+3. [Web UI Overview](#3-web-ui-overview)
+4. [Tab 1: ✨ AI Designer, Character, Presets & Critic Loop](#4-tab-1--ai-designer-character-presets--critic-loop)
+5. [Tab 2: 🌍 Material & Loads](#5-tab-2--material--loads)
+6. [Tab 3: 🧬 Bionics & Mesh](#6-tab-3--bionics--mesh)
+7. [Conceptual Origin (`QuantumIdea.pl` & `QuantumIdea.tech`), 💡 Idea & Patterns Tab, Neural Exploration & GA](#7-conceptual-origin-quantumideapl--quantumideatech--idea--patterns-tab-neural-exploration--ga)
+8. [Central 3D Viewport and Inspection Tools](#8-central-3d-viewport-and-inspection-tools)
+9. [Right Analytics Panel (FEM, DfAM, Print Bed, Zones)](#9-right-analytics-panel-fem-dfam-print-bed-zones)
+10. [Saving Projects, Export, and FreeCAD / Blender Integration](#10-saving-projects-export-and-freecad--blender-integration)
+11. [Practical Step-by-Step Workflows](#11-practical-step-by-step-workflows)
+12. [Troubleshooting (FAQ)](#12-troubleshooting-faq)
+
+---
+
+## 1. Requirements and Launching the Application
+
+### System Requirements
+- **Operating System:** Linux, macOS, or Windows (Python 3.10+, 3.11–3.12 recommended, or Docker).
+- **Optional External Tools:**
+  - **FreeCAD 1.1 (`freecad` / `freecadcmd`)** — for exporting `.FCStd` and `.STEP` files and launching the CAD desktop window.
+  - **Blender 4.2 (`blender`)** — for exporting `.blend` scenes and opening live previews in Blender.
+  - **Ollama** (`127.0.0.1:11434`) or **Claude Code CLI** (`claude`) — for local or subscription-based AI design without API token billing.
+  - **Optional Environment Variables for Paid AI APIs & Bridges:** `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`.
+
+### Starting and Stopping the Server
+
+1. **Cross-Platform Launcher (Windows / macOS / Linux / Docker):**
+   ```bash
+   # Windows:
+   start_windows.bat
+
+   # macOS / Linux:
+   ./start_mac_linux.sh
+   # or:
+   python3 start.py
+   python3 start.py --doctor   # hardware/profile diagnostics
+   python3 start.py --update   # update while preserving workspace/ and .env
+
+   # Docker:
+   docker compose up --build
+   ```
+   Project files and logs are stored in `workspace/`.
+
+2. **Directly from Terminal (`run_studio.sh` or `main.py`):**
+   ```bash
+   ./run_studio.sh --host 127.0.0.1 --port 8080
+   ```
+   Once started, open **`http://127.0.0.1:8080`** in your browser.
+
+3. **Headless CLI Mode (`main.py`):**
+   ```bash
+   .venv/bin/python main.py --preset femur_cantilever --export-cad
+   .venv/bin/python main.py --prompt "PETG bracket for 250 N" --provider heuristic_bionic
+   ```
+
+4. **Shutting Down from the Browser:**
+   Click the red **`⏻`** button in the top-right header — it sends a graceful shutdown request (`POST /api/server/shutdown`).
+
+---
+
+## 2. 4-Stage Pipeline Concept and *Character-First* Strategy
+
+Every project in BIOTOP progresses through **4 decoupled computational stages**:
+
+| Stage | UI Label | What the System Does | Typical Time / Purpose |
+| :--- | :--- | :--- | :--- |
+| **Stage 1** | **1. Concept & Dimensions** | Creates an instant domain sketch (`bounding_box_mm`), boundary/load zones (`zones`), and organic curves (`strokes`), and checks printer bed fit. | Fractions of a second. Ideal for verifying proportions and dimensions before heavy computation. |
+| **Stage 2** | **2. 3D FEM Physics** | Runs the two-scale **Hex8 FEM** solver + topology optimization using the homogenized stiffness of the selected bionic pattern, generating a voxel stress preview (`latest_fem_preview.ply`). | Seconds. Lets you evaluate the safety factor `SF` and force paths. |
+| **Stage 3** | **3. HD Mesh & CAD** | Generates a smooth 3D mesh (Tight-AABB SDF + Taubin smoothing) and applies exact B-Rep CAD booleans (`manifold3d`: bolt holes, flat base cut, hollow shell). | A few to tens of seconds depending on quality (`draft`..`ultra`). |
+| **Stage 4** | **4. 3D Print & Split** | Performs **DfAM** printability analysis (watertightness, mass, volume, cost in PLN, optimal bed orientation, overhangs, supports, print time, and 3D voxel EDT nozzle wall-thickness audit) and optionally splits the part with bionic interlocking seams (or flat cut), clearance, stress-guided plane shifting, and `Ø4.2 mm` dowel pin sockets. | Seconds. Ready-to-slice `.stl` / `.zip` files. |
+
+> **Important:** The server caches Stage 2 (FEM) and Stage 3 (Mesh) results. If you only change the printer profile, nozzle diameter, or bed size in Stage 4, FEM and meshing are **not recomputed** — updates finish in a fraction of a second.
+
+### *Character-First Two-Scale FEM* Strategy
+Unlike traditional tools that optimize a uniform solid block and only apply a surface texture afterwards, BIOTOP lets you choose the **bionic character** (e.g., *Trabecular Bone*, *Voronoi 3D*, *Gyroid*) and **construction form** (e.g., *Solid Shell*, *Openwork Lattice*, *Geodesic Diagrid*, *Ribbed Monocoque*, *Tension Membrane*, *Hyper-Spatial 3D*, or zonal form mix) up front. Already in Stage 2, the FEM solver accounts for the effective stiffness and stress concentration of that microstructure, and between AI iterations **FEM-guided SKO morphogenesis** thickens high-$K_t$ stress hotspots, slims dead zones, and grows spatial arches and gussets.
+
+### First-Principles (Zero-Bias) Design Paradigm
+BIOTOP is built around a paradigm shift in design and manufacturing: instead of repeating traditional CAD habits (orthogonal blocks, unnecessary monoliths, symmetry out of habit), we design from **first principles of physics and fabrication** for true structural and material optimality (**Zero-Bias**). **Nature** serves as a liberating pattern to break free from legacy design habits rather than a rigid dogma — and beyond monolithic 3D printing, the engine also supports **3D-printed formwork shells and split molds (`Formwork`)** for casting PU foams, resins, concrete/UHPC, and fiber-reinforced composites.
+
+---
+
+## 3. Web UI Overview
+
+The interface is organized into **5 main areas**:
+
+1. **Header (`<header>`):**
+   - **BIOTOP** logo and subtitle.
+   - Language switcher **`PL`** / **`EN`**.
+   - Theme switcher dark **`🌙`** / light **`☀️`**.
+   - **`📁 Projects`** — opens the Project Manager (`.biotop.json`).
+   - **`⚙️ FreeCAD 1.1`** and **`🎨 Blender 4.2`** — exports the project and opens it in the external 3D app.
+   - Quick downloads: **`⬇️ STL (3D Print)`**, **`⬇️ STEP (Sockets)`**, **`🎨 PLY (Stress)`**.
+   - **`📖 Manual`** (opens built-in offline documentation `/help` with **PL** / **EN** switcher synced with the UI) and **`🔌 API`** (opens Swagger `/docs`).
+   - **`⏻`** — safely shuts down the BIOTOP server.
+
+2. **Stepper Bar:**
+   - Stage buttons `1` → `2` → `3` → `4` with colored status dots (ready / stale / pending).
+   - **`🔄 Auto-rebuild`** — toggles automatic recomputation on slider changes vs. manual mode (revealing the **`⚡ Rebuild Now`** button).
+   - **`Step-by-Step Mode`** — stops at **Stage 1** after loading a preset or generating with AI so you can inspect and adjust dimensions before running FEM.
+   - **`▶ Next Stage`** — advances to the next uncomputed stage.
+   - **`⚡ Auto 1→4`** — runs the entire pipeline straight through to Stage 4.
+
+3. **Left Sidebar** with tabs: **✨ AI Designer**, **🌍 Material & Loads**, **🧬 Bionics & Mesh**, and **💡 Idea & Patterns** (*Idea & Wzorce*).
+4. **Central 3D Viewport** (Three.js WebGL canvas with inspection toolbar and stress legend).
+5. **Right Analytics Panel** (Live Activity, 3D FEM, DfAM, Print Bed & Split, Mass in Other Materials, Boundary Zones list).
+
+---
+
+## 4. Tab 1: ✨ AI Designer, Character, Presets & Critic Loop
+
+### Step 1: Structural Character (AI + FEM)
+- **Bionic Character (Nature Pattern) — 14 options:**
+  - `auto_supreme` (`🌟 Auto-Fusion of Nature`) — adaptive combination of top strategies.
+  - `hybrid_mix` (`☑️ Custom Strategy Mix`) — blend of the checkboxes selected below.
+  - `trabecular_bone` (`🦴 Trabecular / Cancellous Bone + Cortex`)
+  - `plant_venation` (`🌿 Plants: Leaf Venation (Victoria amazonica)`)
+  - `arboreal_canopy` (`🌳 Plants: Arboreal Columns & Roots`)
+  - `bamboo_nodes` (`🎋 Plants: Bamboo Culm (Nodes & Fibonacci)`)
+  - `honeycomb_diatom` (`🐝 Honeycomb & Diatoms`)
+  - `nautilus_spiral` (`🐚 Nautilus Shell`)
+  - `euplectella_glass` (`🧽 Euplectella Glass Sponge`)
+  - `bouligand_helicoid` (`🦞 Bouligand Helicoid`)
+  - `voronoi_truss` (`🧬 Voronoi 3D / Open Network`)
+  - `gyroid` (`🦋 Gyroid Minimal Surface (TPMS)`)
+  - `schwarz_p` (`🪸 Schwarz-P Cellular (TPMS)`)
+  - `solid` (`🥚 Smooth Solid`)
+- **Structural Form (`construction_mode`) — 12 options (10 base modes + 2 fusion modes):**
+  - `auto_supreme` (`🌟 Auto-Fusion of Forms`) — adaptive zonal fusion of structural forms driven by FEM stress & geometry.
+  - `hybrid_mix` (`☑️ Custom Form Mix`) — custom blend of the checkboxes selected in **`☑️ Mix structural forms`** (`construction_modes_mix`).
+  - `solid_shell` (`🧱 Solid Shell`) — closed cortical skin + infill (or hollow shell when `hollow_wall_mm > 0`).
+  - `openwork_lattice` (`🕸️ Openwork / Open Lattice`) — open-through Voronoi / Gyroid / Schwarz-P lattice.
+  - `skeletal_truss` (`🦴 Skeletal 3D Truss`) — macro spaceframe chords and diagrid struts.
+  - `exoskeleton_ribs` (`🐚 Exoskeleton`) — hollowed pockets with prominent external ribs.
+  - `double_skin` (`🛡️ Double-Skin 3D Sandwich`) — perforated outer skin with an exposed internal truss core.
+  - `hyper_spatial` (`🌌 Hyper-Spatial 3D`) — out-of-envelope vaulted flying buttresses and spatial exo-cage.
+  - `graded_cellular` (`🫧 Graded Cellular (FGM)`) — stress-graded porosity transitioning from solid load paths to airy cells.
+  - `geodesic_diagrid` (`🔷 Geodesic Diagrid Shell (Fuller / Nervi)`) — 3-way triangulated geodesic ribs (`0°/+60°/-60°`) with openwork windows.
+  - `ribbed_monocoque` (`🪶 Ribbed Monocoque (Isogrid / Smooth A + B-Surface Ribs)`) — smooth ergonomic A-surface skin paired with deep isogrid/Nervi stiffeners on the B-surface underside/rear.
+  - `tension_membrane` (`🕸️ Tension Membrane & Arches (Frei Otto / Gaudí)`) — swept catenary arches supporting thin anticlastic tensioned webs.
+  - **Per-element zonal override (`OrganicStroke.mode_hint`):** any organic curve (`spine`, `plate`, `ring`) in the JSON/AI spec can set an optional `mode_hint` to override the structural form locally (e.g., `solid_shell` for a seat, `geodesic_diagrid` or `ribbed_monocoque` for a backrest, `skeletal_truss` for legs), smoothly blended in the SDF.
+- **3D Spatial Expansion (`0%`–`100%`)** and **`🌌 Force 3D Spatial Structure`** button: allows arches and buttresses to extend boldly outside the nominal bounding box.
+- **Bionic Expression / AI Flair (`bionic_flair` `0%`–`100%`, default `55%`):** synchronized slider across Tab 1 (`leadBionicFlair`) and Tab 3 (`rngBionicFlair`) controlling both AI imagination directives and real SDF B-surface rib relief & arch undulation (while protecting smooth A-surface contact zones):
+  - `≤ 30%` — **`CAD`**: restrained engineering style with clean, functional lines and minimal sculptural ornament.
+  - `31%–70%` — **`Sculptural`**: balanced expressive bionics (16–22 organic curves, clear structural arches and B-surface ribs).
+  - `≥ 71%` — **`Avant-Garde`**: bold organic sculpture inspired by Gaudí / Calatrava / Neri Oxman (20–28 curves and deeper sculptural relief).
+- **Auto-select FEM method by character**: automatically pairs the topology optimizer with the chosen bionic pattern and form.
+- **Post-Factum Rebuild**: **`🔄 Rebuild Current Model in This Character`** recomputes the existing geometry in the newly selected pattern without rewriting your prompt.
+
+### 💬 Parameter Assistant (AI) — Conversational Parameter Tuning
+The collapsible **`💬 Parameter Assistant (AI)`** card in **✨ AI Designer** provides an interactive chat that tunes technical parameters of the active design without hunting for individual sliders:
+- **Tunable parameters:** `bounding_box_mm`, `material`, `bio_pattern`, `construction_mode`, `spatial_freedom`, `bionic_flair`, `optimizer_method`, `target_safety_factor`, `gravity_g`, `dynamic_factor`, `force_n`, `live_load_mass_kg`, `snow_kpa`, `wind_kpa`, `wind_dir_deg`, `primary_load_dir`, `volume_fraction`, `cortical_shell_mm`, `trabecular_porosity`, `trabecular_scale_mm`, `mesh_quality`, `nozzle_mm`, and `flat_base_cut`.
+- **Supported providers & billing tiers:**
+  - `💳 Claude Code CLI (Subscription)` (`claude_cli`, default) — uses your local Claude Code CLI,
+  - `💳 Grok Bot — SuperGrok (Bridge)` (`grok_bridge`) — asynchronous queue via `GROK_BRIDGE_DIR` (default `~/bridge`) with automatic 5s polling,
+  - `🖥️ Local Ollama ($0 / Offline)` (`ollama_local`) — runs locally at zero API cost,
+  - `💲 Google Gemini API`, `💲 Claude Anthropic API`, `💲 OpenAI API` — paid token-based APIs,
+  - `⚡ Offline Assistant (Rules / Regex)` (`heuristic_assistant`) — deterministic instant fallback with zero network or external model requirements.
+- **Quick replies & applying changes:** The assistant can present clickable quick-reply chips and propose a parameter patch — clicking **`✅ Apply parameters`** updates the Studio UI controls directly.
+
+### Describe What You Want to Design (AI Engine)
+- **AI Engine:**
+  - **Antigravity IDE MCP** (`antigravity_mcp`) — dispatches tasks to the `biotopo-studio` MCP inbox so Antigravity agents design the model and inspect 3D views.
+  - **Claude Code CLI** (`claude_cli`), **Local Ollama** (`ollama_local`), **Google Gemini API** (`gemini_api`), **Claude API** (`claude_api`), **OpenAI API** (`openai_api`), **Gemini CLI** (`gemini_cli`).
+  - **Instant Bionic Synthesizer** (`heuristic_bionic`) — runs 100% offline and instantaneously without external LLMs.
+- **AI Model, Thinking / Effort, and Honest Execution Statuses:**
+  - Effort levels: `low`, `medium`, `high`, `xhigh`, `max`, plus a custom model ID field.
+  - Every model option and dynamic info banner (`#aiProviderNote`, `#aiCriticNote`) surfaces the **honest server execution status**:
+    - **`[IDE Hint]`** (`[Wskazówka IDE]`) — under `Antigravity IDE MCP`, the selected model name is written to `workspace/ai_inbox/active_task.json` as a preference/hint while execution uses the model currently active in Antigravity IDE (plus `pro`/`flash` subagents). To invoke that model directly from BioTopo Studio, switch the engine to `OpenAI API`, `Claude API`, or `Claude Code CLI`.
+    - **`[IDE Subagents]`** (`[Subagenty IDE]`) — for `auto_hybrid` under `Antigravity IDE MCP`: work is split between the active main agent and `pro` (Architect/Critic) + `flash` (Builder) subagents.
+    - **`[Live API]`** (`[Aktywne API]`) — the provider API key (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`) is configured and requests call the live API directly.
+    - **`[No API Key]`** (`[Brak klucza API]`) — the required environment variable is missing in the server process; the warning banner names the exact missing variable.
+    - **`[CLI]`** (or **`[CLI/SDK]`** / **`[CLI + API Key]`**) — executes directly via local CLI (`claude -p` or `gemini`).
+    - **`[Local GPU]`** (`[Lokalny GPU]`) — runs locally via **Ollama** (`127.0.0.1:11434`) at zero API cost.
+- **Sample prompts** (clickable chips): *Openwork Voronoi*, *Back Scratcher*, *Bionic House*, *Ti64 Skeleton*.
+- **Reference Photos & Videos:**
+  - Drag & drop images or videos, click to browse, or paste screenshots from clipboard (**`Ctrl+V`**) — max **80 MB** per file.
+  - For videos, reference frames are automatically extracted for multimodal Vision models.
+- **Iterative Loop (`Build → Critique → Refine`):**
+  - Iteration count: `1` to `8` (default `3`).
+  - *Force full N iterations* keeps refining even after baseline structural targets are met.
+  - **Critic Role (Multi-Agent):** assign a separate model to evaluate the 4-view PNG renders (e.g., Antigravity Pro/Flash, Claude Opus/Sonnet/Haiku, Gemini, OpenAI, Ollama Vision, or offline Heuristic), also showing transparent execution status (`IDE Hint` / `CLI` / `Live API` / `No API Key`).
+  - Live progress bar, **`⛔ Cancel`** button, and per-iteration thumbnail gallery (click any thumbnail to open the 4-view Lightbox).
+- **AI Action Buttons & Variants Gallery:**
+  - **`✨ New AI Project`** *(when `Antigravity IDE MCP` is selected: **`🤖 Send Task to Antigravity MCP`**)* — generates a design from scratch or writes to the MCP inbox (`workspace/ai_inbox/active_task.json`).
+  - **`🔧 Refine Current`** — modifies the active model according to new instructions.
+  - **`🎨 Variants A/B/C`** — opens the **Structural Variants Gallery A / B / C** modal. Clicking **`⚡ Generate 3 Variants (Fast Draft)`** generates 3 contrasting strategies (e.g., *Ribbed Monocoque*, *Geodesic Diagrid / Truss*, *Auto-Supreme 3D Hybrid*) inside an isolated batch folder (`workspace/outputs/variants/var_*/`) **without overwriting** current `STATE` or `latest_bionic.stl` (auto-rotating the last 10 batches on disk). Each variant runs its own Hex8 FEM + DfAM audit + 4-view PNG render and shows comparison metrics (`Mass`, `SF`, `Max VM`, `Overhang`, `Time`, `Cost`, `Thin %`, `Parts`). Click **`🚀 Select & run HD`** on any card to promote it to full Stage 1→4 HD with B-Rep booleans, or **`📋 Spec`** to load its spec without running HD meshing yet.
+  - **`📋 Export / Import JSON`** — opens the **AI Exchange Bridge (OpenClaw / Web Chat / JSON)** modal to copy a prompt bundle, download **`📦 Download AI Bundle (.biotop-exchange.json)`**, or paste back `BionicSpec` JSON from any chat assistant.
+
+### Exchanging Data with External AI Assistants (OpenClaw, Antigravity, Claude, Web Chat)
+Beyond built-in engines, you can connect BIOTOP to external agents (such as **OpenClaw** via `integrations/openclaw/biotopo-studio/SKILL.md`, **Antigravity IDE** via `biotopo-studio` MCP, **Claude Code**, or browser chats). See the **`🤖 AI Assistants`** tab in the Documentation Center (`/help?doc=ai&lang=en` / [`AI_ASSISTANTS_GUIDE_EN.md`](AI_ASSISTANTS_GUIDE_EN.md)).
+
+### Stage 1: Dimensions & Envelope (mm) and Presets
+- **`X (mm)`**, **`Y (mm)`**, **`Z (mm)`** inputs and quick multipliers **`×0.5`**, **`×1.5`**, **`×2.0`**, **`×3.0`**.
+- **`Preserve bolt hole diameters (M4–M10)`** checkbox — keeps fastener bore radii constant when scaling the envelope.
+- **`📐 Apply Dimensions & Show Sketch (Stage 1)`** button.
+- **9 built-in starter presets** *(8 quick buttons in the tab + `bionic_car_body` available via API/CLI/catalog and AI synthesizer)*:
+  1. `bionic_chair` — Bionic Chair / Armchair (`140×128×188 mm`)
+  2. `openwork_voronoi_cantilever` — Openwork Voronoi 3D Cantilever (`200 mm`)
+  3. `bionic_back_scratcher` — Bionic Back Scratcher (`220 mm`)
+  4. `bionic_house_1p_bath` — Bionic House 1F + Bath (3DCP Concrete, Snow & Wind, `1:50` scale)
+  5. `victoria_leaf_pavilion` — SKO Botanical Column (Victoria Leaf & Tree)
+  6. `femur_cantilever` — Femoral Neck Bracket (Wolff's Law)
+  7. `arboreal_drone_mount` — Arboreal Drone Mount 4× M4 (PA12-CF, `6g` overload)
+  8. `gyroid_aero_bridge` — Gyroid TPMS Arch Bridge (PA12 SLS)
+  9. `bionic_car_body` — Monocoque Bionic Car Body (`196×92×76 mm`, 1:18 scale)
+
+---
+
+## 5. Tab 2: 🌍 Material & Loads
+
+### Database of 13 Structural and 3D-Printing Materials
+Selecting a material updates Young's modulus `E`, density, yield strength `yield`, interlayer anisotropy `z_strength_factor`, minimum feature size, and estimated cost:
+
+| ID | Material | Process | E [MPa] | Strength [MPa] | Min. Feature [mm] |
+| :--- | :--- | :--- | ---: | ---: | ---: |
+| `pla` | PLA | FDM | 3,500 | 50 | 1.2 |
+| `petg` | PETG | FDM | 2,100 | 45 | 1.2 |
+| `asa` | ASA / ABS | FDM | 2,200 | 40 | 1.2 |
+| `pa_cf` | PA12-CF (nylon + carbon fiber) | FDM | 7,500 | 85 | 1.6 |
+| `tpu` | TPU 95A (flexible) | FDM | 26 | 8 | 1.6 |
+| `resin_tough` | Tough Resin | SLA | 2,700 | 55 | 0.6 |
+| `pa12_sls` | PA12 (powder) | SLS | 1,700 | 48 | 0.8 |
+| `alsi10mg` | Aluminum AlSi10Mg | DMLS | 70,000 | 230 | 0.6 |
+| `ti64` | Titanium Ti6Al4V | DMLS | 110,000 | 880 | 0.5 |
+| `ss316l` | Stainless Steel 316L | DMLS | 193,000 | 470 | 0.5 |
+| `concrete_3dp` | 3D-Printed Concrete | 3DCP | 30,000 | 3.0 *(tensile)* | 40.0 |
+| `geopolymer` | Geopolymer / Stabilized Clay | 3DCP | 12,000 | 1.5 *(tensile)* | 40.0 |
+| `wood_composite` | Wood Composite (WPC) | FDM-LFAM | 4,000 | 25 | 6.0 |
+
+### Gravity, Overloads, and External Loads
+- **Gravity presets:** `🌍 1g` (Earth `1.0`), `🔴 Mars` (`0.38`), `🌙 Moon` (`0.165`), `🛰️ 0g` (orbit), plus `0.0–5.0 g` slider.
+- **Dynamic overload factor:** `0.5–10.0×` (e.g., drone maneuvers or impact).
+- **Include structural self-weight** + **Self-weight scale multiplier** (`0.5–50.0×`).
+- **Payload mass (`0–200 kg`, presets `80 kg`, `110 kg`, `25 kg`, `0 kg`)** synchronized with **Working force (`0–5000 N`)** and gravity scaling (`F = m · g`).
+- **Primary load direction:** `Auto (AI / preset)`, axial directions (`-Z`, `+Z`, `+X`, `-X`, `+Y`, `-Y`), `45° Diagonal`, or **`🎯 Custom Vector [dx, dy, dz]`**.
+- **Environmental loads (architecture):** Snow `[kPa]` (`0–5.0`), Wind `[kPa]` (`0–3.0`), Wind azimuth (`0°–360°`).
+
+---
+
+## 6. Tab 3: 🧬 Bionics & Mesh
+
+- **Topology Optimization Law (`optimizer.method`):**
+  - `auto_supreme` — FEM Auto-Fusion (adaptive combination of all 4 laws).
+  - `hybrid_mix` — custom blend of checked FEM laws.
+  - `simp` — classical compliance minimization (SIMP / OC).
+  - `stress_constrained` — Von Mises stress-constrained optimization (`≤ σ_allow`).
+  - `bone_remodeling` — Wolff's Law (bone remodeling driven by strain energy density).
+  - `sko_tree` — Mattheck's SKO method (biological tree-like growth).
+- **Target strength (`min. SF`):** `1.0–6.0×` slider (live display of allowable stress `σ_allow`).
+- **Bionic geometry parameters (synchronized with Tab 1):**
+  - *Construction Type* (12 modes + **`☑️ Mix structural forms`** checkboxes), *3D Spatial Freedom* (`0%–100%`), and *Bionic Expression / AI Flair* (`0%–100%`, `rngBionicFlair`).
+  - *Target Volume Fraction* (`0.14–0.75` on slider; schema allows `0.05–0.9`).
+  - *Shell / Strut Thickness* (`0.8–5.0 mm` on slider).
+  - *Relief Depth / Porosity* (`0–75%`).
+  - *Cell / Rib Spacing* (`4.5–18.0 mm`).
+- **Mesh Quality (Stage 3):**
+  - `draft` — `⚡ Draft / Fast (380k voxels)`
+  - `standard` — `⚖️ Standard (1.1M voxels)`
+  - `high` — `💎 High Quality HD (2.3M voxels)`
+  - `ultra` — `🔬 Ultra HD / Fine Detail (3.8M voxels)`
+- **Hardware Profile:** `Fast Preview`, `Optimal RTX 3060 / 26GB RAM`, `HD Workstation`.
+- **Exact B-Rep CAD Booleans (`manifold3d`)** — crisp bolt holes, sockets, and flat datum faces.
+- **Flat 3D-Print Base (`Z = Zmin`)** — trims the bottom for flat bed adhesion.
+- **🧪 Formwork & Casting Shells (`Formwork`)** — switches from a solid print to a **pourable formwork shell or 2-part casting mold** for liquid/composite fills:
+  - **Modes (`mode`):** `stay_in_place` (permanent outer composite skin), `peel_away` (sacrificial shell with external V-groove break-away seam), and `removable_mold` (2-part split mold with alignment keys and `.ZIP` export).
+  - **10 fill materials (`fill_material`):** rigid/structural PU foams (modeling 60–120 kPa foaming pressure), 2K epoxy/PU/polyester resins, SCC concrete / UHPC 140 MPa / geopolymer, polymer gypsum (Jesmonite), and Shore 40A silicone.
+  - **9 reinforcement options (`reinforcement` + `reinforcement_pct`):** chopped carbon, glass, basalt, aramid (Kevlar), and steel microfibers, plus continuous CFRP / GFRP / B500 steel rods (automatically cutting through-channels along primary load paths).
+  - **Ports & stiffening:** selectable pour direction (`+Z..-Y`), conical pour funnel collar, air bleed vents at high pockets, internal grip/anti-bulge ties, and composite FEM coupling.
+- **Quick actions at bottom of card:** **`✨ Solid Only (Stage 3)`** (reuses cached FEM results) and **`🔄 Full FEM → STL`**.
+
+---
+
+## 7. Conceptual Origin (`QuantumIdea.pl` & `QuantumIdea.tech`), 💡 Idea & Patterns Tab, Neural Exploration & GA
+
+### Conceptual Origin — From 3D Printing to Creating (`QuantumIdea.pl` & `QuantumIdea.tech`)
+**BIOTOP (BioTopo Studio — Organic Creation)** brings to life the long-term vision published on **[QuantumIdea.pl](https://quantumidea.pl)** and **[QuantumIdea.tech](https://quantumidea.tech)** — elevating manufacturing to a higher level of abstraction, moving away from manual CAD drafting and conventional 3D printing toward autonomous **creating** of structures derived from physics, function, and nature:
+
+- 📜 [**“Ewolucja druku 3D: Stwarzarka — kolejny poziom abstrakcji procesu produkcji”** (QuantumIdea.pl, 2020)](https://quantumidea.pl/2020/02/04/ewolucja-druku-3d-stwarzarka-kolejny-poziomu-abstrakcji-procesu-produkcji/) — the *Stwarzarka* ("Creator") concept, where the designer defines intent, loads, and constraints while the system synthesizes an optimal manufacturable form.
+- 🌱 [**“Dlaczego zacząłem?” — Natural Topology** (QuantumIdea.pl, 2020)](https://quantumidea.pl/2020/08/23/dlaczego-zaczalem/) — the origin of searching for natural topologies and breaking free from orthogonal legacy CAD habits.
+- 🚀 [**“Creating Instead of 3D Printing”** (QuantumIdea.tech)](https://quantumidea.tech/2026/10/27/creating-instead-of-3d-printing/) — the modern articulation of the *Zero-Bias* paradigm: designing from first principles of physics and bionics rather than printing pre-conceived shapes.
+
+### 💡 Idea & Patterns Tab (*Idea & Wzorce*)
+The **💡 Idea & Patterns** tab brings together the *Zero-Bias* philosophy (*Stwarzarka*), nature-inspired structural patterns, and exploratory search controls for the solver — enabling engineers to move deliberately from predictable local optima toward novel, non-obvious topological families.
+
+### Neural Exploration Parameters (SGLD, Cosine Annealing, Spatial Dropout, Seed)
+To prevent the FEM topology optimizer from getting trapped in symmetrical or conventional local minima, the engine supports controlled exploratory perturbations inspired by deep learning (**SGLD — *Stochastic Gradient Langevin Dynamics***):
+
+- **SGLD (Exploratory Perturbation):** injects calibrated stochastic noise into density and sensitivity updates during optimization iterations, helping the solver cross energy barriers and discover alternative load paths.
+- **Cosine Annealing:** smoothly decays perturbation amplitude along a cosine schedule across iterations — encouraging broad exploration of bold arches and branches early on, then settling cleanly to zero for crisp structural convergence.
+- **Spatial Dropout:** stochastically masks spatial sub-regions during exploratory steps, forcing the structure to grow redundant, multi-path load-bearing bridges and trabecular networks instead of relying on a single obvious strut.
+- **Seed:** integer random seed controlling the pseudo-random sequence — keeping the same `Seed` guarantees **100% reproducible** engineering runs, while changing the `Seed` generates fresh morphological variants under identical boundary conditions.
+
+### Genetic Algorithm (GA)
+Alongside gradient-based optimization and SGLD perturbations, the **Genetic Algorithm (GA)** performs evolutionary search over candidate structural genotypes (evaluated via **Hex8 FEM** and **DfAM** metrics, using selection, crossover, and mutation). This makes it possible to combine strengths across bionic families and uncover globally superior structural architectures where a single deterministic run would stall in a local optimum.
+
+---
+
+## 8. Central 3D Viewport and Inspection Tools
+
+### Mouse Navigation (OrbitControls)
+- **Left mouse button + drag:** orbit camera around the model.
+- **Scroll wheel:** zoom in and out.
+- **Right mouse button + drag** (or `Shift` + left drag): pan view.
+
+### Toolbar Above the 3D Viewport
+- **Material rendering modes:**
+  - **`🔥 FEM Stress Map`** — colors the mesh by Von Mises stress (`0 MPa` → `Max`, matching the bottom-right legend).
+  - **`🎨 Material`** — appearance matching the selected material (e.g., PLA, carbon PA12-CF, titanium, concrete).
+  - **`🦴 Bone`** — clean structural view inspired by trabecular bone.
+  - **`🕸️ Wireframe`** — triangle mesh density view.
+- **Overlay toggles:**
+  - **`🎯 Zones`** — toggles boundary zone markers:
+    - green = Anchor / Support (`anchor`),
+    - cyan = Ground Contact (`ground_contact`),
+    - orange = External Load (`load`).
+  - **`🖨️ 3D Bed`** — displays the build volume outline of the selected 3D printer.
+  - **`🧩 Exploded`** — separates split parts from Stage 4 to inspect cut planes and dowel pins.
+  - **`🎥 Center`** — fits the camera to the entire model.
+- **Cross-Section Tool (`Section`):** choose an axis (`Horizontal Z`, `Vertical Y`, `Vertical X`) and drag the slider or click **`✂️ Half-View`** to inspect internal structures (e.g., gyroid, trabecular bone, or hollow shell).
+
+---
+
+## 9. Right Analytics Panel (FEM, DfAM, Print Bed, Zones)
+
+1. **Program Activity (Live):** current job status, recent messages, and event log.
+2. **3D FEM Strength:**
+   - **`SF = ...`** badge (green when target safety factor is met).
+   - Cards: **Von Mises Stress [MPa]**, **Material Allowable [MPa]**, **Max Deflection [mm]**, **Strain Energy [mJ]**.
+   - FEM grid resolution, iteration count, STL triangle count, and compute time.
+   - **🦶 Ground Contact** section (shown for furniture and objects with `ground_contact` zones): contact area, peak pressure, load balance across feet, and uplift warning if any.
+3. **3D Printing (DfAM):**
+   - **`Manifold OK`** badge (`is_watertight == true` indicates a watertight mesh ready for slicing).
+   - Mass reduction vs. solid envelope, part mass [g], volume [cm³], estimated material cost [PLN].
+   - Recommended bed orientation, critical overhang percentage, support requirement notice, and estimated print time.
+   - **3D Voxel EDT Wall Thickness Audit (`Walls (Nozzle):`):** direct 3D Euclidean Distance Transform (`distance_transform_edt`) measurement of minimum medial wall/strut thickness (5th percentile, median, and `thin_wall_pct %`) on the voxel field before Marching Cubes, checked against the selected FDM nozzle and material threshold (also fed into the AI Critic).
+4. **Print Bed & Splitting (Stage 4):**
+   - 7 built-in printer profiles:
+     - `creality_k1` (`220×220×250 mm`), `creality_k1_max` (`300×300×300 mm`),
+     - `bambu_x1c` (`256×256×256 mm`), `bambu_a1_mini` (`180×180×180 mm`),
+     - `prusa_mk4` (`250×210×220 mm`), `voron_300` (`300×300×340 mm`),
+     - `prusa_xl` (`360×360×360 mm`),
+     - plus **`Custom bed size...`** (manual `Bed X / Y / Z`).
+   - **FDM Nozzle Selector (`nozzle_mm`):** `0.25`, `0.40`, `0.60`, `0.80 mm` — sets the hard DfAM minimum wall-thickness audit target.
+   - **Automatic Bed Fit & Rotation:** tests Z-axis rotation from `0°` to `90°` (including diagonal placement such as **`Fits (rot 45°)`**) as well as 90° X/Y lay-flat orientations + Z rotation, and rotates the 3D printer bed wireframe (**`🖨️ 3D Bed`**) in the viewport to match the recommended placement.
+   - **Bionic 3D Print Splitter (`manifold3d`):** when the model exceeds the build plate, configure:
+     - **Split seam style (`split_style`) — 5 options:**
+       - `bio_wave_2d` (**default** — `🌊 Bionic Wave 2D`: support-free 2.5D wave keeping build-plate contact 100% flat),
+       - `organic_dovetail` (`🧩 Organic Dovetail`: rounded sliding interlock lobes without sharp stress risers),
+       - `cranial_suture` (`🧬 Cranial Suture 3D`: 3D wavy suture interlock),
+       - `scarf_wave` (`📐 Scarfed Wave Seam (Scarf 35°)`: angled scarf chamfer combined with a gentle wave for larger bonding area),
+       - `flat` (`➖ Flat CAD Cut`: classic planar cut).
+     - **Seam mounting clearance slider (`seam_clearance_mm`):** `0.00–0.50 mm` (step `0.05 mm`, default `0.20 mm`) — creates an assembly fit gap between mating halves.
+     - **`🎯 Avoid FEM stress peaks (Stress-Guided Cut)`** (`stress_guided`, enabled by default): scans a bed-safe `±16%` window around each nominal cut plane using Von Mises stress from `latest_stress.ply` so seams avoid high-stress zones.
+     - **`Dowel pin sockets Ø4.2 mm on split`:** uses 2D cross-section EDT to place `Ø4.2 mm` alignment sockets for standard 4 mm rods/filament.
+   - Click **`✂️ Split to Fit Bed (Stage 4)`**, then use **`📦 Download Split Parts (.ZIP)`** or individual part STL links.
+5. **🧪 Formwork & Dosing (when Formwork is active):** reports calculated fill volume (ml / cm³), exact matrix + fiber mass dosing (g), total cost (PLN), peak hydrostatic/foaming pressure (kPa), thermal exotherm vs shell HDT check, step-by-step casting instructions, and the **`📦 Download 2-Part Mold (ZIP)`** button for `removable_mold`.
+6. **Mass in Other Materials:** quick weight comparison for the same geometry across materials in the database.
+7. **Boundary Zones & Features:** clear listing of all anchors, ground contacts, loads, `keep_out` regions, and organic strokes.
+
+---
+
+## 10. Saving Projects, Export, and FreeCAD / Blender Integration
+
+- **Project Manager (`📁 Projects`):**
+  - **Server storage:** enter a name and click **`💾 Save Current`** — saves to `workspace/outputs/projects/<id>.biotop.json` and lists it for reopening or deletion.
+  - **Local export / import:** download `.biotop.json` to disk or load a saved `.json`/`.biotop.json` file.
+- **Header 3D Downloads:**
+  - **`⬇️ STL (3D Print)`** — primary mesh for slicers (Cura, OrcaSlicer, PrusaSlicer, Bambu Studio).
+  - **`⬇️ STEP (Sockets)`** — CAD interface export via FreeCAD bridge.
+  - **`🎨 PLY (Stress)`** — vertex-colored mesh of Von Mises stress distribution.
+- **FreeCAD 1.1 & Blender 4.2:**
+  - Clicking **`⚙️ FreeCAD 1.1`** generates `.FCStd` and `_interfaces.step` and opens them in FreeCAD (also installs `BioTopo_Studio.FCMacro` into `~/.local/share/FreeCAD/Macro/`).
+  - Clicking **`🎨 Blender 4.2`** builds a `.blend` scene and opens it in Blender (with an embedded add-on for live sync with `http://127.0.0.1:8080`).
+
+---
+
+## 11. Practical Step-by-Step Workflows
+
+### Workflow A: Quick Custom-Sized Bracket with Bolt Holes
+1. Enable **`Step-by-Step Mode`** on the top bar.
+2. In **✨ AI Designer**, click the **`🦴 Femoral Neck Bracket`** preset — the pipeline stops at Stage 1.
+3. Under **Stage 1: Dimensions & Envelope**, enter e.g. `X=160`, `Y=44`, `Z=85`, keep **`Preserve bolt hole diameters (M4–M10)`** checked, and click **`📐 Apply Dimensions & Show Sketch (Stage 1)`**.
+4. Switch to **🌍 Material & Loads**, choose e.g. `PA12-CF`, and set the working force.
+5. Click **`⚡ Auto 1→4`**, inspect the **FEM Stress Map**, and download **`⬇️ STL (3D Print)`**.
+
+### Workflow B: Designing a New Object with AI and Reference Images
+1. In **✨ AI Designer**, pick a **Bionic Character** (e.g., *Voronoi 3D*) and **Construction Form** (e.g., *Openwork / Open Lattice*) first.
+2. Select an AI engine (e.g., `Antigravity IDE MCP`, `Claude Code CLI`, `Local Ollama`, or `Instant Bionic Synthesizer`).
+3. Drag & drop a sketch/photo onto the reference zone or paste via `Ctrl+V`.
+4. Enter a prompt, set `3` loop iterations and a Critic role, and click **`✨ New AI Design`** (or **`🤖 Send New to Antigravity`** for `Antigravity IDE MCP`).
+5. When finished, inspect the iteration thumbnails and check **`✂️ Half-View`** in the 3D viewport.
+
+### Workflow C: Printing a Large Model on a Small Printer (e.g., 360 mm on a 220×220 mm Bed)
+1. Compute the model up to Stage 3 and check the **`Walls (Nozzle)`** audit in **3D Printing (DfAM)** for your chosen nozzle (e.g., `0.40 mm`).
+2. In the right **Print Bed & Splitting (Stage 4)** panel, select e.g. `Creality K1 (220×220×250)`. If the part fits diagonally, the badge shows **`Fits (rot 45°)`** and the 3D bed wireframe rotates to match.
+3. If splitting is needed, choose a seam style (e.g., default **`🌊 Bionic Wave 2D`** without seam supports or **`🧩 Organic Dovetail`**), set **Seam mounting clearance** (e.g., `0.20 mm`), keep **`🎯 Avoid FEM stress peaks (Stress-Guided Cut)`** and **`Dowel pin sockets Ø4.2 mm on split`** checked, and click **`✂️ Split to Fit Bed (Stage 4)`**.
+4. Toggle **`🧩 Exploded`** on the 3D toolbar to inspect the cuts, then click **`📦 Download Split Parts (.ZIP)`**.
+
+### Workflow D: Lost Composite Formwork or 2-Part Mold for UHPC Concrete
+1. Select the **`🧪 Formwork CF + Epoxy Beam`** preset or enable **`🧪 Formwork & Casting (Formwork)`** in **🧬 Bionics & Mesh**.
+2. Choose a mode (`stay_in_place` permanent shell, `peel_away` break-away shell, or `removable_mold` 2-part mold), fill material (e.g., epoxy resin, PU foam, or UHPC concrete), and reinforcement (e.g., `12%` chopped carbon fiber + `Ø6 mm` CFRP rod channels).
+3. Run up to Stage 3 and check the **🧪 Formwork & Dosing** card on the right for exact matrix/fiber grams, peak pouring pressure, and thermal HDT warnings (switch shell material from PLA to PETG/ASA/PA-CF if exothermic heat exceeds HDT).
+4. In `removable_mold` mode, click **`📦 Download 2-Part Mold (ZIP)`** to get `mold_half_A.stl`, `mold_half_B.stl`, `cast_part_reference.stl`, and `instrukcja_zalewania.txt`.
+
+---
+
+## 12. Troubleshooting (FAQ)
+
+- **`http://127.0.0.1:8080` does not load:**
+  Check status in terminal with `./biotop_launcher.sh status` and inspect `workspace/biotop.log`. Restart if needed with `./biotop_launcher.sh restart`.
+- **Stage 3 takes a long time:**
+  In **🧬 Bionics & Mesh**, switch *Mesh Quality* to **`draft` (Fast)** while iterating, and switch to **`high`** or **`ultra`** only for the final STL export.
+- **Missing or failing `STEP` / `FreeCAD` / `Blender` export:**
+  Ensure `freecad` / `freecadcmd` and `blender` binaries are installed and available in `PATH` or `~/.local/bin`.
+- **Model has multiple disconnected components (`connected_components > 1`) or watertightness warning:**
+  Increase `volume_fraction` or `organic_blend_radius`, or switch construction mode to `solid_shell`.
+- **Selected AI engine shows as unavailable:**
+  Verify that local Ollama (`127.0.0.1:11434`) is running, `claude` is in `~/.local/bin`, or `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` env vars are set. In offline mode, **Instant Bionic Synthesizer (`heuristic_bionic`)** and **Offline Parameter Assistant (`heuristic_assistant`)** always work.
+
+---
+
+> See also: [API Client & External Interfaces Guide (EN)](API_CLIENT_GUIDE_EN.md) | [AI Assistants & OpenClaw Guide (EN)](AI_ASSISTANTS_GUIDE_EN.md) | [Instrukcja Użytkownika (PL)](INSTRUKCJA_UZYTKOWNIKA.md) | [Interactive Swagger API (`/docs`)](/docs)

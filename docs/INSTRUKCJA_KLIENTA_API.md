@@ -1,0 +1,492 @@
+# Instrukcja Klienta API i Interfejsów Zewnętrznych — BIOTOP
+
+**BIOTOP (BioTopo Studio)** udostępnia kompletny zestaw interfejsów pozwalających dowolnemu zewnętrznemu programowi (skryptom Python, aplikacjom Node.js/TypeScript, pipeline'om CI/CD, skryptom powłoki Bash, środowiskom CAD takim jak FreeCAD i Blender oraz agentom MCP) na pełne, programowe sterowanie silnikiem projektowania zorientowanym na optymalność od pierwszych zasad (**Zero-Bias** — natura jako wzorzec przełamujący nawyki tradycyjnego CAD), solverem MES 3D, morfogenezą SKO, strukturami szalunkowymi/odlewniczymi (`Formwork`) oraz analizą druku 3D.
+
+---
+
+## Spis treści
+
+1. [Przegląd dostępnych interfejsów](#1-przegląd-dostępnych-interfejsów)
+2. [Uruchomienie serwera, uwierzytelnianie i CORS](#2-uruchomienie-serwera-uwierzytelnianie-i-cors)
+3. [Interaktywna dokumentacja OpenAPI (`/docs`, `/redoc`)](#3-interaktywna-dokumentacja-openapi-docs-redoc)
+4. [Pełna referencja HTTP REST API](#4-pełna-referencja-http-rest-api)
+5. [Jednoetapowy potok automatyzacji: `POST /api/pipeline/run`](#5-jednoetapowy-potok-automatyzacji-post-apipipelinerun)
+6. [Schemat danych `BionicSpec` i częściowe aktualizacje (`patch_spec`)](#6-schemat-danych-bionicspec-i-częściowe-aktualizacje-patch_spec)
+7. [Oficjalny Python SDK (`biotopo.client.BiotopoClient`)](#7-oficjalny-python-sdk-biotopoclientbiotopoclient)
+8. [Zdalny klient CLI (`./biotop_cli.sh` / `python -m biotopo.cli`)](#8-zdalny-klient-cli-biotop_clish--python--m-biotopocli)
+9. [Serwer MCP (`biotopo-studio`) dla agentów AI](#9-serwer-mcp-biotopo-studio-dla-agentów-ai)
+10. [Przykłady integracji (curl, Node.js, FreeCAD, Blender)](#10-przykłady-integracji-curl-nodejs-freecad-blender)
+
+---
+
+## 1. Przegląd dostępnych interfejsów
+
+| Interfejs | Punkt wejścia | Kiedy używać |
+| :--- | :--- | :--- |
+| **HTTP REST + OpenAPI** | `http://127.0.0.1:8080/api/*` | Integracja z dowolnym językiem (C#, Rust, Go, Node.js, curl, n8n, aplikacje webowe). |
+| **AI Exchange (`biotopo.ai_exchange.v1`)** | `/llms.txt`, `/api/ai/exchange/*` | Dwukierunkowa wymiana z asystentami AI (**OpenClaw**, boty, agenty, czaty WWW). Zobacz [Instrukcję Asystentów AI](INSTRUKCJA_ASYSTENTOW_AI.md). |
+| **Python Client SDK** | `from biotopo import BiotopoClient` ([`biotopo/client.py`](../biotopo/client.py)) | Programy w Pythonie, skrypty parametryczne, testy, wtyczki. Wymaga wyłącznie biblioteki standardowej + `httpx`. |
+| **Zdalny CLI** | `./biotop_cli.sh` lub `.venv/bin/python -m biotopo.cli` | Skrypty Bash/Makefile/CI, polecenia `exchange` dla OpenClaw oraz szybka obsługa z terminala (obsługuje flagę `--json`). |
+| **Serwer MCP (`stdio`)** | `.venv/bin/python -m biotopo.mcp_server` | Bezpośrednie sterowanie przez agentów AI (np. Antigravity IDE, OpenClaw, Claude Desktop) z podglądem rzutów PNG. |
+| **Tryb lokalny bez serwera** | `.venv/bin/python main.py --preset ...` / `--prompt ...` | Jednorazowa generacja z linii poleceń bez uruchamiania HTTP. |
+
+---
+
+## 2. Uruchomienie serwera, uwierzytelnianie i CORS
+
+### Uruchomienie serwera dla programów zewnętrznych
+
+Domyślnie serwer nasłuchuje lokalnie pod `http://127.0.0.1:8080`. Aby udostępnić API w sieci lokalnej lub na innym porcie:
+
+```bash
+./run_studio.sh --host 0.0.0.0 --port 8080
+```
+
+> **Uwaga o współbieżności:** Wszystkie operacje obliczeniowe (Etap 1–4) są serializowane po stronie serwera blokadą `PIPELINE_LOCK`, a każda zmiana stanu inkrementuje `state_version`. Zewnętrzni klienci mogą bezpiecznie wywoływać API bez ryzyka wyścigów danych. Po stronie serwera aktywny jest jeden współdzielony projekt (`STATE`), z możliwością zapisywania/wczytywania wielu projektów w `workspace/outputs/projects/`.
+
+### Opcjonalne uwierzytelnianie kluczem API (`BIOTOPO_API_KEY`)
+
+Domyślnie na `127.0.0.1` API nie wymaga klucza. Aby włączyć autoryzację (zalecane przy wystawieniu portu poza `localhost`):
+
+```bash
+export BIOTOPO_API_KEY="moj-tajny-klucz-api"
+./run_studio.sh --host 0.0.0.0 --port 8080
+```
+
+Gdy `BIOTOPO_API_KEY` jest ustawione:
+- **`GET /api/health`**, **`GET /help`**, **`GET /llms.txt`** oraz zasoby **`/static/*`** pozostają otwarte (`/api/health` zwraca `"auth_enabled": true`).
+- Wszystkie pozostałe endpointy `/api/*`, a także `/outputs/*`, `/ai_references/*`, `/docs`, `/redoc` i `/openapi.json` wymagają podania klucza jednym z trzech sposobów:
+  1. Nagłówek **`X-API-Key: moj-tajny-klucz-api`** (zalecane),
+  2. Nagłówek **`Authorization: Bearer moj-tajny-klucz-api`**,
+  3. Parametr URL **`?api_key=moj-tajny-klucz-api`** (wygodne przy bezpośrednim pobieraniu plików).
+- Brak lub błędny klucz zwraca kod **`401 Unauthorized`**.
+
+### Nagłówki śledzenia klienta (`X-Biotopo-Client`, `X-Biotopo-Tool`)
+Zewnętrzne agenty i wtyczki mogą opcjonalnie przekazywać nagłówki **`X-Biotopo-Client`** (np. `openclaw`, `antigravity_mcp`) oraz **`X-Biotopo-Tool`** (nazwa wywołanego narzędzia), co pozwala poprawnie przypisywać wpisy w dzienniku aktywności na żywo (`/api/activity` i Web UI).
+
+### Konfiguracja CORS (`BIOTOPO_CORS_ORIGINS`)
+
+Domyślnie serwer przyjmuje żądania przeglądarki tylko z własnego adresu (same-origin): UI Studio działa jak zwykle, a obca strona otwarta w przeglądarce nie odczyta API i nie wykona zapisu (POST/PUT/DELETE z obcym nagłówkiem `Origin` dostaje `403`). Skrypty, CLI, SDK i MCP nie wysyłają `Origin`, więc ich to nie dotyczy. Gdy własny frontend działa pod innym adresem, dopisz go:
+
+```bash
+export BIOTOPO_CORS_ORIGINS="http://localhost:3000,https://moj-cad.firma.local"
+```
+
+Dawne zachowanie (dowolna domena) to `BIOTOPO_CORS_ORIGINS="*"`, ale tylko razem z `BIOTOPO_API_KEY`.
+
+---
+
+## 3. Interaktywna dokumentacja OpenAPI (`/docs`, `/redoc`)
+
+FastAPI generuje automatycznie pełną specyfikację **OpenAPI 3.x** na podstawie modeli Pydantic (`BionicSpec`, `PipelineRunRequest` itd.):
+
+- **Swagger UI (testowanie z przeglądarki):** `http://127.0.0.1:8080/docs`
+- **ReDoc:** `http://127.0.0.1:8080/redoc`
+- **Surowy schemat JSON:** `http://127.0.0.1:8080/openapi.json`
+- **Przeglądarka dokumentacji offline:** `http://127.0.0.1:8080/help`
+
+---
+
+## 4. Pełna referencja HTTP REST API
+
+### A. Diagnostyka, schematy i katalogi
+
+| Metoda i ścieżka | Opis |
+| :--- | :--- |
+| `GET /api/health` | Lekka sonda stanu (`status`, `version`, `state_version`, `active_stage`, `auth_enabled`, dostępność FreeCAD/Blender). Nie wymaga `X-API-Key`. |
+| `GET /api/version` | Wersja stanu (`state_version`), aktywny etap (`1..4`), `project_name`, `activity_version`, `active_operation`, `pending_antigravity_task` oraz `active_ai_job`. |
+| `GET /api/activity` | Dziennik aktywności backendu/MCP (`activity_log`, `activity_version`, `active_operation`), trwające zadanie AI oraz aktywny wpis skrzynki zadań. |
+| `GET /api/schema` | Pełny `JSON Schema` modelu `BionicSpec`, reguła układu współrzędnych oraz listy wszystkich dopuszczalnych wartości enum (`bio_patterns`, `construction_modes` — wszystkie 12 trybów, `spatial_freedom_range`, `bionic_flair_range`, `nozzle_mm_options`, `split_styles`, `optimizer_methods`, `primary_load_modes`, `formwork_modes`, `zone_roles`, `zone_shapes`, `stroke_kinds`, `mesh_qualities`, `hardware_profiles`, `download_formats`). |
+| `GET /api/catalog` | Słowniki materiałów (`materials`), materiałów zalewowych (`fill_materials` — 10 pozycji), zbrojeń (`reinforcements` — 9 pozycji), presetów (`presets` — 11 pozycji, w tym szalunki i formy), profili drukarek (`printer_presets`), presetów grawitacji i status dostawców AI. |
+| `GET /api/state` | Pełny stan studia wraz ze wszystkimi metrykami, raportem druku, raportem szalunku (`solver_meta.formwork_report`), URL-ami plików, dziennikiem aktywności i katalogami (`materials`, `fill_materials`, `reinforcements`). |
+
+### B. Specyfikacja `BionicSpec` i presety
+
+| Metoda i ścieżka | Parametry / Body | Opis |
+| :--- | :--- | :--- |
+| `GET /api/spec` | — | Zwraca wyłącznie aktualny obiekt `BionicSpec` jako czysty JSON. |
+| `POST /api/spec` | Body: `BionicSpec`; Query: `stop_at_stage=4`, `provider_label="External API"` | Podmienia aktywny projekt i przelicza potok do etapu `1..4`. |
+| `POST /api/update_spec` | Body: `BionicSpec` | Inteligentna aktualizacja parametryczna — automatycznie wykorzystuje cache Etapu 2 (MES) i Etapu 3 (Siatka), jeśli hashe nie uległy zmianie. |
+| `POST /api/ai/validate_spec` | Body (opcjonalne): `BionicSpec` lub `{"spec": ...}` | Deterministyczna walidacja geometrii, stref, połączeń i drukowalności przed uruchomieniem MES. |
+| `POST /api/ai/patch_spec` | Body: `{"patch": {...}, "stop_at_stage": 1, "provider_label": "..."}` | Chirurgiczna aktualizacja aktywnego modelu (deep-merge + `upsert_zones`, `remove_zones`, `upsert_strokes`, `remove_strokes`). |
+| `POST /api/preset/{preset_id}` | Query: `stop_at_stage=4` | Ładuje wbudowany preset i zatrzymuje się na etapie `1..4`. |
+| `POST /api/import_subscription_json` | Body: `{"json_text": "...", "stop_at_stage": 4, "provider_label": "..."}` | Parsuje JSON (również wyciągnięty z bloku Markdown) i ładuje do studia. |
+
+### C. Sterowanie 4-etapowym potokiem i automatyzacja
+
+| Metoda i ścieżka | Body | Opis |
+| :--- | :--- | :--- |
+| `POST /api/pipeline/run` | `PipelineRunRequest` | **Główny punkt wejścia dla zewnętrznych programów** (szczegóły w sekcji 5). |
+| `POST /api/stage/layout` | `{"spec"?: ..., "target_size_mm"?: [X,Y,Z], "uniform_scale"?: float, "preserve_bolt_holes": true}` | Etap 1: aktualizacja wymiarów/szkicu i opcjonalne przeskalowanie z zachowaniem średnic otworów. |
+| `POST /api/stage/fem` | `Optional[BionicSpec]` | Etap 2: obliczenia Hex8 MES 3D i wygenerowanie podglądu wokseli naprężeń (`latest_fem_preview.ply`). |
+| `POST /api/stage/mesh` | `Optional[BionicSpec]` | Etap 3: generacja siatki HD SDF + wycięcia B-Rep `manifold3d` (automatycznie uruchamia Etap 2, jeśli cache nieaktualny). |
+| `POST /api/stage/print_prep` | `{"spec"?: ..., "split_for_bed": false, "add_dowel_pins": true, "printer_profile"?: "creality_k1", "split_style": "bio_wave_2d", "seam_clearance_mm": 0.20, "stress_guided": true}` | Etap 4: analiza DfAM (w tym audyt grubości ścianek `wall_audit` 3D EDT dla `nozzle_mm`), sprawdzenie stołu (`bed_fit.fits_without_rotation` i `recommended_rotation_z_deg`) oraz opcjonalny bioniczny podział bryły (`bio_wave_2d`, `organic_dovetail`, `cranial_suture`, `scarf_wave`, `flat`) z luzem `seam_clearance_mm`, cięciem prowadzonym naprężeniami (`stress_guided`) i gniazdami pod kołki Ø4.2 mm. |
+
+### D. AI, zadania asynchroniczne, krytyk i media referencyjne
+
+| Metoda i ścieżka | Body / Parametry | Opis |
+| :--- | :--- | :--- |
+| `POST /api/ai/generate` *(alias `/api/generate_ai`)* | `{"prompt": "...", "provider": "heuristic_bionic", "model_name": null, "effort": "high", "stop_at_stage": 4, "refine": false, "reference_ids": [], "design_preferences": {...}}` | Jednoetapowe generowanie/modyfikacja modelu z promptu. |
+| `POST /api/ai/start_job` | `StartAIJobRequest` (`prompt`, `provider`, `model_name`, `effort`, `max_iterations`, `force_full_iterations`, `refine`, `stop_at_stage`, `reference_ids`, `critic_provider`, `critic_model`, `architect_provider`, `architect_model`, `design_preferences`) | Uruchamia asynchroniczną pętlę `Wytwórz → Oceń → Popraw` w tle i zwraca `job_id`. |
+| `GET /api/ai/job/{job_id}` | — | Zwraca status (`running`, `completed`, `failed`, `cancelled`, `awaiting_antigravity`), postęp i historię iteracji. |
+| `POST /api/ai/job/{job_id}/cancel` | — | Żąda przerwania działającego zadania AI. |
+| `POST /api/ai/upload_reference` | Multipart `file` (max 80 MB) | Wgrywa zdjęcie lub wideo referencyjne (z filmów ekstrahowane są klatki). |
+| `GET /api/ai/references` | — | Lista ostatnich wgranych materiałów referencyjnych i ich `frame_urls`. |
+| `POST /api/ai/critique` | `{"prompt": "...", "critic_provider": "claude_cli", "critic_model": null, "effort": "high", "reference_ids": [], "design_preferences": {...}}` | Ocena aktualnego modelu 4-rzutowego przez wskazanego Krytyka AI. |
+| `POST /api/subscription_packet` | `{"prompt": "...", "refine": false, "model_name": null, "effort": "high", "max_iterations": 3, "reference_ids": [], "design_preferences": {...}}` | Buduje gotowy pakiet promptu do ręcznej wymiany przez zewnętrzny czat LLM. |
+| `POST /api/ai/dispatch_antigravity` | `AntigravityDispatchRequest` (`prompt`, `model_name`, `effort`, `max_iterations`, `force_full_iterations`, `refine`, `reference_ids`, `critic_provider`, `critic_model`, `design_preferences`, `target_assistant`) | Zapisuje zadanie w skrzynce `workspace/ai_inbox/active_task.json` i `.md`. |
+| `GET /api/ai/pending_task` | Query: `claim=false`, `assistant=null` | Odczytuje bieżące zadanie ze skrzynki; `claim=true` przełącza status `pending` → `in_progress`. |
+| `POST /api/ai/complete_pending_task` | `{"status": "completed", "notes": "...", "critic_review": {...}, "assistant_name": null}` | Zamyka aktywne zadanie w skrzynce lub przekazuje ocenę Krytyka (`critic_review`). |
+| `GET /api/ai/assistant/providers` | — | Zwraca listę dostawców Konwersacyjnego Asystenta Parametrów wraz ze statusem dostępności i modelem rozliczeń (`subscription`, `local`, `paid_api`, `offline`). |
+| `POST /api/ai/assistant/chat` | `{"messages": [...], "lang": "pl", "provider": "claude_cli", "model": null, "effort": "low", "current_params": {...}}` | Wykonuje turę rozmowy dobierającą parametry konstrukcji (synchronicznie lub asynchronicznie dla `grok_bridge`, z automatycznym fallbackiem do `heuristic_assistant`). |
+| `GET /api/ai/assistant/poll/{request_id}` | Query: `lang="pl"` | Pobiera wynik asynchronicznego zapytania do mostu Grok Bot (`grok_bridge`). |
+
+### D2. Uniwersalna wymiana danych z asystentami AI (`biotopo.ai_exchange.v1`)
+
+| Metoda i ścieżka | Parametry / Body | Opis |
+| :--- | :--- | :--- |
+| `GET /llms.txt` | — | Zwięzła wizytówka tekstowa dla agentów AI (zawsze otwarta bez klucza API). |
+| `GET /api/ai/exchange/manifest` | — | Maszynowy manifest JSON (`protocol`, endpointy, CLI, MCP, OpenClaw skill). |
+| `GET /api/ai/exchange/bundle` | Query: `include_spec=true`, `render_preview=false`, `include_preview_base64=false`, `include_schema_summary=false`, `include_references=true` | Eksportuje pełny pakiet wymiany (stan, metryki MES/DfAM, walidacja, linki pobierania, opcjonalnie `spec`, `schema_summary` i PNG w `base64`). |
+| `POST /api/ai/exchange/import` | `{"spec"?: ..., "patch"?: ..., "raw_text"?: ..., "assistant_name": "openclaw", "stop_at_stage": 4, "validate_only": false, "render_preview": true, "include_preview_base64": false, "complete_pending_task": false, "task_status": "completed", "notes": "", "critic_review"?: ...}` | Importuje pełny `BionicSpec`, chirurgiczny `patch` lub surowy tekst z blokiem JSON Markdown; z `validate_only=true` sprawdza bez mutacji stanu. |
+| `POST /api/ai/exchange/task` | `AIExchangeTaskRequest` (`prompt`, `target_assistant="any"`, ...) | Zleca zadanie dowolnemu asystentowi AI (np. `openclaw`, `antigravity`). |
+| `GET /api/ai/exchange/task` | Query: `claim=false`, `assistant=null` | Pobiera i opcjonalnie przejmuje zadanie ze współdzielonej skrzynki. |
+| `POST /api/ai/exchange/task/complete` | `CompleteTaskRequest` | Zamyka zadanie w skrzynce w imieniu asystenta (`assistant_name`). |
+
+### E. Podgląd, projekty, eksport CAD i zarządzanie serwerem
+
+| Metoda i ścieżka | Opis |
+| :--- | :--- |
+| `POST /api/preview_render?include_zones=true` *(też `GET`)* | Renderuje planszę PNG w 4 rzutach (`Izometria`, `Przód XZ`, `Bok YZ`, `Góra XY`) i zwraca `preview_url` (`/outputs/renders/...`) oraz `preview_path`. |
+| `GET /api/projects` | Lista zapisanych projektów `.biotop.json`. |
+| `POST /api/projects/save` | Zapisuje aktywny (lub podany w body) projekt: `{"name": "Moj_Projekt", "spec"?: {...}}`. |
+| `POST /api/projects/{project_id}/open` | Wczytuje zapisany projekt i uruchamia potok do zapisanego etapu. |
+| `DELETE /api/projects/{project_id}` | Usuwa zapisany projekt z dysku serwera. |
+| `POST /api/open_freecad?launch_gui=true` | Generuje pliki `.FCStd` i `_interfaces.step` (domyślnie `launch_gui=true`; w automatyzacji podaj `?launch_gui=false`). |
+| `POST /api/open_blender?launch_gui=true` | Generuje scenę `.blend` (domyślnie `launch_gui=true`; w automatyzacji podaj `?launch_gui=false`). |
+| `GET /api/download/{fmt}` | Pobiera gotowy plik binarny. Dozwolone wartości `fmt`: **`stl`**, **`obj`**, **`ply`**, **`step`**, **`blend`**, **`split_zip`**, **`formwork_zip`** (paczka formy 2-częściowej: `mold_half_A.stl`, `mold_half_B.stl`, `cast_part_reference.stl`, `instrukcja_zalewania.txt`). |
+| `GET /api/docs/user-manual` / `GET /api/docs/api-guide` / `GET /api/docs/ai-assistants` | Zwraca treść Markdown wbudowanej dokumentacji; opcjonalny parametr query `?lang=pl\|en` wybiera wersję polską (domyślnie) lub angielską. |
+| `POST /api/server/shutdown` | Bezpiecznie zamyka proces serwera BIOTOP (`SIGTERM`). |
+
+### F. Galeria Wariantów A/B/C (izolowane porównanie koncepcji)
+
+| Metoda i ścieżka | Body | Opis |
+| :--- | :--- | :--- |
+| `POST /api/variants/generate` | `{"spec"?: BionicSpec, "variants"?: [...], "mesh_quality": "draft", "resolution_preset": "local_fast"}` | Generuje maksymalnie 3 izolowane warianty A/B/C (osobne szybkie przebiegi MES + SDF + PNG + STL) bez nadpisywania aktywnego `STATE`. Artefakty zapisywane są w `workspace/outputs/variants/var_<id>/` z automatyczną rotacją na dysku do ostatnich 10 paczek (`MAX_VARIANT_BATCHES_ON_DISK = 10`). |
+| `GET /api/variants/latest` | — | Zwraca ostatnią wygenerowaną paczkę wariantów (`batch_id`, `elapsed_s`, `variants` z metrykami i adresami `preview_url` / `stl_url`). |
+| `POST /api/variants/select` | `{"batch_id": "var_...", "variant_id": "A", "run_hd": true, "target_quality": "high"}` | Ładuje wybrany wariant do aktywnego `STATE` i opcjonalnie przelicza go w docelowej jakości HD do Etapu 4 (`exact_cad_booleans=true`). |
+
+---
+
+## 5. Jednoetapowy potok automatyzacji: `POST /api/pipeline/run`
+
+Jeśli zewnętrzna aplikacja chce wykonać cały proces (od wczytania/wygenerowania modelu, przez korektę i skalowanie, aż po wyliczenie MES, podział na stół, render 4 rzutów i eksport CAD) **jednym żądaniem HTTP**, użyj `POST /api/pipeline/run`.
+
+### Pola żądania (`PipelineRunRequest`)
+
+| Pole | Typ | Domyślnie | Opis |
+| :--- | :--- | :--- | :--- |
+| `spec` | `BionicSpec \| null` | `null` | Pełna specyfikacja startowa (ma najwyższy priorytet). |
+| `preset_id` | `string \| null` | `null` | ID wbudowanego presetu (np. `"femur_cantilever"`). |
+| `prompt` | `string \| null` | `null` | Tekstowy opis projektu, jeśli nie podano `spec` ani `preset_id`. Jeśli nie podasz żadnego z trzech, potok operuje na aktywnym projekcie w pamięci serwera. |
+| `provider` | `string` | `"heuristic_bionic"` | Dostawca AI dla `prompt`. |
+| `model_name` | `string \| null` | `null` | Konkretny identyfikator modelu AI dla `prompt`. |
+| `effort` | `string` | `"high"` | Poziom myślenia AI (`"low" \| "medium" \| "high" \| "xhigh" \| "max"`). |
+| `refine` | `bool` | `false` | Jeśli `true`, modyfikuje aktualny model zamiast budować od zera. |
+| `reference_ids` | `string[]` | `[]` | Lista ID wgranych referencji foto/wideo. |
+| `design_preferences` | `object \| null` | `null` | Preferencje konstrukcyjne przekazywane do routera AI. |
+| `patch` | `object \| null` | `null` | Częściowa aktualizacja nakładana na bazowy `spec` (obsługuje też `upsert_zones`, `upsert_strokes`, `remove_zones`, `remove_strokes`). |
+| `target_size_mm` | `[X, Y, Z] \| null` | `null` | Docelowe wymiary gabarytu w mm. |
+| `uniform_scale` | `float \| null` | `null` | Jednolity mnożnik skali (alternatywa dla `target_size_mm`). |
+| `preserve_bolt_holes` | `bool` | `true` | Zachowuje średnice otworów śrubowych podczas skalowania. |
+| `stop_at_stage` | `int (1..4)` | `4` | Etap końcowy wykonania (`1`=Layout, `2`=MES, `3`=Siatka HD, `4`=DfAM/Podział). |
+| `printer_profile` | `string \| null` | `null` | Profil drukarki (np. `"creality_k1"`, `"bambu_x1c"`, `"prusa_xl"`). |
+| `split_for_bed` | `bool` | `false` | Czy automatycznie ciąć model na części pod stół drukarki w Etapie 4. |
+| `add_dowel_pins` | `bool` | `true` | Czy wycinać gniazda pod kołki `Ø4.2 mm` podczas podziału. |
+| `split_style` | `string` | `"bio_wave_2d"` | Styl szwu bionicznego podziału: `"bio_wave_2d" \| "organic_dovetail" \| "cranial_suture" \| "scarf_wave" \| "flat"`. |
+| `seam_clearance_mm` | `float (0.0..0.6)` | `0.20` | Luz montażowy na szwie między częściami [mm]. |
+| `stress_guided` | `bool` | `true` | Czy przesuwać płaszczyznę cięcia w strefy niższych naprężeń MES (`latest_stress.ply`). |
+| `render_preview` | `bool` | `false` | Czy wyrenderować planszę 4-rzutową PNG po zakończeniu. |
+| `include_zones` | `bool` | `true` | Czy rysować strefy brzegowe na podglądzie 4-rzutowym. |
+| `provider_label` | `string \| null` | `null` | Własna etykieta źródła wyświetlana w historii UI. |
+| `export_freecad` | `bool` | `false` | Czy dodatkowo wyeksportować `.FCStd` i `.STEP`. |
+| `export_blender` | `bool` | `false` | Czy dodatkowo wyeksportować `.blend`. |
+| `include_full_state` | `bool` | `false` | Jeśli `true`, dołącza cały obiekt `_state_response()` w polu `state`. |
+
+### Struktura odpowiedzi
+```json
+{
+  "status": "ok",
+  "project_name": "Moj_Wspornik",
+  "state_version": 12,
+  "active_stage": 4,
+  "stage_status": {"layout": "ready", "fem": "ready", "mesh": "ready", "print_prep": "ready"},
+  "stage_timings": {"layout": 0.01, "fem": 2.1, "mesh": 6.4, "print_prep": 0.4},
+  "validation": {"ok": true, "is_valid": true, "errors": [], "warnings": [], "metrics": {...}, "formatted": "..."},
+  "solver_meta": {"safety_factor": 2.41, "max_von_mises_mpa": 18.2, "faces": 42180, "...": "..."},
+  "print_report": {
+    "is_watertight": true,
+    "volume_cm3": 24.5,
+    "selected_mass_g": 28.2,
+    "nozzle_mm": 0.4,
+    "min_wall_target_mm": 1.2,
+    "measured_min_wall_mm": 1.65,
+    "thin_wall_pct": 0.0,
+    "wall_thickness_ok": true,
+    "wall_audit": {
+      "nozzle_mm": 0.4,
+      "min_wall_target_mm": 1.2,
+      "measured_min_wall_mm": 1.65,
+      "median_wall_mm": 2.4,
+      "thin_wall_pct": 0.0,
+      "wall_thickness_ok": true,
+      "status_label": "OK (drukowalne)",
+      "source": "voxel_edt_3d"
+    },
+    "...": "..."
+  },
+  "bed_fit": {
+    "fits_on_bed": true,
+    "fits_without_rotation": true,
+    "recommended_rotation_z_deg": 0.0,
+    "recommended_rotation_xyz_deg": [0.0, 0.0, 0.0],
+    "...": "..."
+  },
+  "split_report": {
+    "parts_count": 2,
+    "split_style": "bio_wave_2d",
+    "seam_clearance_mm": 0.2,
+    "stress_guided_used": true,
+    "cut_diagnostics": [
+      {"axis": "X", "nominal_mm": 0.0, "chosen_mm": -6.5, "shift_mm": -6.5, "stress_guided_applied": true}
+    ],
+    "zip_url": "/outputs/latest_split_parts.zip",
+    "parts": ["..."]
+  },
+  "preview": {"preview_path": "...", "preview_url": "/outputs/renders/preview_latest.png?v=...", "is_blueprint": false},
+  "exports": {},
+  "downloads": {
+    "stl": "/api/download/stl",
+    "obj": "/api/download/obj",
+    "ply": "/api/download/ply",
+    "step": "/api/download/step",
+    "blend": "/api/download/blend",
+    "split_zip": null
+  },
+  "spec": { "...": "..." }
+}
+```
+
+---
+
+## 6. Schemat danych `BionicSpec` i częściowe aktualizacje (`patch_spec`)
+
+### Układ współrzędnych (krytyczna zasada!)
+- Jednostki to **milimetry modelu (`mm`)**.
+- Początek układu **`(0, 0, 0)` leży zawsze w środku `bounding_box_mm = [bx, by, bz]`**.
+- Wszystkie punkty stref i krzywych muszą mieścić się w granicach `x ∈ [-bx/2, bx/2]`, `y ∈ [-by/2, by/2]`, `z ∈ [-bz/2, bz/2]`.
+
+### Główne pola `BionicSpec`
+
+1. **`zones` (`FunctionalZone[]`)** — strefy funkcjonalne:
+   - `role`: `"anchor"` (stała podpora), `"ground_contact"` (stopa styku z podłożem), `"load"` (strefa przyłożenia siły `force_vector: [Fx, Fy, Fz]` w N), `"keep_out"` (strefa bez materiału), `"solid_body"` (bryła pomocnicza), `"room_cavity"` (wnętrze w architekturze), `"opening"` (drzwi/okno/świetlik).
+   - `shape`: `"cylinder"`, `"sphere"`, `"box"`, `"dome"`, `"ellipsoid"`.
+   - Uwaga dla `box` / `dome` / `ellipsoid`: `radius` = połowa szerokości w osi `X`, `hole_radius` = połowa rozmiaru w osi `Y`, `height` = pełna wysokość w osi `Z` (`rounded_mm` zaokrągla krawędzie bryły `box`). Dla `cylinder`: `radius` = promień zewnętrzny, `hole_radius` = promień otworu pod śrubę (`0` = pełny walec), `axis` in `"x" | "y" | "z"`.
+
+2. **`strokes` (`OrganicStroke[]`)** — płynne krzywe 3D (szczególnie dla `organic_sculpt`):
+   - `kind`: `"spine"` (gałąź/ramię/noga), `"plate"` (muszla/panel/blat o spłaszczeniu `flatten_z`), `"ring"` (pierścień/oczko/nadkole — `points: [[cx, cy, cz]]` lub `[[cx, cy, cz], [nx, ny, nz]]`), `"cutout"` (gładkie wycięcie).
+   - `mode_hint`: opcjonalne (`null` domyślnie) lokalne nadpisanie formy konstrukcyjnej dla strefy tej krzywej — jeden z 10 bazowych trybów (`"solid_shell" | "openwork_lattice" | "skeletal_truss" | "exoskeleton_ribs" | "double_skin" | "hyper_spatial" | "graded_cellular" | "geodesic_diagrid" | "ribbed_monocoque" | "tension_membrane"`), np. `"solid_shell"` dla siedziska, `"geodesic_diagrid"` dla oparcia, `"skeletal_truss"` dla nóg.
+
+3. **`bionic` (`BionicParameters`)**:
+   - `archetype`: `"mechanical_bracket" | "bionic_architecture" | "botanical_column" | "organic_sculpt"`
+   - `construction_mode`: `"solid_shell" | "openwork_lattice" | "skeletal_truss" | "exoskeleton_ribs" | "double_skin" | "hyper_spatial" | "graded_cellular" | "geodesic_diagrid" | "ribbed_monocoque" | "tension_membrane" | "auto_supreme" | "hybrid_mix"`
+   - `construction_modes_mix`: lista bazowych trybów konstrukcji do strefowego mieszania wg naprężeń MES i geometrii (dla `hybrid_mix` / `auto_supreme`)
+   - `bio_pattern`: `"solid" | "plant_venation" | "arboreal_canopy" | "trabecular_bone" | "voronoi_truss" | "gyroid" | "schwarz_p" | "bamboo_nodes" | "honeycomb_diatom" | "nautilus_spiral" | "euplectella_glass" | "bouligand_helicoid" | "auto_supreme" | "hybrid_mix"`
+   - `bio_patterns_mix`: lista wzorców przy `bio_pattern == "hybrid_mix"`
+   - `spatial_freedom`: `0.0..1.0`
+   - `bionic_flair`: `0.0..1.0` (domyślnie `0.55`; poziom ekspresji rzeźbiarskiej i fantazji architektonicznej AI: `0.0` = powściągliwy CAD, `1.0` = awangarda organiczna)
+   - `volume_fraction`: `0.05..0.90`
+   - `cortical_shell_mm`: `0.4..200.0`, `organic_blend_radius`: `1.5..250.0`, `smoothing_iterations`: `0..30`, `simp_iterations`: `5..80`
+   - `trabecular_scale_mm`: `2.0..500.0`
+   - `trabecular_porosity`: `0.0..0.85`
+   - `mesh_quality`: `"draft" | "standard" | "high" | "ultra"`
+   - `hardware_profile`: `"local_fast" | "local_rtx3060" | "high_end_workstation"`
+   - `exact_cad_booleans`: `bool`, `flat_base_cut`: `bool`, `hollow_wall_mm`: `0.0..200.0`
+   - `nozzle_mm`: `0.15..2.0` (domyślnie `0.4`; średnica dyszy FDM dla twardego audytu minimalnej grubości ścianek DfAM 3D EDT)
+   - `min_wall_mm`: `Optional[float]` (`0.4..20.0`, domyślnie `null`; jawny próg min. grubości ścianki — przy `null` wyliczany z `nozzle_mm` i `print_material`)
+   - `printer_profile` / `printer_bed_mm`: `[X, Y, Z]`
+   - `formwork` (`FormworkSettings`): opcjonalny moduł struktur szalunkowych i form odlewniczych (`enabled`: `bool`, `mode`: `"stay_in_place" | "peel_away" | "removable_mold"`, `fill_material`: np. `"epoxy_resin" | "pu_foam_structural" | "uhpc_concrete"`, `reinforcement`: np. `"chopped_carbon_fiber" | "basalt_fiber" | "carbon_rods" | "steel_rebar"`, `reinforcement_pct`: `0..55`, `wall_mm`, `auto_wall_thickness`, `dimension_reference`: `"outer" | "inner"`, `pour_axis`: `"+z" | "-z" | "+x" | "-x" | "+y" | "-y"`, `pour_port_mm`, `add_pour_funnel`, `vent_hole_mm`, `num_vents`, `internal_ties`, `inner_grip`, `rebar_channels`, `rebar_diameter_mm`, `mold_style`: `"contoured" | "block"`, `mold_wall_mm`, `parting_clearance_mm`, `use_composite_in_fem`).
+
+4. **`material` i `print_material`**: `"pla"`, `"petg"`, `"asa"`, `"pa_cf"`, `"tpu"`, `"resin_tough"`, `"pa12_sls"`, `"alsi10mg"`, `"ti64"`, `"ss316l"`, `"concrete_3dp"`, `"concrete"`, `"reinforced_concrete"`, `"geopolymer"`, `"wood_composite"`.
+
+5. **`loads` (`LoadSettings`)**: `gravity_g`, `gravity_dir`, `dynamic_factor`, `snow_kpa`, `wind_kpa`, `wind_dir_deg`, `load_combination` (`"simultaneous" | "separate"`), `primary_load_mode` (`"auto" | "custom"`), `primary_load_dir`, `model_scale`, `include_self_weight`, `self_weight_factor`, `live_load_mass_kg`, `gravity_scales_live_load`.
+
+6. **`optimizer` (`OptimizerSettings`)**: `method` (`"simp" | "stress_constrained" | "bone_remodeling" | "sko_tree" | "auto_supreme" | "hybrid_mix"`), `methods_mix`, `max_iterations` (`10..200`), `penal` (`1.0..5.0`), `filter_radius_mm`, `rib_side` (`"outside" | "inside"`), `target_safety_factor` (`1.0..10.0`), `stress_limit_mpa`.
+
+### Chirurgiczna poprawka przez `patch_spec` (lub `patch` w `/api/pipeline/run`)
+
+Zamiast wysyłać od nowa całą listę stref/krzywych, możesz użyć kluczy `upsert_zones`, `remove_zones`, `upsert_strokes`, `remove_strokes` (dopasowanie po polu `name`):
+
+```json
+{
+  "bionic": {"bio_pattern": "voronoi_truss", "mesh_quality": "standard"},
+  "upsert_zones": [
+    {"name": "ucho_obciazenia_M6", "force_vector": [0.0, 0.0, -450.0]}
+  ],
+  "remove_strokes": ["stare_zebro"]
+}
+```
+
+> Bieżący schemat prosto z uruchomionego serwera zawsze sprawdzisz wywołując `GET /api/schema` lub `GET /api/catalog`.
+
+---
+
+## 7. Oficjalny Python SDK (`biotopo.client.BiotopoClient`)
+
+Plik [`biotopo/client.py`](../biotopo/client.py) nie importuje ciężkich bibliotek obliczeniowych (`numpy`, `scipy`, `trimesh`) — wymaga jedynie Pythona 3 i `httpx`. Możesz go importować bezpośrednio z projektu albo skopiować jako pojedynczy moduł do zewnętrznej aplikacji.
+
+### Wyjątki SDK
+- `BiotopoError` (klasa bazowa)
+- `BiotopoConnectionError` (brak połączenia z serwerem)
+- `BiotopoTimeoutError` (przekroczony limit czasu żądania / zadania)
+- `BiotopoAPIError` (błąd HTTP 4xx/5xx — posiada pola `.status_code`, `.detail`, `.response_text`)
+
+### Szybki przykład użycia
+```python
+from biotopo import BiotopoClient, BiotopoAPIError
+
+with BiotopoClient("http://127.0.0.1:8080", api_key=None) as client:
+    print("Health:", client.health())
+
+    # 1. Załaduj preset, przeskaluj do 160x50x80 mm i przelicz całość
+    res = client.run_pipeline(
+        preset_id="femur_cantilever",
+        target_size_mm=(160.0, 50.0, 80.0),
+        patch={"bionic": {"mesh_quality": "standard"}},
+        stop_at_stage=4,
+        render_preview=True,
+    )
+    print("SF:", res["solver_meta"]["safety_factor"])
+
+    # 2. Pobierz pliki wynikowe
+    client.download_file("stl", "wspornik.stl")
+    client.render_preview(save_to="rzuty_4x.png")
+```
+
+### Zestawienie głównych metod `BiotopoClient`
+- **Diagnostyka & Katalogi:** `health()`, `wait_until_ready()`, `get_version()`, `get_activity()`, `get_state()`, `get_spec()`, `get_schema()`, `get_catalog()`.
+- **Specyfikacja:** `load_preset()`, `validate_spec()`, `apply_spec()`, `update_spec()`, `patch_spec()`.
+- **Potok:** `run_layout()`, `run_fem()`, `run_mesh()`, `run_print_prep()`, `run_stage()`, `run_pipeline()`.
+- **AI & Media:** `generate_ai()`, `start_ai_job()`, `get_ai_job()`, `wait_for_ai_job()`, `cancel_ai_job()`, `upload_reference()`, `list_references()`, `critique_current_model()`, `dispatch_antigravity()`, `get_pending_task(claim=..., assistant=...)`, `complete_pending_task()`.
+- **AI Exchange (`biotopo.ai_exchange.v1`):** `get_exchange_manifest()`, `export_exchange_bundle()`, `import_exchange_bundle()`, `dispatch_exchange_task()`, `get_exchange_task()`, `complete_exchange_task()`.
+- **Podgląd, Projekty, Eksport:** `render_preview(save_to=...)`, `list_projects()`, `save_project()`, `open_project()`, `delete_project()`, `export_freecad()`, `export_blender()`, `download_bytes(fmt)`, `download_file(fmt, dest_path)`, `shutdown_server()`.
+
+Gotowe skrypty startowe znajdują się w [`examples/api_quickstart.py`](../examples/api_quickstart.py) oraz [`examples/api_custom_bracket.py`](../examples/api_custom_bracket.py).
+
+---
+
+## 8. Zdalny klient CLI (`./biotop_cli.sh` / `python -m biotopo.cli`)
+
+Zdalny klient CLI pozwala obsługiwać działający serwer BIOTOP z terminala, skryptów powłoki oraz systemów CI/CD. Dodanie flagi `--json` zwraca czysty, parsowalny JSON na `stdout`.
+
+```bash
+# Sprawdzenie statusu i listy presetów
+./biotop_cli.sh health
+./biotop_cli.sh presets --json
+
+# Walidacja własnego pliku BionicSpec
+./biotop_cli.sh validate moj_spec.json
+
+# Jednoetapowe wykonanie: preset + zmiana rozmiaru + render + eksport
+./biotop_cli.sh run --preset femur_cantilever --size 160 50 80 --stage 4 --preview
+./biotop_cli.sh download stl ./wynik.stl
+
+# Etap 4 z podziałem pod stół drukarki i pobraniem paczki ZIP
+./biotop_cli.sh stage 4 --printer bambu_x1c --split
+./biotop_cli.sh download split_zip ./czesci.zip
+
+# Asynchroniczne zadanie AI z oczekiwaniem na wynik
+./biotop_cli.sh job start "Wspornik z PETG na 300 N" --provider heuristic_bionic --wait
+
+# Wymiana danych z asystentami AI (OpenClaw / agenty zewnętrzne)
+./biotop_cli.sh exchange manifest --json
+./biotop_cli.sh exchange export --preview --with-schema --out ./pakiet.biotop-exchange.json
+./biotop_cli.sh exchange import ./odpowiedz_ai.json --assistant openclaw --stage 4
+./biotop_cli.sh exchange task-get --claim --assistant openclaw --json
+./biotop_cli.sh exchange task-complete --assistant openclaw --notes "Zoptymalizowano"
+./biotop_cli.sh activity
+
+# Zmienne środowiskowe:
+BIOTOPO_STUDIO_URL="http://127.0.0.1:8080" BIOTOPO_API_KEY="tajny" ./biotop_cli.sh spec --json
+```
+
+---
+
+## 9. Serwer MCP (`biotopo-studio`) dla agentów AI
+
+BIOTOP zawiera serwer **Model Context Protocol (`stdio`)** w [`biotopo/mcp_server.py`](../biotopo/mcp_server.py), który komunikuje się z uruchomionym backendem przez `BIOTOPO_STUDIO_URL` (domyślnie `http://127.0.0.1:8080`) i obsługuje `BIOTOPO_API_KEY`.
+
+### Przykładowa konfiguracja klienta MCP (`mcpServers`)
+```json
+{
+  "mcpServers": {
+    "biotopo-studio": {
+      "command": "<BIOTOPO_DIR>/.venv/bin/python",
+      "args": ["-m", "biotopo.mcp_server"],
+      "env": {
+        "BIOTOPO_STUDIO_URL": "http://127.0.0.1:8080"
+      }
+    }
+  }
+}
+```
+
+### Dostępne narzędzia MCP (17 narzędzi)
+1. `biotopo_get_spec_schema` — schemat `BionicSpec`, reguły projektowe, lista materiałów, presetów, drukarek i stan skrzynki zadań.
+2. `biotopo_get_state` — zwięzły lub pełny stan projektu w Studio.
+3. `biotopo_get_pending_task` — pobiera zlecenie wysłane z Web UI do Antigravity.
+4. `biotopo_complete_pending_task` — oznacza zadanie ze skrzynki jako ukończone.
+5. `biotopo_submit_critic_review` — zapisuje ustrukturyzowaną ocenę Krytyka (`score_0_10`, `approved`, `defects`, `concrete_fix_instructions`).
+6. `biotopo_critique_current_model` — wywołuje zewnętrznego Krytyka na aktualnym modelu.
+7. `biotopo_list_references` — lista wgranych zdjęć i klatek wideo.
+8. `biotopo_export_exchange_bundle` — eksportuje ustandaryzowany pakiet wymiany AI (`biotopo.ai_exchange.v1`) ze stanem, metrykami, walidacją i referencjami.
+9. `biotopo_validate_spec` — szybki pre-flight modelu JSON przed uruchomieniem MES.
+10. `biotopo_apply_spec` — wysyła pełny `BionicSpec` i uruchamia etapy `1..stop_at_stage`.
+11. `biotopo_patch_spec` — chirurgiczna modyfikacja aktywnego modelu (`upsert_strokes`, `upsert_zones`, itd.); zwraca dodatkowo `preflight_validation` (`is_valid`, `errors`, `warnings`).
+12. `biotopo_render_preview` — renderuje obraz 4-rzutowy PNG i zwraca go bezpośrednio agentowi do analizy wizualnej.
+13. `biotopo_run_iterative_job` — uruchamia pętlę `Wytwórz → Oceń → Popraw` na wybranym dostawcy w Studio.
+14. `biotopo_load_preset` — ładuje wybrany preset do etapu `1..4`.
+15. `biotopo_scale_layout` — skaluje model w Etapie 1 z zachowaniem średnic otworów śrubowych.
+16. `biotopo_run_stage` — uruchamia wybrany etap `1..4`; dla `stage=4` obsługuje opcjonalny podział pod stół (`split_for_bed`, `add_dowel_pins`, `printer_profile`, `split_style` = `"bio_wave_2d" | "organic_dovetail" | "cranial_suture" | "scarf_wave" | "flat"`, `seam_clearance_mm` = `0.20`, `stress_guided` = `True`).
+17. `biotopo_export_cad` — eksportuje do FreeCAD (`.FCStd`/`.STEP`) lub Blendera (`.blend`).
+
+---
+
+## 10. Przykłady integracji (curl, Node.js, FreeCAD, Blender)
+
+### Bash / `curl` (zobacz pełny skrypt: [`examples/api_client_curl.sh`](../examples/api_client_curl.sh))
+```bash
+# 1. Sprawdź serwer
+curl -fsS http://127.0.0.1:8080/api/health
+
+# 2. Uruchom potok i wyrenderuj 4 rzuty
+curl -fsS -X POST http://127.0.0.1:8080/api/pipeline/run \
+  -H "Content-Type: application/json" \
+  -d '{"preset_id":"femur_cantilever","target_size_mm":[140,44,76],"stop_at_stage":4,"render_preview":true}'
+
+# 3. Pobierz plik STL
+curl -fsS http://127.0.0.1:8080/api/download/stl -o model.stl
+```
+
+### Node.js 18+ (`fetch`, bez zewnętrznych paczek — [`examples/api_client_node.mjs`](../examples/api_client_node.mjs))
+```bash
+node examples/api_client_node.mjs
+```
+
+### FreeCAD i Blender
+- **FreeCAD:** Po uruchomieniu Studio automatycznie instaluje makro `~/.local/share/FreeCAD/Macro/BioTopo_Studio.FCMacro`, które pobiera bieżący STL przez `GET /api/state`. Z zewnątrz możesz też pobrać interfejsy B-Rep bezpośrednio przez `GET /api/download/step` lub `POST /api/open_freecad?launch_gui=false`.
+- **Blender 4.2:** Bridge w [`biotopo/bridges/blender_bridge.py`](../biotopo/bridges/blender_bridge.py) tworzy gotową scenę `.blend` (`GET /api/download/blend`) oraz wbudowuje panel *BioTopo AI* synchronizujący siatkę przez `GET /api/state`.
+
+---
+
+> Zobacz także: [Instrukcja Użytkownika Web UI](INSTRUKCJA_UZYTKOWNIKA.md) | [Instrukcja Asystentów AI i OpenClaw](INSTRUKCJA_ASYSTENTOW_AI.md) | [API Client Guide (EN)](API_CLIENT_GUIDE_EN.md) | [User Guide (EN)](USER_GUIDE_EN.md) | [AI Assistants (EN)](AI_ASSISTANTS_GUIDE_EN.md) | [Swagger UI (`/docs`)](/docs) | [Przykłady (`examples/`)](../examples/)
