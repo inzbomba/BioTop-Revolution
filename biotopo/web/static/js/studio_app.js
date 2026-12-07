@@ -144,7 +144,18 @@ function ensureGridSize(maxDim, floorZ) {
   }
 }
 
-window.currentLang = localStorage.getItem('biotop_lang') || 'pl';
+function _detectInitialLang() {
+  const stored = (localStorage.getItem('biotop_lang') || '').toLowerCase();
+  if (stored === 'pl' || stored === 'en') return stored;
+  const nav = (
+    (Array.isArray(navigator.languages) && navigator.languages[0]) ||
+    navigator.language ||
+    'en'
+  ).toLowerCase();
+  return nav.startsWith('pl') ? 'pl' : 'en';
+}
+
+window.currentLang = _detectInitialLang();
 window.currentTheme = localStorage.getItem('biotop_theme') || 'dark';
 
 window.applyTheme = (theme) => {

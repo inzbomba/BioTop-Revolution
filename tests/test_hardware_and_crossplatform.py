@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -88,3 +89,30 @@ def test_api_health_and_schema_expose_hardware_and_auto() -> None:
         assert r_schema.status_code == 200
         enums = r_schema.json()["enums"]
         assert "auto" in enums["hardware_profiles"]
+
+
+def test_bilingual_start_doctor_webui_and_readme_en() -> None:
+    p_pl = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "start.py"), "--doctor", "--lang", "pl"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Diagnostyka Środowiska" in p_pl.stdout
+
+    p_en = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "start.py"), "--doctor", "--lang", "en"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Environment Doctor" in p_en.stdout
+
+    studio_js = (REPO_ROOT / "biotopo" / "web" / "static" / "js" / "studio_app.js").read_text(encoding="utf-8")
+    assert "navigator.language" in studio_js and "biotop_lang" in studio_js
+
+    help_html = (REPO_ROOT / "biotopo" / "web" / "static" / "help.html").read_text(encoding="utf-8")
+    assert "navigator.language" in help_html and "biotop_lang" in help_html
+
+    readme_en = (REPO_ROOT / "README_EN.md").read_text(encoding="utf-8")
+    assert "(README.md)" in readme_en and "(docs/USER_GUIDE_EN.md)" in readme_en

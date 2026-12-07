@@ -276,8 +276,17 @@
 
     const initParams = new URLSearchParams(window.location.search);
     const paramLang = (initParams.get('lang') || '').toLowerCase();
-    const storedLang = (localStorage.getItem('biotop_lang') || 'pl').toLowerCase();
-    let currentLang = (paramLang.startsWith('en') || (!paramLang && storedLang.startsWith('en'))) ? 'en' : 'pl';
+    const storedLang = (localStorage.getItem('biotop_lang') || '').toLowerCase();
+    const browserLang = (
+      (Array.isArray(navigator.languages) && navigator.languages[0]) ||
+      navigator.language ||
+      'en'
+    ).toLowerCase();
+    let currentLang = 'en';
+    if (paramLang.startsWith('pl')) currentLang = 'pl';
+    else if (paramLang.startsWith('en')) currentLang = 'en';
+    else if (storedLang === 'pl' || storedLang === 'en') currentLang = storedLang;
+    else currentLang = browserLang.startsWith('pl') ? 'pl' : 'en';
     let currentDoc = 'user';
 
     function helpT(key) {

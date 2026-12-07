@@ -2,6 +2,8 @@
 
 ![BIOTOP Hero Showcase](docs/showcase/03_biotop_hero_banner.png)
 
+> 🌐 **Język / Language:** 🇵🇱 Polski (poniżej) · 🇬🇧 **[English (`README_EN.md`)](README_EN.md)**
+>
 > **`v1.0.0`** | **`Python 3.10+`** | **`Hex8 MES · SGLD · Memetic GA/MAP-Elites`** | **`Wolff 3D · Murray SDF · Formwork · Reality Bridge`** | **Dual-License: [`PolyForm NC 1.0.0 / Commercial`](LICENSE)**
 >
 > 🌐 **[QuantumIdea.pl](https://quantumidea.pl)** · **[QuantumIdea.tech](https://quantumidea.tech)** · 📋 **[Changelog](CHANGELOG.md)** · 🤝 **[Contributing](CONTRIBUTING.md)** · 🔒 **[Security](SECURITY.md)**
