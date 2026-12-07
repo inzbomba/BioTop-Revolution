@@ -50,6 +50,10 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "opt_missing_blender": "nie znaleziono (opcjonalny most PBR)",
         "host_banner": "[BioTopo] Host: {os} {arch} | {cpu} CPU | {ram} -> profil auto: {prof} ({tier})",
         "ram_unknown": "RAM nieznany",
+        "ai_hint_title": "[BioTopo] Integracja z własnym Agentem AI (Claude / Cursor / Antigravity / OpenClaw):",
+        "ai_hint_urls": "  • Web UI & Pomoc : {url}/  |  {url}/help?doc=ai  |  {url}/llms.txt",
+        "ai_hint_file": "  • Plik instrukcji: {path}",
+        "ai_hint_mcp": "  • Serwer MCP     : {py} -m biotopo.mcp_server",
     },
     "en": {
         "py_too_old": "[BioTopo ERROR] Python 3.10+ is required, found {ver}. Recommended: Python 3.11 or 3.12.",
@@ -80,6 +84,10 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "opt_missing_blender": "not found (optional PBR bridge)",
         "host_banner": "[BioTopo] Host: {os} {arch} | {cpu} CPU | {ram} -> auto profile: {prof} ({tier})",
         "ram_unknown": "RAM unknown",
+        "ai_hint_title": "[BioTopo] Connect Your AI Agent (Claude / Cursor / Antigravity / OpenClaw):",
+        "ai_hint_urls": "  • Web UI & Docs  : {url}/  |  {url}/help?doc=ai  |  {url}/llms.txt",
+        "ai_hint_file": "  • Guide file     : {path}",
+        "ai_hint_mcp": "  • MCP Server     : {py} -m biotopo.mcp_server",
     },
 }
 
@@ -284,6 +292,14 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if not args.no_browser:
         threading.Thread(target=_open_browser_when_ready, args=(args.host, args.port), daemon=True).start()
+
+    browse_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
+    studio_url = f"http://{browse_host}:{args.port}"
+    guide_file = ROOT_DIR / "docs" / ("INSTRUKCJA_ASYSTENTOW_AI.md" if lang == "pl" else "AI_ASSISTANTS_GUIDE_EN.md")
+    print(_msg(lang, "ai_hint_title"))
+    print(_msg(lang, "ai_hint_urls", url=studio_url))
+    print(_msg(lang, "ai_hint_file", path=guide_file))
+    print(_msg(lang, "ai_hint_mcp", py=py_bin))
 
     cmd = [str(py_bin), str(ROOT_DIR / "main.py"), "--host", args.host, "--port", str(args.port)]
     proc = subprocess.run(cmd, cwd=str(ROOT_DIR), env=env, check=False)

@@ -1401,6 +1401,54 @@ def llms_txt() -> PlainTextResponse:
     return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; charset=utf-8")
 
 
+@app.get("/api/ai/integration-info", tags=["AI & Media"])
+def get_ai_integration_info(request: Request) -> Dict[str, Any]:
+    """Return local file paths, URLs, ready-to-paste agent prompt, and MCP config for connecting external AI agents."""
+    base_url = str(request.base_url).rstrip("/")
+    guide_pl = str(DOCS_DIR / "INSTRUKCJA_ASYSTENTOW_AI.md")
+    guide_en = str(DOCS_DIR / "AI_ASSISTANTS_GUIDE_EN.md")
+    llms_url = f"{base_url}/llms.txt"
+    skill_path = str(REPO_ROOT / "integrations" / "openclaw" / "biotopo-studio" / "SKILL.md")
+
+    agent_prompt_pl = (
+        f"Połącz się z lokalnym BioTopo Studio ({base_url}). "
+        f"Przeczytaj instrukcję integracji z pliku '{guide_pl}' (lub z {llms_url}), "
+        f"a następnie użyj serwera MCP 'biotopo-studio' lub endpointów /api/ai/exchange/* (np. /api/ai/exchange/bundle i /api/ai/exchange/import)."
+    )
+    agent_prompt_en = (
+        f"Connect to local BioTopo Studio ({base_url}). "
+        f"Read the integration guide from '{guide_en}' (or from {llms_url}), "
+        f"then use the 'biotopo-studio' MCP server or /api/ai/exchange/* endpoints (e.g. /api/ai/exchange/bundle and /api/ai/exchange/import)."
+    )
+
+    return {
+        "studio_url": base_url,
+        "llms_txt_url": llms_url,
+        "ai_guide_url_pl": f"{base_url}/help?doc=ai&lang=pl",
+        "ai_guide_url_en": f"{base_url}/help?doc=ai&lang=en",
+        "ai_guide_path_pl": guide_pl,
+        "ai_guide_path_en": guide_en,
+        "openclaw_skill_path": skill_path,
+        "python_executable": sys.executable,
+        "repo_root": str(REPO_ROOT),
+        "workspace_dir": str(WORKSPACE_DIR),
+        "mcp_command": f"{sys.executable} -m biotopo.mcp_server",
+        "mcp_config": {
+            "mcpServers": {
+                "biotopo-studio": {
+                    "command": sys.executable,
+                    "args": ["-m", "biotopo.mcp_server"],
+                    "env": {
+                        "BIOTOPO_STUDIO_URL": base_url,
+                    },
+                }
+            }
+        },
+        "agent_prompt_pl": agent_prompt_pl,
+        "agent_prompt_en": agent_prompt_en,
+    }
+
+
 @app.get("/api/health", tags=["System & Schematy"])
 def get_health() -> Dict[str, Any]:
     """Lekki endpoint kontrolny (zawsze otwarty, nawet przy włączonym BIOTOPO_API_KEY)."""

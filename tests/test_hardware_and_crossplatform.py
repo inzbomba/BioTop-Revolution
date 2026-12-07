@@ -90,6 +90,15 @@ def test_api_health_and_schema_expose_hardware_and_auto() -> None:
         enums = r_schema.json()["enums"]
         assert "auto" in enums["hardware_profiles"]
 
+        r_int = client.get("/api/ai/integration-info")
+        assert r_int.status_code == 200
+        info = r_int.json()
+        assert info["llms_txt_url"].endswith("/llms.txt")
+        assert "INSTRUKCJA_ASYSTENTOW_AI.md" in info["ai_guide_path_pl"]
+        assert "AI_ASSISTANTS_GUIDE_EN.md" in info["ai_guide_path_en"]
+        assert "biotopo-studio" in info["mcp_config"]["mcpServers"]
+        assert info["agent_prompt_pl"] and info["agent_prompt_en"]
+
 
 def test_bilingual_start_doctor_webui_and_readme_en() -> None:
     p_pl = subprocess.run(
@@ -116,3 +125,7 @@ def test_bilingual_start_doctor_webui_and_readme_en() -> None:
 
     readme_en = (REPO_ROOT / "README_EN.md").read_text(encoding="utf-8")
     assert "(README.md)" in readme_en and "(docs/USER_GUIDE_EN.md)" in readme_en
+
+    index_html = (REPO_ROOT / "biotopo" / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'id="aiIntegrationModal"' in index_html
+    assert "openAiIntegrationModal()" in index_html

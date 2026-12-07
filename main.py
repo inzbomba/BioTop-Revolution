@@ -66,6 +66,8 @@ def main() -> None:
         return
 
     print(f"🚀 Uruchamianie BioTopo Studio Web UI na http://{args.host}:{args.port}")
+    print(f"🤖 Instrukcja AI Agenta / AI Agent Guide: http://{args.host}:{args.port}/help?doc=ai | http://{args.host}:{args.port}/llms.txt")
+    print(f"📄 Plik instrukcji / Guide file: {repo_dir / 'docs' / 'INSTRUKCJA_ASYSTENTOW_AI.md'} ({repo_dir / 'docs' / 'AI_ASSISTANTS_GUIDE_EN.md'})")
     uvicorn.run("biotopo.web.app:app", host=args.host, port=args.port, reload=False)
 
 

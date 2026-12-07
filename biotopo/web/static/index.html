@@ -44,6 +44,7 @@
         <span data-i18n="onboardingTourBtn">✨ Przewodnik</span>
         <span class="badge-new" data-i18n="badgeNew">✨ NOWOŚĆ</span>
       </button>
+      <button type="button" class="btn btn-sm" id="btnAiIntegration" onclick="openAiIntegrationModal()" title="Połącz własnego AI Agenta (Ścieżka instrukcji / Prompt / MCP / llms.txt)" data-i18n="aiConnectBtn">🤖 Połącz AI</button>
       <div class="header-dropdown">
         <button type="button" class="btn btn-sm header-dropdown-trigger" id="btnMenuExport" onclick="toggleHeaderMenu('menuExportDropdown', event)" aria-expanded="false" aria-haspopup="true" data-i18n="menuExportBtn">⬇️ Eksport &amp; Mosty ▾</button>
         <div id="menuExportDropdown" class="header-dropdown-menu" role="menu">
@@ -64,6 +65,7 @@
           <a class="header-menu-item" href="https://quantumidea.tech" target="_blank" rel="noopener" title="Creating Instead of 3D Printing — QuantumIdea.tech">🌐 QuantumIdea.tech</a>
           <div class="header-menu-sep"></div>
           <a class="header-menu-item" href="/help" target="_blank" data-i18n="helpBtn">📖 Instrukcja</a>
+          <button type="button" class="header-menu-item" onclick="openAiIntegrationModal(); closeAllHeaderMenus();" data-i18n="aiIntegrationMenuBtn">🤖 Integracja AI Agenta (MCP / llms.txt)</button>
           <a class="header-menu-item" href="/docs" target="_blank" title="Swagger / OpenAPI REST API">🔌 API</a>
         </div>
       </div>
@@ -363,6 +365,7 @@
             <button class="btn btn-sm" style="justify-content:center;" onclick="openSubscriptionModal()">📋 Eksport / Import JSON</button>
           </div>
           <button type="button" class="btn btn-sm" id="btnCritiqueCurrent" style="justify-content:center; width:100%;" onclick="runCurrentModelCritique()">🧐 Oceń obecny model (Krytyk 4-rzutowy)</button>
+          <button type="button" class="btn btn-sm" id="btnTabAiConnect" style="justify-content:center; width:100%; border-color:rgba(56,189,248,0.45); color:var(--highlight-blue);" onclick="openAiIntegrationModal()" data-i18n="aiConnectTabBtn">🤖 Podłącz AI Agenta (Ścieżka / Prompt / MCP)</button>
           <div id="aiCritiqueResultCard" class="ai-critique-card" style="display:none;"></div>
           <div id="antigravityTaskCard" class="ag-task-card" style="display:none;" role="status" aria-live="polite"></div>
         </div>
@@ -1602,6 +1605,58 @@
     </div>
   </div>
 
+  <!-- AI AGENT INTEGRATION MODAL -->
+  <div class="modal-backdrop" id="aiIntegrationModal" onclick="closeAiIntegrationModal()">
+    <div class="modal onboarding-modal" onclick="event.stopPropagation()">
+      <div class="card-title">
+        <span data-i18n="aiIntTitle">🤖 Połącz BioTopo Studio ze swoim Agentem AI</span>
+        <button type="button" class="btn btn-sm" onclick="closeAiIntegrationModal()" data-i18n="aiIntCloseBtn">✕ Zamknij</button>
+      </div>
+      <div class="onboarding-intro" data-i18n="aiIntIntro">
+        Skopiuj gotowy prompt, ścieżkę do instrukcji lub konfigurację MCP, aby połączyć dowolnego agenta AI (Claude, Antigravity, Cursor, OpenClaw, ChatGPT) z Twoim lokalnym BioTopo Studio.
+      </div>
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        <div class="card" style="margin:0; gap:6px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong style="font-size:0.78rem;" data-i18n="aiIntPromptLbl">1. Gotowy prompt startowy dla Twojego Agenta AI:</strong>
+            <button type="button" class="btn btn-primary btn-sm" onclick="copyAiIntegrationField('aiIntPromptBox')" data-i18n="aiIntCopyPromptBtn">📋 Kopiuj prompt</button>
+          </div>
+          <textarea id="aiIntPromptBox" rows="3" readonly style="font-family:monospace; font-size:0.72rem;"></textarea>
+        </div>
+
+        <div class="card" style="margin:0; gap:6px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong style="font-size:0.78rem;" data-i18n="aiIntGuidePathLbl">2. Ścieżka do pliku instrukcji na dysku (do podania agentowi):</strong>
+            <div style="display:flex; gap:6px;">
+              <button type="button" class="btn btn-sm" onclick="copyAiIntegrationField('aiIntGuidePathInput')" data-i18n="aiIntCopyPathBtn">📋 Kopiuj ścieżkę</button>
+              <a id="aiIntOpenGuideLink" class="btn btn-sm" href="/help?doc=ai" target="_blank" data-i18n="aiIntOpenGuideBtn">📖 Otwórz</a>
+            </div>
+          </div>
+          <input type="text" id="aiIntGuidePathInput" readonly style="font-family:monospace; font-size:0.72rem;" />
+        </div>
+
+        <div class="card" style="margin:0; gap:6px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong style="font-size:0.78rem;" data-i18n="aiIntLlmsLbl">3. Adres /llms.txt (dla agentów z dostępem HTTP):</strong>
+            <div style="display:flex; gap:6px;">
+              <button type="button" class="btn btn-sm" onclick="copyAiIntegrationField('aiIntLlmsUrlInput')" data-i18n="aiIntCopyUrlBtn">📋 Kopiuj URL</button>
+              <a id="aiIntLlmsOpenLink" class="btn btn-sm" href="/llms.txt" target="_blank">↗ /llms.txt</a>
+            </div>
+          </div>
+          <input type="text" id="aiIntLlmsUrlInput" readonly style="font-family:monospace; font-size:0.72rem;" />
+        </div>
+
+        <div class="card" style="margin:0; gap:6px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong style="font-size:0.78rem;" data-i18n="aiIntMcpLbl">4. Konfiguracja serwera MCP (biotopo-studio):</strong>
+            <button type="button" class="btn btn-sm" onclick="copyAiIntegrationField('aiIntMcpBox')" data-i18n="aiIntCopyMcpBtn">📋 Kopiuj JSON MCP</button>
+          </div>
+          <textarea id="aiIntMcpBox" rows="6" readonly style="font-family:monospace; font-size:0.71rem;"></textarea>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- INTERACTIVE ONBOARDING & WHAT'S NEW MODAL -->
   <div class="modal-backdrop" id="onboardingModal" onclick="closeOnboardingTour(false)">
     <div class="modal onboarding-modal" onclick="event.stopPropagation()">
@@ -1786,6 +1841,7 @@
       <span class="welcome-tour-msg" data-i18n="welcomeBannerText">✨ Nowe w BioTopo Studio: Linie Wolffa 3D, Morfogeneza 0→100%, Tryb Kino, Nawigator Kamery i Szybkie Skróty.</span>
       <div class="welcome-tour-actions">
         <button type="button" class="btn btn-primary btn-sm" onclick="openOnboardingTour()" data-i18n="welcomeBannerStart">✨ Uruchom Przewodnik</button>
+        <button type="button" class="btn btn-sm" onclick="openAiIntegrationModal()" data-i18n="welcomeAiConnect">🤖 Połącz AI Agenta</button>
         <button type="button" class="btn btn-sm" onclick="dismissWelcomeBanner()" title="Zamknij baner" aria-label="Zamknij">✕</button>
       </div>
     </div>

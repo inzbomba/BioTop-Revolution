@@ -385,6 +385,25 @@ const I18N_KEY_MAP = {
   assistExecActionsBtn: ['▶ Wykonaj akcje', '▶ Execute actions'],
   diagnoseFemAiBtn: ['🤖 Zdiagnozuj z AI', '🤖 Diagnose with AI'],
   diagnoseDfamAiBtn: ['🤖 Napraw DfAM z AI', '🤖 Fix DfAM with AI'],
+  aiConnectBtn: ['🤖 Połącz AI', '🤖 Connect AI'],
+  aiIntegrationMenuBtn: ['🤖 Integracja AI Agenta (MCP / llms.txt)', '🤖 AI Agent Integration (MCP / llms.txt)'],
+  aiConnectTabBtn: ['🤖 Podłącz AI Agenta (Ścieżka / Prompt / MCP)', '🤖 Connect AI Agent (Path / Prompt / MCP)'],
+  welcomeAiConnect: ['🤖 Połącz AI Agenta', '🤖 Connect AI Agent'],
+  aiIntTitle: ['🤖 Połącz BioTopo Studio ze swoim Agentem AI', '🤖 Connect BioTopo Studio to Your AI Agent'],
+  aiIntCloseBtn: ['✕ Zamknij', '✕ Close'],
+  aiIntIntro: [
+    'Skopiuj gotowy prompt, ścieżkę do instrukcji lub konfigurację MCP, aby połączyć dowolnego agenta AI (Claude, Antigravity, Cursor, OpenClaw, ChatGPT) z Twoim lokalnym BioTopo Studio.',
+    'Copy a ready-to-paste prompt, local guide path, or MCP config to connect any AI agent (Claude, Antigravity, Cursor, OpenClaw, ChatGPT) to your local BioTopo Studio.',
+  ],
+  aiIntPromptLbl: ['1. Gotowy prompt startowy dla Twojego Agenta AI:', '1. Ready-to-paste starter prompt for your AI Agent:'],
+  aiIntCopyPromptBtn: ['📋 Kopiuj prompt', '📋 Copy prompt'],
+  aiIntGuidePathLbl: ['2. Ścieżka do pliku instrukcji na dysku (do podania agentowi):', '2. Local guide file path (to pass to your agent):'],
+  aiIntCopyPathBtn: ['📋 Kopiuj ścieżkę', '📋 Copy path'],
+  aiIntOpenGuideBtn: ['📖 Otwórz', '📖 Open'],
+  aiIntLlmsLbl: ['3. Adres /llms.txt (dla agentów z dostępem HTTP):', '3. /llms.txt URL (for HTTP-capable agents):'],
+  aiIntCopyUrlBtn: ['📋 Kopiuj URL', '📋 Copy URL'],
+  aiIntMcpLbl: ['4. Konfiguracja serwera MCP (biotopo-studio):', '4. MCP server configuration (biotopo-studio):'],
+  aiIntCopyMcpBtn: ['📋 Kopiuj JSON MCP', '📋 Copy MCP JSON'],
 };
 
 const I18N_TEXT_PAIRS = [
@@ -774,6 +793,9 @@ window.setLanguage = (lang) => {
     const pair = I18N_KEY_MAP[key];
     if (pair) el.textContent = l === 'en' ? pair[1] : pair[0];
   });
+  if (document.getElementById('aiIntegrationModal')?.style.display === 'flex') {
+    refreshAiIntegrationModalFields();
+  }
 
   document.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
     const key = el.getAttribute('data-i18n-placeholder');
@@ -8401,6 +8423,82 @@ window.runOnboardingAction = async (step) => {
         ? '🎬 Cinema Mode active — press Esc or C to exit.'
         : '🎬 Tryb Kino aktywny — naciśnij Esc lub C, aby wyjść.'
     );
+  }
+};
+
+let _aiIntegrationCache = null;
+
+function refreshAiIntegrationModalFields() {
+  const isEn = window.currentLang === 'en';
+  const origin = window.location.origin;
+  const info = _aiIntegrationCache || {
+    studio_url: origin,
+    llms_txt_url: `${origin}/llms.txt`,
+    ai_guide_url_pl: `${origin}/help?doc=ai&lang=pl`,
+    ai_guide_url_en: `${origin}/help?doc=ai&lang=en`,
+    ai_guide_path_pl: 'docs/INSTRUKCJA_ASYSTENTOW_AI.md',
+    ai_guide_path_en: 'docs/AI_ASSISTANTS_GUIDE_EN.md',
+    mcp_config: {
+      mcpServers: {
+        'biotopo-studio': {
+          command: 'python',
+          args: ['-m', 'biotopo.mcp_server'],
+          env: { BIOTOPO_STUDIO_URL: origin },
+        },
+      },
+    },
+    agent_prompt_pl: `Połącz się z lokalnym BioTopo Studio (${origin}). Przeczytaj instrukcję z ${origin}/llms.txt i użyj serwera MCP 'biotopo-studio' lub /api/ai/exchange/*.`,
+    agent_prompt_en: `Connect to local BioTopo Studio (${origin}). Read ${origin}/llms.txt and use the 'biotopo-studio' MCP server or /api/ai/exchange/*.`,
+  };
+  const promptEl = document.getElementById('aiIntPromptBox');
+  const pathEl = document.getElementById('aiIntGuidePathInput');
+  const llmsEl = document.getElementById('aiIntLlmsUrlInput');
+  const mcpEl = document.getElementById('aiIntMcpBox');
+  const openLink = document.getElementById('aiIntOpenGuideLink');
+  if (promptEl) promptEl.value = isEn ? info.agent_prompt_en : info.agent_prompt_pl;
+  if (pathEl) pathEl.value = isEn ? info.ai_guide_path_en : info.ai_guide_path_pl;
+  if (llmsEl) llmsEl.value = info.llms_txt_url || `${origin}/llms.txt`;
+  if (mcpEl) mcpEl.value = JSON.stringify(info.mcp_config, null, 2);
+  if (openLink) openLink.href = isEn ? (info.ai_guide_url_en || '/help?doc=ai&lang=en') : (info.ai_guide_url_pl || '/help?doc=ai&lang=pl');
+}
+
+window.openAiIntegrationModal = async () => {
+  window.closeAllHeaderMenus?.();
+  const modal = document.getElementById('aiIntegrationModal');
+  if (!modal) return;
+  refreshAiIntegrationModalFields();
+  modal.style.display = 'flex';
+  try {
+    const resp = await apiFetch('/api/ai/integration-info');
+    if (resp.ok) {
+      _aiIntegrationCache = await resp.json();
+      refreshAiIntegrationModalFields();
+    }
+  } catch (_e) {}
+};
+
+window.closeAiIntegrationModal = () => {
+  const modal = document.getElementById('aiIntegrationModal');
+  if (modal) modal.style.display = 'none';
+};
+
+window.copyAiIntegrationField = async (elId) => {
+  const isEn = window.currentLang === 'en';
+  const el = document.getElementById(elId);
+  if (!el) return;
+  const text = String(el.value || el.textContent || '');
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      el.select();
+      document.execCommand('copy');
+    }
+    showAgToast(isEn ? '📋 Copied to clipboard!' : '📋 Skopiowano do schowka!');
+  } catch (_e) {
+    el.select();
+    document.execCommand('copy');
+    showAgToast(isEn ? '📋 Copied to clipboard!' : '📋 Skopiowano do schowka!');
   }
 };
 
