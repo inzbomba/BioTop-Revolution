@@ -3,7 +3,7 @@
 ## Architecture & Local-First Design
 
 **BIOTOP / BioTop Studio** is designed as a **local-first** computational morphogenesis and CAD/DfAM studio:
-- By default, the Web UI and FastAPI server bind to loopback (`127.0.0.1:8080` / `127.0.0.1:8081`).
+- By default, the Web UI and FastAPI server bind to loopback (`127.0.0.1:8080`).
 - No telemetry or background analytics are sent from the application.
 - Cloud AI integrations (Gemini, Anthropic, OpenAI) are strictly opt-in via environment variables (see `.env.example`) and are never required for the deterministic local FEM/SKO/SDF/DfAM pipeline.
 - Runtime outputs, logs, and AI reference uploads stay isolated inside `workspace/` (untracked in Git except `workspace/.gitkeep`).

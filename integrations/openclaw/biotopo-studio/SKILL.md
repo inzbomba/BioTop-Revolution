@@ -31,7 +31,7 @@ Ten skill uczy asystenta **OpenClaw** dwukierunkowej wymiany danych z działają
    ```
 2. Jeśli serwer nie odpowiada (Connection refused), uruchom go w tle:
    ```bash
-   ./biotop_launcher.sh start
+   python3 start.py --no-browser
    ```
 3. Jeśli `auth_enabled` jest `true` lub API zwraca `401 Unauthorized`, wymagana jest zmienna środowiskowa `BIOTOPO_API_KEY` (nagłówek `X-API-Key` lub `Authorization: Bearer <klucz>`). Poproś użytkownika o ustawienie `BIOTOPO_API_KEY` — nigdy nie omijaj autoryzacji.
 4. Opcjonalnie odkryj możliwości serwera przez `GET /llms.txt` lub `GET /api/ai/exchange/manifest`.

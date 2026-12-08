@@ -166,7 +166,6 @@ The collapsible **`💬 Parameter Assistant (AI)`** card in **✨ AI Designer** 
 - **Tunable parameters:** `bounding_box_mm`, `material`, `bio_pattern`, `construction_mode`, `spatial_freedom`, `bionic_flair`, `optimizer_method`, `target_safety_factor`, `gravity_g`, `dynamic_factor`, `force_n`, `live_load_mass_kg`, `snow_kpa`, `wind_kpa`, `wind_dir_deg`, `primary_load_dir`, `volume_fraction`, `cortical_shell_mm`, `trabecular_porosity`, `trabecular_scale_mm`, `mesh_quality`, `nozzle_mm`, and `flat_base_cut`.
 - **Supported providers & billing tiers:**
   - `💳 Claude Code CLI (Subscription)` (`claude_cli`, default) — uses your local Claude Code CLI,
-  - `💳 Grok Bot — SuperGrok (Bridge)` (`grok_bridge`) — asynchronous queue via `GROK_BRIDGE_DIR` (default `~/bridge`) with automatic 5s polling,
   - `🖥️ Local Ollama ($0 / Offline)` (`ollama_local`) — runs locally at zero API cost,
   - `💲 Google Gemini API`, `💲 Claude Anthropic API`, `💲 OpenAI API` — paid token-based APIs,
   - `⚡ Offline Assistant (Rules / Regex)` (`heuristic_assistant`) — deterministic instant fallback with zero network or external model requirements.
@@ -422,7 +421,7 @@ Alongside gradient-based optimization and SGLD perturbations, the **Genetic Algo
 ## 12. Troubleshooting (FAQ)
 
 - **`http://127.0.0.1:8080` does not load:**
-  Check status in terminal with `./biotop_launcher.sh status` and inspect `workspace/biotop.log`. Restart if needed with `./biotop_launcher.sh restart`.
+  Run `python3 start.py --doctor` in terminal and inspect `workspace/biotop.log`. Restart with `python3 start.py` if needed.
 - **Stage 3 takes a long time:**
   In **🧬 Bionics & Mesh**, switch *Mesh Quality* to **`draft` (Fast)** while iterating, and switch to **`high`** or **`ultra`** only for the final STL export.
 - **Missing or failing `STEP` / `FreeCAD` / `Blender` export:**

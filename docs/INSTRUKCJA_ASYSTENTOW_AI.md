@@ -169,14 +169,6 @@ Oprócz projektowania pełnych brył `BionicSpec`, Web UI udostępnia rozwijaneg
 - **`POST /api/ai/assistant/chat`** — wysyła historię rozmowy (`messages`), język (`"pl"` / `"en"`), wybranego dostawcę (`provider`, `model`, `effort`) oraz aktualny stan suwaków (`current_params`). Dla `grok_bridge` zleca zadanie przez most plikowy i zwraca `{"ok": true, "pending": true, "request_id": "..."}`. W razie niedostępności dostawcy automatycznie przechodzi na lokalny tryb `heuristic_assistant`.
 - **`GET /api/ai/assistant/poll/{request_id}?lang=pl|en`** — odpytuje wynik asynchronicznej tury dla `grok_bridge`.
 
-### Jak podłączyć i uruchomić most **Grok Bot (`grok_bridge`)**
-1. **Wymagania po stronie hosta:** katalog mostu `GROK_BRIDGE_DIR` (domyślnie `~/bridge`) oraz wykonywalne polecenie `hipernaped` w `PATH` (lub w typowych ścieżkach lokalnych).
-2. **Kontrola limitów:** backend sprawdza plik `$GROK_BRIDGE_DIR/grok-status.json`. Gdy `level == "critical"` (zużycie >= 90%), most jest tymczasowo blokowany, aby nie wyczerpać limitu SuperGrok.
-3. **Przepływ asynchroniczny (1–5 min):**
-   - Backend wywołuje `hipernaped bridge send "<prompt>" --details '{"source":"biotopo_param_assistant"}'` i odbiera `request_id`.
-   - Zewnętrzny daemon Grok Bota przetwarza zlecenie i zapisuje odpowiedź JSON w `$GROK_BRIDGE_DIR/outbox/<request_id>.json` (lub `$GROK_BRIDGE_DIR/archive/<request_id>.json`).
-   - UI / klient odpytuje `GET /api/ai/assistant/poll/{request_id}` aż pojawi się wynik z proponowanymi parametrami.
-4. **Różnica między Grok Bot a SuperGrok Web:** `grok_bridge` służy do konwersacyjnego doboru parametrów w Asystencie Parametrów, natomiast pełne bryły 3D (`BionicSpec`) w przeglądarce SuperGrok wymieniasz przez okno **`📋 Eksport / Import JSON`** (sekcja 5).
 
 ---
 

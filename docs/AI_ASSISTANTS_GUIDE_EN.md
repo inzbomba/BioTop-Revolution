@@ -169,14 +169,6 @@ In addition to full `BionicSpec` generation, the Web UI includes a collapsible *
 - **`POST /api/ai/assistant/chat`** — submits conversation history (`messages`), language (`"pl"` / `"en"`), provider (`provider`, `model`, `effort`), and current slider values (`current_params`). For `grok_bridge`, it dispatches a request via the file bridge and returns `{"ok": true, "pending": true, "request_id": "..."}`. If a provider is unavailable or errors out, it automatically falls back to `heuristic_assistant`.
 - **`GET /api/ai/assistant/poll/{request_id}?lang=pl|en`** — polls the asynchronous result for `grok_bridge`.
 
-### How to Connect & Run the **Grok Bot (`grok_bridge`)** Bridge
-1. **Host prerequisites:** `GROK_BRIDGE_DIR` directory (default `~/bridge`) and an executable `hipernaped` command on `PATH` (or standard local bin paths).
-2. **Quota guard:** the backend checks `$GROK_BRIDGE_DIR/grok-status.json`. When `level == "critical"` (>= 90% usage), the bridge is temporarily disabled to protect SuperGrok quota.
-3. **Asynchronous flow (1–5 min):**
-   - The backend invokes `hipernaped bridge send "<prompt>" --details '{"source":"biotopo_param_assistant"}'` and receives a `request_id`.
-   - The external Grok Bot daemon processes the job and writes the JSON result to `$GROK_BRIDGE_DIR/outbox/<request_id>.json` (or `$GROK_BRIDGE_DIR/archive/<request_id>.json`).
-   - The UI / client polls `GET /api/ai/assistant/poll/{request_id}` until the suggested parameters are ready.
-4. **Grok Bot vs. SuperGrok Web:** `grok_bridge` handles conversational parameter tuning in the Parameter Assistant, whereas full 3D `BionicSpec` design in the SuperGrok web chat uses **`📋 Eksport / Import JSON`** (Section 5).
 
 ---
 

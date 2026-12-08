@@ -166,7 +166,6 @@ Rozwijana karta **`💬 Asystent parametrów (AI)`** w zakładce **✨ AI Projek
 - **Zakres dobieranych parametrów:** gabaryty `bounding_box_mm`, `material`, `bio_pattern`, `construction_mode`, `spatial_freedom`, `bionic_flair`, `optimizer_method`, `target_safety_factor`, `gravity_g`, `dynamic_factor`, `force_n`, `live_load_mass_kg`, `snow_kpa`, `wind_kpa`, `wind_dir_deg`, `primary_load_dir`, `volume_fraction`, `cortical_shell_mm`, `trabecular_porosity`, `trabecular_scale_mm`, `mesh_quality`, `nozzle_mm` oraz `flat_base_cut`.
 - **Dostępni dostawcy i model rozliczeń:**
   - `💳 Claude Code CLI (Abonament)` (`claude_cli`, domyślny) — używa Twojego lokalnego CLI Claude Code,
-  - `💳 Grok Bot — SuperGrok (Most)` (`grok_bridge`) — asynchroniczna kolejka zapytań przez katalog `GROK_BRIDGE_DIR` (domyślnie `~/bridge`) z automatycznym odpytywaniem co 5 s,
   - `🖥️ Lokalny Ollama (0 zł / Offline)` (`ollama_local`) — działa lokalnie bez kosztów API,
   - `💲 Google Gemini API`, `💲 Claude Anthropic API`, `💲 OpenAI API` — płatne API za tokeny,
   - `⚡ Asystent Offline (Reguły / Regex)` (`heuristic_assistant`) — deterministyczny tryb awaryjny działający natychmiastowo bez sieci i bez zewnętrznych modeli.
@@ -422,7 +421,7 @@ Obok optymalizacji gradientowej i zakłóceń SGLD, **Algorytm Genetyczny (GA)**
 ## 12. Rozwiązywanie problemów (FAQ)
 
 - **Strona `http://127.0.0.1:8080` nie otwiera się:**
-  Sprawdź status w terminalu `./biotop_launcher.sh status` i zajrzyj do logów `workspace/biotop.log`. W razie potrzeby uruchom `./biotop_launcher.sh restart`.
+  Sprawdź diagnostykę w terminalu `python3 start.py --doctor` i zajrzyj do logów `workspace/biotop.log`. W razie potrzeby uruchom ponownie `python3 start.py`.
 - **Obliczenia Etapu 3 trwają długo:**
   W zakładce **🧬 Bionika & Siatka** przełącz *Jakość Siatki* na **`draft` (Szkic / Szybki)** podczas eksperymentów, a na **`high`** lub **`ultra`** przełącz dopiero przed finalnym eksportem STL.
 - **Brak przycisku lub błąd eksportu `STEP` / `FreeCAD` / `Blender`:**

@@ -128,7 +128,7 @@ class BiotopoClient:
         except (httpx.ConnectError, ConnectionError) as exc:
             raise BiotopoConnectionError(
                 f"Nie można połączyć z BioTopo Studio pod {self.base_url}. "
-                "Upewnij się, że serwer działa (np. ./run_studio.sh lub ./biotop_launcher.sh start)."
+                "Upewnij się, że serwer działa (np. python3 start.py lub ./run_studio.sh)."
             ) from exc
 
         if resp.status_code >= 400:
