@@ -1,0 +1,4870 @@
+{
+  "project_name": "Domino_Krzeslo_Bionik_Max",
+  "description": "Krzesło bioniczne i ergonomiczne w pełnej skali: muszla siedziska z wodospadem i niecką, liść oparcia z podparciem lędźwi, cztery drzewa-podpory (pień → konary → gałęzie), tylne pnie przechodzą w łodygi oparcia o przekroju korzenia przyporowego, żyłkowanie liścia od spodu siedziska i na rewersie oparcia, ażury w strefach niskich naprężeń. Jedna bryła, bez podziału pod stół. Obciążenia (EN 1728 w uproszczeniu): 1300 N siedzisko, 560 N oparcie, bujanie, 300 N bok + 500 N.",
+  "bounding_box_mm": [
+    520.0,
+    570.0,
+    900.0
+  ],
+  "zones": [
+    {
+      "name": "stopa_przod_L",
+      "role": "ground_contact",
+      "shape": "box",
+      "center": [
+        200.0,
+        -228.0,
+        -442.0
+      ],
+      "radius": 11.5,
+      "hole_radius": 11.5,
+      "height": 16.0,
+      "axis": "z",
+      "rounded_mm": 5.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    },
+    {
+      "name": "stopa_przod_P",
+      "role": "ground_contact",
+      "shape": "box",
+      "center": [
+        -200.0,
+        -228.0,
+        -442.0
+      ],
+      "radius": 11.5,
+      "hole_radius": 11.5,
+      "height": 16.0,
+      "axis": "z",
+      "rounded_mm": 5.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    },
+    {
+      "name": "stopa_tyl_L",
+      "role": "ground_contact",
+      "shape": "box",
+      "center": [
+        202.0,
+        198.0,
+        -442.0
+      ],
+      "radius": 12.5,
+      "hole_radius": 12.5,
+      "height": 16.0,
+      "axis": "z",
+      "rounded_mm": 5.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    },
+    {
+      "name": "stopa_tyl_P",
+      "role": "ground_contact",
+      "shape": "box",
+      "center": [
+        -202.0,
+        198.0,
+        -442.0
+      ],
+      "radius": 12.5,
+      "hole_radius": 12.5,
+      "height": 16.0,
+      "axis": "z",
+      "rounded_mm": 5.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    },
+    {
+      "name": "LC1_siedzisko_1300N",
+      "role": "load",
+      "shape": "box",
+      "center": [
+        0.0,
+        -57.0,
+        -20.07
+      ],
+      "radius": 5.0,
+      "hole_radius": 5.0,
+      "height": 4.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -1300.0
+      ]
+    },
+    {
+      "name": "LC2_oparcie_560N",
+      "role": "load",
+      "shape": "box",
+      "center": [
+        0.0,
+        216.0,
+        300.0
+      ],
+      "radius": 5.0,
+      "hole_radius": 4.0,
+      "height": 5.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        560.0,
+        0.0
+      ]
+    },
+    {
+      "name": "LC4_bok_300N_500N",
+      "role": "load",
+      "shape": "box",
+      "center": [
+        -196.11,
+        -57.0,
+        -5.95
+      ],
+      "radius": 4.0,
+      "hole_radius": 5.0,
+      "height": 4.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        300.0,
+        0.0,
+        -500.0
+      ]
+    }
+  ],
+  "strokes": [
+    {
+      "name": "siedzisko_wstega_0",
+      "kind": "plate",
+      "points": [
+        [
+          -216.64,
+          -219.3,
+          -24.81
+        ],
+        [
+          -215.89,
+          -206.6,
+          -8.02
+        ],
+        [
+          -214.27,
+          -179.38,
+          3.01
+        ],
+        [
+          -210.5,
+          -115.86,
+          4.76
+        ],
+        [
+          -204.02,
+          -6.99,
+          1.83
+        ],
+        [
+          -198.9,
+          79.21,
+          3.27
+        ],
+        [
+          -195.29,
+          140.0,
+          7.33
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9301,
+      "mode_hint": null
+    },
+    {
+      "name": "siedzisko_wstega_1",
+      "kind": "plate",
+      "points": [
+        [
+          -190.19,
+          -231.41,
+          -25.48
+        ],
+        [
+          -189.51,
+          -218.28,
+          -8.85
+        ],
+        [
+          -188.05,
+          -190.15,
+          1.6
+        ],
+        [
+          -184.63,
+          -124.49,
+          2.36
+        ],
+        [
+          -178.78,
+          -11.94,
+          -1.76
+        ],
+        [
+          -174.14,
+          77.16,
+          -0.31
+        ],
+        [
+          -170.88,
+          140.0,
+          4.56
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9301,
+      "mode_hint": null
+    },
+    {
+      "name": "siedzisko_wstega_2",
+      "kind": "plate",
+      "points": [
+        [
+          -163.43,
+          -240.52,
+          -26.03
+        ],
+        [
+          -162.83,
+          -227.06,
+          -9.56
+        ],
+        [
+          -161.54,
+          -198.24,
+          0.38
+        ],
+        [
+          -158.55,
+          -130.97,
+          0.27
+        ],
+        [
+          -153.4,
+          -15.67,
+          -4.88
+        ],
+        [
+          -149.33,
+          75.62,
+          -3.41
+        ],
+        [
+          -146.46,
+          140.0,
+          2.16
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9301,
+      "mode_hint": null
+    },
+    {
+      "name": "siedzisko_wstega_3",
+      "kind": "plate",
+      "points": [
+        [
+          -136.43,
+          -247.04,
+          -26.49
+        ],
+        [
+          -135.93,
+          -233.36,
+          -10.15
+        ],
+        [
+          -134.84,
+          -204.04,
+          -0.65
+        ],
+        [
+          -132.29,
+          -135.62,
+          -1.49
+        ],
+        [
+          -127.94,
+          -18.33,
+          -7.51
+        ],
+        [
+          -124.49,
+          74.52,
+          -6.03
+        ],
+        [
+          -122.05,
+          140.0,
+          0.12
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9301,
+      "mode_hint": null
+    },
+    {
+      "name": "siedzisko_wstega_4",
+      "kind": "plate",
+      "points": [
+        [
+          -109.28,
+          -251.41,
+          -26.85
+        ],
+        [
+          -108.87,
+          -237.57,
+          -10.64
+        ],
+        [
+          -107.98,
+          -207.92,
+          -1.5
+        ],
+        [
+          -105.93,
+          -138.73,
+          -2.93
+        ],
+        [
+          -102.4,
+          -20.12,
+          -9.67
+        ],
+        [
+          -99.61,
+          73.78,
+          -8.18
+        ],
+        [
+          -97.64,
+          140.0,
+          -1.54
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9301,
+      "mode_hint": null
+    },
+    {
+      "name": "siedzisko_wstega_5",
+      "kind": "plate",
+      "points": [
+        [
+          -82.02,
+          -254.06,
+          -27.14
+        ],
+        [
+          -81.71,
+          -240.13,
+          -11.02
+        ],
+        [
+          -81.04,
+          -210.28,
+          -2.15
+        ],
+        [
+          -79.49,
+          -140.62,
+          -4.06
+        ],
+        [
+          -76.83,
+          -21.21,
+          -11.34
+        ],
+        [
+          -74.72,
+          73.33,
+          -9.85
+        ],
+        [
+          -73.23,
+          140.0,
+          -2.84
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9301,
+      "mode_hint": null
+    },
+    {
+      "name": "siedzisko_wstega_6",
+      "kind": "plate",
+      "points": [
+        [
+          -54.7,
+          -255.43,
+          -27.34
+        ],
+        [
+          -54.49,
+          -241.45,
+          -11.28
+        ],
+        [
+          -54.05,
+          -211.49,
+          -2.62
+        ],
+        [
+          -53.01,
+          -141.59,
+          -4.86
+        ],
+        [
+          -51.23,
+          -21.77,
+          -12.54
+        ],
+        [
+          -49.82,
+          73.1,
+          -11.05
+        ],
+        [
+          -48.82,
+          140.0,
+          -3.76
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9301,
+      "mode_hint": null
+    },
+    {
+      "name": "siedzisko_wstega_7",
+      "kind": "plate",
+      "points": [
+        [
+          -27.35,
+          -255.93,
+          -27.46
+        ],
+        [
+          -27.25,
+          -241.93,
+          -11.45
+        ],
+        [
+          -27.03,
+          -211.94,
+          -2.91
+        ],
+        [
+          -26.51,
+          -141.95,
+          -5.34
+        ],
+        [
+          -25.61,
+          -21.97,
+          -13.26
+        ],
+        [
+          -24.91,
+          73.01,
+          -11.76
+        ],
+        [
+          -24.41,
+          140.0,
+          -4.32
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9301,
+      "mode_hint": null
+    },
+    {
+      "name": "siedzisko_wstega_8",
+      "kind": "plate",
+      "points": [
+        [
+          0.0,
+          -256.0,
+          -27.5
+        ],
+        [
+          0.0,
+          -242.0,
+          -11.5
+        ],
+        [
+          0.0,
+          -212.0,
+          -3.0
+        ],
+        [
+          0.0,
+          -142.0,
+          -5.5
+        ],
+        [
+          0.0,
+          -22.0,
+          -13.5
+        ],
+        [
+          0.0,
+          73.0,
+          -12.0
+        ],
+        [
+          0.0,
+          140.0,
+          -4.5
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9301,
+      "mode_hint": null
+    },
+    {
+      "name": "siedzisko_wstega_9",
+      "kind": "plate",
+      "points": [
+        [
+          27.35,
+          -255.93,
+          -27.46
+        ],
+        [
+          27.25,
+          -241.93,
+          -11.45
+        ],
+        [
+          27.03,
+          -211.94,
+          -2.91
+        ],
+        [
+          26.51,
+          -141.95,
+          -5.34
+        ],
+        [
+          25.61,
+          -21.97,
+          -13.26
+        ],
+        [
+          24.91,
+          73.01,
+          -11.76
+        ],
+        [
+          24.41,
+          140.0,
+          -4.32
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9301,
+      "mode_hint": null
+    },
+    {
+      "name": "siedzisko_wstega_10",
+      "kind": "plate",
+      "points": [
+        [
+          54.7,
+          -255.43,
+          -27.34
+        ],
+        [
+          54.49,
+          -241.45,
+          -11.28
+        ],
+        [
+          54.05,
+          -211.49,
+          -2.62
+        ],
+        [
+          53.01,
+          -141.59,
+          -4.86
+        ],
+        [
+          51.23,
+          -21.77,
+          -12.54
+        ],
+        [
+          49.82,
+          73.1,
+          -11.05
+        ],
+        [
+          48.82,
+          140.0,
+          -3.76
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9301,
+      "mode_hint": null
+    },
+    {
+      "name": "siedzisko_wstega_11",
+      "kind": "plate",
+      "points": [
+        [
+          82.02,
+          -254.06,
+          -27.14
+        ],
+        [
+          81.71,
+          -240.13,
+          -11.02
+        ],
+        [
+          81.04,
+          -210.28,
+          -2.15
+        ],
+        [
+          79.49,
+          -140.62,
+          -4.06
+        ],
+        [
+          76.83,
+          -21.21,
+          -11.34
+        ],
+        [
+          74.72,
+          73.33,
+          -9.85
+        ],
+        [
+          73.23,
+          140.0,
+          -2.84
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9301,
+      "mode_hint": null
+    },
+    {
+      "name": "siedzisko_wstega_12",
+      "kind": "plate",
+      "points": [
+        [
+          109.28,
+          -251.41,
+          -26.85
+        ],
+        [
+          108.87,
+          -237.57,
+          -10.64
+        ],
+        [
+          107.98,
+          -207.92,
+          -1.5
+        ],
+        [
+          105.93,
+          -138.73,
+          -2.93
+        ],
+        [
+          102.4,
+          -20.12,
+          -9.67
+        ],
+        [
+          99.61,
+          73.78,
+          -8.18
+        ],
+        [
+          97.64,
+          140.0,
+          -1.54
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9301,
+      "mode_hint": null
+    },
+    {
+      "name": "siedzisko_wstega_13",
+      "kind": "plate",
+      "points": [
+        [
+          136.43,
+          -247.04,
+          -26.49
+        ],
+        [
+          135.93,
+          -233.36,
+          -10.15
+        ],
+        [
+          134.84,
+          -204.04,
+          -0.65
+        ],
+        [
+          132.29,
+          -135.62,
+          -1.49
+        ],
+        [
+          127.94,
+          -18.33,
+          -7.51
+        ],
+        [
+          124.49,
+          74.52,
+          -6.03
+        ],
+        [
+          122.05,
+          140.0,
+          0.12
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9301,
+      "mode_hint": null
+    },
+    {
+      "name": "siedzisko_wstega_14",
+      "kind": "plate",
+      "points": [
+        [
+          163.43,
+          -240.52,
+          -26.03
+        ],
+        [
+          162.83,
+          -227.06,
+          -9.56
+        ],
+        [
+          161.54,
+          -198.24,
+          0.38
+        ],
+        [
+          158.55,
+          -130.97,
+          0.27
+        ],
+        [
+          153.4,
+          -15.67,
+          -4.88
+        ],
+        [
+          149.33,
+          75.62,
+          -3.41
+        ],
+        [
+          146.46,
+          140.0,
+          2.16
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9301,
+      "mode_hint": null
+    },
+    {
+      "name": "siedzisko_wstega_15",
+      "kind": "plate",
+      "points": [
+        [
+          190.19,
+          -231.41,
+          -25.48
+        ],
+        [
+          189.51,
+          -218.28,
+          -8.85
+        ],
+        [
+          188.05,
+          -190.15,
+          1.6
+        ],
+        [
+          184.63,
+          -124.49,
+          2.36
+        ],
+        [
+          178.78,
+          -11.94,
+          -1.76
+        ],
+        [
+          174.14,
+          77.16,
+          -0.31
+        ],
+        [
+          170.88,
+          140.0,
+          4.56
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9301,
+      "mode_hint": null
+    },
+    {
+      "name": "siedzisko_wstega_16",
+      "kind": "plate",
+      "points": [
+        [
+          216.64,
+          -219.3,
+          -24.81
+        ],
+        [
+          215.89,
+          -206.6,
+          -8.02
+        ],
+        [
+          214.27,
+          -179.38,
+          3.01
+        ],
+        [
+          210.5,
+          -115.86,
+          4.76
+        ],
+        [
+          204.02,
+          -6.99,
+          1.83
+        ],
+        [
+          198.9,
+          79.21,
+          3.27
+        ],
+        [
+          195.29,
+          140.0,
+          7.33
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9301,
+      "mode_hint": null
+    },
+    {
+      "name": "oparcie_wstega_0",
+      "kind": "plate",
+      "points": [
+        [
+          -77.12,
+          167.8,
+          192.0
+        ],
+        [
+          -75.4,
+          170.56,
+          207.0
+        ],
+        [
+          -73.68,
+          174.89,
+          222.0
+        ],
+        [
+          -71.96,
+          180.64,
+          237.0
+        ],
+        [
+          -70.24,
+          187.21,
+          252.0
+        ],
+        [
+          -68.52,
+          193.89,
+          267.0
+        ],
+        [
+          -66.81,
+          200.11,
+          282.0
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9571,
+      "mode_hint": null
+    },
+    {
+      "name": "oparcie_wstega_1",
+      "kind": "plate",
+      "points": [
+        [
+          -53.22,
+          167.25,
+          168.39
+        ],
+        [
+          -51.42,
+          169.26,
+          191.96
+        ],
+        [
+          -49.62,
+          174.18,
+          215.52
+        ],
+        [
+          -47.82,
+          182.78,
+          239.09
+        ],
+        [
+          -46.01,
+          193.15,
+          262.65
+        ],
+        [
+          -44.21,
+          202.81,
+          286.21
+        ],
+        [
+          -42.41,
+          210.79,
+          309.78
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9571,
+      "mode_hint": null
+    },
+    {
+      "name": "oparcie_wstega_2",
+      "kind": "plate",
+      "points": [
+        [
+          -27.1,
+          167.43,
+          155.57
+        ],
+        [
+          -26.01,
+          169.28,
+          184.05
+        ],
+        [
+          -24.92,
+          174.17,
+          212.53
+        ],
+        [
+          -23.83,
+          184.36,
+          241.01
+        ],
+        [
+          -22.75,
+          196.8,
+          269.49
+        ],
+        [
+          -21.66,
+          207.62,
+          297.96
+        ],
+        [
+          -20.57,
+          216.19,
+          326.44
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9571,
+      "mode_hint": null
+    },
+    {
+      "name": "oparcie_wstega_3",
+      "kind": "plate",
+      "points": [
+        [
+          0.0,
+          167.51,
+          152.0
+        ],
+        [
+          0.0,
+          169.4,
+          182.0
+        ],
+        [
+          0.0,
+          174.3,
+          212.0
+        ],
+        [
+          0.0,
+          185.03,
+          242.0
+        ],
+        [
+          0.0,
+          198.08,
+          272.0
+        ],
+        [
+          0.0,
+          209.15,
+          302.0
+        ],
+        [
+          0.0,
+          217.88,
+          332.0
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9571,
+      "mode_hint": null
+    },
+    {
+      "name": "oparcie_wstega_4",
+      "kind": "plate",
+      "points": [
+        [
+          27.1,
+          167.43,
+          155.57
+        ],
+        [
+          26.01,
+          169.28,
+          184.05
+        ],
+        [
+          24.92,
+          174.17,
+          212.53
+        ],
+        [
+          23.83,
+          184.36,
+          241.01
+        ],
+        [
+          22.75,
+          196.8,
+          269.49
+        ],
+        [
+          21.66,
+          207.62,
+          297.96
+        ],
+        [
+          20.57,
+          216.19,
+          326.44
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9571,
+      "mode_hint": null
+    },
+    {
+      "name": "oparcie_wstega_5",
+      "kind": "plate",
+      "points": [
+        [
+          53.22,
+          167.25,
+          168.39
+        ],
+        [
+          51.42,
+          169.26,
+          191.96
+        ],
+        [
+          49.62,
+          174.18,
+          215.52
+        ],
+        [
+          47.82,
+          182.78,
+          239.09
+        ],
+        [
+          46.01,
+          193.15,
+          262.65
+        ],
+        [
+          44.21,
+          202.81,
+          286.21
+        ],
+        [
+          42.41,
+          210.79,
+          309.78
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9571,
+      "mode_hint": null
+    },
+    {
+      "name": "oparcie_wstega_6",
+      "kind": "plate",
+      "points": [
+        [
+          77.12,
+          167.8,
+          192.0
+        ],
+        [
+          75.4,
+          170.56,
+          207.0
+        ],
+        [
+          73.68,
+          174.89,
+          222.0
+        ],
+        [
+          71.96,
+          180.64,
+          237.0
+        ],
+        [
+          70.24,
+          187.21,
+          252.0
+        ],
+        [
+          68.52,
+          193.89,
+          267.0
+        ],
+        [
+          66.81,
+          200.11,
+          282.0
+        ]
+      ],
+      "radius_start": 20.0,
+      "radius_end": 20.0,
+      "flatten_z": 0.125,
+      "flatten_y": 0.9571,
+      "mode_hint": null
+    },
+    {
+      "name": "pien_przod_L",
+      "kind": "spine",
+      "points": [
+        [
+          200.0,
+          -228.0,
+          -447.0
+        ],
+        [
+          193.0,
+          -222.0,
+          -355.0
+        ],
+        [
+          176.0,
+          -212.0,
+          -260.0
+        ]
+      ],
+      "radius_start": 10.0,
+      "radius_end": 14.63,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "nasada_przod_L",
+      "kind": "spine",
+      "points": [
+        [
+          200.0,
+          -228.0,
+          -447.0
+        ],
+        [
+          194.32,
+          -223.13,
+          -372.37
+        ]
+      ],
+      "radius_start": 10.64,
+      "radius_end": 8.44,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "nasada_tyl_L",
+      "kind": "spine",
+      "points": [
+        [
+          202.0,
+          198.0,
+          -447.0
+        ],
+        [
+          199.44,
+          193.52,
+          -372.18
+        ]
+      ],
+      "radius_start": 12.12,
+      "radius_end": 8.97,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_przod_L",
+      "kind": "spine",
+      "points": [
+        [
+          176.82,
+          -212.57,
+          -264.49
+        ],
+        [
+          163.88,
+          -203.55,
+          -193.57
+        ]
+      ],
+      "radius_start": 5.52,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_przod_ae_L",
+      "kind": "spine",
+      "points": [
+        [
+          177.66,
+          -212.34,
+          -263.78
+        ],
+        [
+          147.91,
+          -206.23,
+          -196.14
+        ]
+      ],
+      "radius_start": 6.79,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_przod_be_L",
+      "kind": "spine",
+      "points": [
+        [
+          176.6,
+          -213.3,
+          -263.89
+        ],
+        [
+          165.84,
+          -190.09,
+          -194.3
+        ]
+      ],
+      "radius_start": 6.79,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "konar_przod_czolo_L",
+      "kind": "spine",
+      "points": [
+        [
+          176.0,
+          -212.0,
+          -260.0
+        ],
+        [
+          146.47,
+          -219.5,
+          -194.19
+        ],
+        [
+          113.0,
+          -228.0,
+          -125.0
+        ]
+      ],
+      "radius_start": 13.08,
+      "radius_end": 10.67,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_przod_czolo0_L",
+      "kind": "spine",
+      "points": [
+        [
+          113.0,
+          -228.0,
+          -125.0
+        ],
+        [
+          93.53,
+          -235.6,
+          -72.03
+        ],
+        [
+          72.0,
+          -244.0,
+          -24.1
+        ]
+      ],
+      "radius_start": 6.81,
+      "radius_end": 7.22,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_przod_czolo1_L",
+      "kind": "spine",
+      "points": [
+        [
+          113.0,
+          -228.0,
+          -125.0
+        ],
+        [
+          88.78,
+          -199.03,
+          -66.23
+        ],
+        [
+          62.0,
+          -167.0,
+          -13.05
+        ]
+      ],
+      "radius_start": 6.5,
+      "radius_end": 6.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_przod_czolo_L",
+      "kind": "spine",
+      "points": [
+        [
+          114.49,
+          -228.64,
+          -128.43
+        ],
+        [
+          88.81,
+          -217.56,
+          -69.34
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "konar_przod_bok_L",
+      "kind": "spine",
+      "points": [
+        [
+          176.0,
+          -212.0,
+          -260.0
+        ],
+        [
+          181.62,
+          -189.5,
+          -195.65
+        ],
+        [
+          188.0,
+          -164.0,
+          -128.0
+        ]
+      ],
+      "radius_start": 9.27,
+      "radius_end": 12.22,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_przod_bok0_L",
+      "kind": "spine",
+      "points": [
+        [
+          188.0,
+          -164.0,
+          -128.0
+        ],
+        [
+          193.91,
+          -147.85,
+          -63.78
+        ],
+        [
+          200.45,
+          -130.0,
+          -5.67
+        ]
+      ],
+      "radius_start": 11.26,
+      "radius_end": 9.34,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_przod_bok1_L",
+      "kind": "spine",
+      "points": [
+        [
+          188.0,
+          -164.0,
+          -128.0
+        ],
+        [
+          191.57,
+          -108.43,
+          -64.88
+        ],
+        [
+          195.52,
+          -47.0,
+          -7.77
+        ]
+      ],
+      "radius_start": 7.55,
+      "radius_end": 6.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_przod_bok_L",
+      "kind": "spine",
+      "points": [
+        [
+          187.69,
+          -166.03,
+          -131.2
+        ],
+        [
+          193.67,
+          -126.59,
+          -69.1
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "konar_przod_srodek_L",
+      "kind": "spine",
+      "points": [
+        [
+          176.0,
+          -212.0,
+          -260.0
+        ],
+        [
+          151.62,
+          -194.19,
+          -198.57
+        ],
+        [
+          124.0,
+          -174.0,
+          -134.0
+        ]
+      ],
+      "radius_start": 9.48,
+      "radius_end": 8.61,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_przod_srodek0_L",
+      "kind": "spine",
+      "points": [
+        [
+          124.0,
+          -174.0,
+          -134.0
+        ],
+        [
+          68.9,
+          -149.3,
+          -72.06
+        ],
+        [
+          8.0,
+          -122.0,
+          -16.02
+        ]
+      ],
+      "radius_start": 7.79,
+      "radius_end": 7.79,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_przod_srodek1_L",
+      "kind": "spine",
+      "points": [
+        [
+          124.0,
+          -174.0,
+          -134.0
+        ],
+        [
+          104.05,
+          -126.5,
+          -72.64
+        ],
+        [
+          82.0,
+          -74.0,
+          -17.12
+        ]
+      ],
+      "radius_start": 7.79,
+      "radius_end": 7.79,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_przod_srodek_L",
+      "kind": "spine",
+      "points": [
+        [
+          125.87,
+          -175.85,
+          -136.74
+        ],
+        [
+          89.64,
+          -139.87,
+          -83.46
+        ]
+      ],
+      "radius_start": 6.23,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "pien_tyl_L",
+      "kind": "spine",
+      "points": [
+        [
+          202.0,
+          198.0,
+          -447.0
+        ],
+        [
+          198.0,
+          191.0,
+          -330.0
+        ],
+        [
+          190.0,
+          170.0,
+          -215.0
+        ]
+      ],
+      "radius_start": 10.0,
+      "radius_end": 15.36,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "konar_tyl_L",
+      "kind": "spine",
+      "points": [
+        [
+          190.0,
+          170.0,
+          -215.0
+        ],
+        [
+          178.28,
+          137.19,
+          -168.69
+        ],
+        [
+          165.0,
+          100.0,
+          -120.0
+        ]
+      ],
+      "radius_start": 9.0,
+      "radius_end": 9.9,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_tyl_0_L",
+      "kind": "spine",
+      "points": [
+        [
+          165.0,
+          100.0,
+          -120.0
+        ],
+        [
+          177.52,
+          63.43,
+          -61.43
+        ],
+        [
+          191.36,
+          23.0,
+          -8.45
+        ]
+      ],
+      "radius_start": 6.5,
+      "radius_end": 9.28,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_tyl_1_L",
+      "kind": "spine",
+      "points": [
+        [
+          165.0,
+          100.0,
+          -120.0
+        ],
+        [
+          124.62,
+          72.92,
+          -67.11
+        ],
+        [
+          80.0,
+          43.0,
+          -19.26
+        ]
+      ],
+      "radius_start": 8.07,
+      "radius_end": 8.36,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_tyl_plecy_L",
+      "kind": "spine",
+      "points": [
+        [
+          182.0,
+          164.0,
+          -185.0
+        ],
+        [
+          132.6,
+          148.8,
+          -94.52
+        ],
+        [
+          78.0,
+          132.0,
+          -12.66
+        ]
+      ],
+      "radius_start": 6.5,
+      "radius_end": 6.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "konar_tyl_srodek_L",
+      "kind": "spine",
+      "points": [
+        [
+          190.0,
+          170.0,
+          -215.0
+        ],
+        [
+          160.94,
+          146.56,
+          -167.71
+        ],
+        [
+          128.0,
+          120.0,
+          -118.0
+        ]
+      ],
+      "radius_start": 8.71,
+      "radius_end": 8.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_tyl_srodek0_L",
+      "kind": "spine",
+      "points": [
+        [
+          128.0,
+          120.0,
+          -118.0
+        ],
+        [
+          71.95,
+          109.55,
+          -65.69
+        ],
+        [
+          10.0,
+          98.0,
+          -18.37
+        ]
+      ],
+      "radius_start": 7.79,
+      "radius_end": 7.79,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_tyl_srodek1_L",
+      "kind": "spine",
+      "points": [
+        [
+          128.0,
+          120.0,
+          -118.0
+        ],
+        [
+          79.55,
+          71.55,
+          -67.5
+        ],
+        [
+          26.0,
+          18.0,
+          -21.82
+        ]
+      ],
+      "radius_start": 7.79,
+      "radius_end": 7.79,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_tyl_srodek_L",
+      "kind": "spine",
+      "points": [
+        [
+          130.64,
+          121.42,
+          -120.34
+        ],
+        [
+          79.45,
+          93.79,
+          -74.93
+        ]
+      ],
+      "radius_start": 6.23,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_tyl_ce_L",
+      "kind": "spine",
+      "points": [
+        [
+          191.6,
+          172.23,
+          -218.56
+        ],
+        [
+          165.09,
+          135.24,
+          -159.58
+        ]
+      ],
+      "radius_start": 7.38,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_tyl_konar_L",
+      "kind": "spine",
+      "points": [
+        [
+          165.81,
+          102.08,
+          -123.08
+        ],
+        [
+          155.16,
+          74.86,
+          -82.77
+        ]
+      ],
+      "radius_start": 5.92,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_tyl_L",
+      "kind": "spine",
+      "points": [
+        [
+          190.51,
+          171.79,
+          -219.64
+        ],
+        [
+          182.8,
+          144.95,
+          -150.03
+        ]
+      ],
+      "radius_start": 6.0,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "lodyga_dolna_L",
+      "kind": "spine",
+      "points": [
+        [
+          190.0,
+          170.0,
+          -215.0
+        ],
+        [
+          191.0,
+          163.0,
+          -102.78
+        ],
+        [
+          192.0,
+          148.0,
+          5.44
+        ]
+      ],
+      "radius_start": 11.4,
+      "radius_end": 16.2,
+      "flatten_z": 1.0,
+      "flatten_y": 1.7,
+      "mode_hint": null
+    },
+    {
+      "name": "lodyga_przypora_L",
+      "kind": "spine",
+      "points": [
+        [
+          192.0,
+          158.13,
+          -4.56
+        ],
+        [
+          191.63,
+          168.55,
+          90.0
+        ],
+        [
+          200.45,
+          178.05,
+          200.0
+        ],
+        [
+          195.02,
+          209.45,
+          290.0
+        ]
+      ],
+      "radius_start": 14.4,
+      "radius_end": 10.0,
+      "flatten_z": 1.0,
+      "flatten_y": 2.5,
+      "mode_hint": null
+    },
+    {
+      "name": "lodyga_gorna_L",
+      "kind": "spine",
+      "points": [
+        [
+          198.22,
+          189.98,
+          266.0
+        ],
+        [
+          184.27,
+          214.23,
+          340.0
+        ],
+        [
+          159.67,
+          226.52,
+          382.79
+        ]
+      ],
+      "radius_start": 9.2,
+      "radius_end": 7.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "zylka_oparcia_0_L",
+      "kind": "spine",
+      "points": [
+        [
+          89.91,
+          170.09,
+          175.0
+        ],
+        [
+          46.75,
+          176.47,
+          204.5
+        ],
+        [
+          0.0,
+          181.06,
+          218.0
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.3,
+      "mode_hint": null
+    },
+    {
+      "name": "zylka_oparcia_1_L",
+      "kind": "spine",
+      "points": [
+        [
+          82.98,
+          185.91,
+          240.0
+        ],
+        [
+          43.15,
+          202.99,
+          274.0
+        ],
+        [
+          0.0,
+          210.82,
+          292.0
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.3,
+      "mode_hint": null
+    },
+    {
+      "name": "obrecz_poduszki_L",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          173.8,
+          151.0
+        ],
+        [
+          47.21,
+          173.55,
+          159.71
+        ],
+        [
+          85.11,
+          173.14,
+          185.1
+        ],
+        [
+          73.96,
+          209.37,
+          289.75
+        ],
+        [
+          38.0,
+          221.06,
+          320.5
+        ],
+        [
+          0.0,
+          225.27,
+          333.0
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 6.12,
+      "flatten_z": 1.0,
+      "flatten_y": 1.3,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_0_L",
+      "kind": "spine",
+      "points": [
+        [
+          52.84,
+          242.22,
+          417.78
+        ],
+        [
+          50.71,
+          233.28,
+          381.51
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_1_L",
+      "kind": "spine",
+      "points": [
+        [
+          50.71,
+          234.16,
+          381.51
+        ],
+        [
+          67.09,
+          229.96,
+          368.13
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_2_L",
+      "kind": "spine",
+      "points": [
+        [
+          101.11,
+          236.09,
+          405.64
+        ],
+        [
+          67.09,
+          229.27,
+          368.13
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_3_L",
+      "kind": "spine",
+      "points": [
+        [
+          33.13,
+          166.41,
+          115.76
+        ],
+        [
+          24.35,
+          171.27,
+          152.8
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_4_L",
+      "kind": "spine",
+      "points": [
+        [
+          199.78,
+          174.74,
+          247.98
+        ],
+        [
+          149.01,
+          179.67,
+          241.17
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_5_L",
+      "kind": "spine",
+      "points": [
+        [
+          200.69,
+          160.44,
+          208.19
+        ],
+        [
+          150.85,
+          171.92,
+          221.31
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_6_L",
+      "kind": "spine",
+      "points": [
+        [
+          149.01,
+          180.01,
+          241.17
+        ],
+        [
+          150.85,
+          172.16,
+          221.31
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_7_L",
+      "kind": "spine",
+      "points": [
+        [
+          189.48,
+          203.01,
+          318.91
+        ],
+        [
+          149.0,
+          203.61,
+          302.73
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_8_L",
+      "kind": "spine",
+      "points": [
+        [
+          197.08,
+          188.66,
+          275.66
+        ],
+        [
+          157.51,
+          195.85,
+          278.07
+        ]
+      ],
+      "radius_start": 6.69,
+      "radius_end": 6.69,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_9_L",
+      "kind": "spine",
+      "points": [
+        [
+          157.51,
+          194.36,
+          278.07
+        ],
+        [
+          149.0,
+          204.36,
+          302.73
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_10_L",
+      "kind": "spine",
+      "points": [
+        [
+          144.2,
+          183.56,
+          247.68
+        ],
+        [
+          149.01,
+          180.12,
+          241.17
+        ]
+      ],
+      "radius_start": 5.56,
+      "radius_end": 5.56,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_11_L",
+      "kind": "spine",
+      "points": [
+        [
+          144.2,
+          183.33,
+          247.68
+        ],
+        [
+          157.51,
+          194.6,
+          278.07
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_12_L",
+      "kind": "spine",
+      "points": [
+        [
+          136.59,
+          208.03,
+          307.96
+        ],
+        [
+          129.68,
+          218.6,
+          343.08
+        ]
+      ],
+      "radius_start": 5.55,
+      "radius_end": 5.55,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_13_L",
+      "kind": "spine",
+      "points": [
+        [
+          136.59,
+          208.86,
+          307.96
+        ],
+        [
+          78.3,
+          206.32,
+          281.82
+        ]
+      ],
+      "radius_start": 6.15,
+      "radius_end": 6.96,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_14_L",
+      "kind": "spine",
+      "points": [
+        [
+          129.68,
+          218.34,
+          343.08
+        ],
+        [
+          120.87,
+          221.43,
+          351.33
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_15_L",
+      "kind": "spine",
+      "points": [
+        [
+          120.87,
+          222.27,
+          351.33
+        ],
+        [
+          75.11,
+          223.94,
+          341.44
+        ]
+      ],
+      "radius_start": 6.03,
+      "radius_end": 6.24,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_16_L",
+      "kind": "spine",
+      "points": [
+        [
+          52.61,
+          217.25,
+          309.92
+        ],
+        [
+          75.11,
+          224.25,
+          341.44
+        ]
+      ],
+      "radius_start": 6.81,
+      "radius_end": 6.41,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_17_L",
+      "kind": "spine",
+      "points": [
+        [
+          180.42,
+          213.26,
+          353.51
+        ],
+        [
+          129.68,
+          217.56,
+          343.08
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_18_L",
+      "kind": "spine",
+      "points": [
+        [
+          149.0,
+          204.64,
+          302.73
+        ],
+        [
+          136.59,
+          207.86,
+          307.96
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_19_L",
+      "kind": "spine",
+      "points": [
+        [
+          144.2,
+          184.64,
+          247.68
+        ],
+        [
+          81.46,
+          194.67,
+          253.72
+        ]
+      ],
+      "radius_start": 6.38,
+      "radius_end": 7.34,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_20_L",
+      "kind": "spine",
+      "points": [
+        [
+          130.84,
+          230.29,
+          394.8
+        ],
+        [
+          120.87,
+          220.51,
+          351.33
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_21_L",
+      "kind": "spine",
+      "points": [
+        [
+          67.09,
+          230.58,
+          368.13
+        ],
+        [
+          75.11,
+          223.29,
+          341.44
+        ]
+      ],
+      "radius_start": 5.67,
+      "radius_end": 5.67,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_22_L",
+      "kind": "spine",
+      "points": [
+        [
+          50.71,
+          234.86,
+          381.51
+        ],
+        [
+          0.0,
+          233.81,
+          372.14
+        ]
+      ],
+      "radius_start": 5.83,
+      "radius_end": 5.97,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_23_L",
+      "kind": "spine",
+      "points": [
+        [
+          69.33,
+          166.35,
+          124.83
+        ],
+        [
+          53.86,
+          170.92,
+          162.59
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_24_L",
+      "kind": "spine",
+      "points": [
+        [
+          156.04,
+          161.97,
+          168.81
+        ],
+        [
+          140.46,
+          168.05,
+          202.96
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_25_L",
+      "kind": "spine",
+      "points": [
+        [
+          140.46,
+          169.85,
+          202.96
+        ],
+        [
+          86.89,
+          175.72,
+          205.27
+        ]
+      ],
+      "radius_start": 6.54,
+      "radius_end": 6.54,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_26_L",
+      "kind": "spine",
+      "points": [
+        [
+          117.01,
+          165.08,
+          145.4
+        ],
+        [
+          81.68,
+          170.6,
+          181.87
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_27_L",
+      "kind": "spine",
+      "points": [
+        [
+          150.85,
+          171.8,
+          221.31
+        ],
+        [
+          140.46,
+          168.29,
+          202.96
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_28_L",
+      "kind": "spine",
+      "points": [
+        [
+          56.0,
+          165.8,
+          118.27
+        ],
+        [
+          48.0,
+          170.7,
+          157.96
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "rant_boczny_L",
+      "kind": "spine",
+      "points": [
+        [
+          204.73,
+          -202.0,
+          -10.59
+        ],
+        [
+          201.76,
+          -152.0,
+          -2.94
+        ],
+        [
+          197.6,
+          -82.0,
+          -3.48
+        ],
+        [
+          192.25,
+          8.0,
+          -5.51
+        ],
+        [
+          187.49,
+          88.0,
+          -3.68
+        ],
+        [
+          184.64,
+          136.0,
+          -0.25
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "nerw_boczny_0_L",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          98.0,
+          -15.22
+        ],
+        [
+          80.0,
+          43.0,
+          -16.2
+        ],
+        [
+          193.44,
+          -12.0,
+          -5.35
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "nerw_boczny_1_L",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          -12.0,
+          -19.36
+        ],
+        [
+          82.0,
+          -74.0,
+          -14.06
+        ],
+        [
+          200.45,
+          -130.0,
+          -2.13
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "nerw_boczny_2_L",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          -122.0,
+          -12.85
+        ],
+        [
+          62.0,
+          -167.0,
+          -9.99
+        ],
+        [
+          150.0,
+          -228.0,
+          -14.73
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "pien_przod_P",
+      "kind": "spine",
+      "points": [
+        [
+          -200.0,
+          -228.0,
+          -447.0
+        ],
+        [
+          -193.0,
+          -222.0,
+          -355.0
+        ],
+        [
+          -176.0,
+          -212.0,
+          -260.0
+        ]
+      ],
+      "radius_start": 10.0,
+      "radius_end": 14.63,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "nasada_przod_P",
+      "kind": "spine",
+      "points": [
+        [
+          -200.0,
+          -228.0,
+          -447.0
+        ],
+        [
+          -194.32,
+          -223.13,
+          -372.37
+        ]
+      ],
+      "radius_start": 10.64,
+      "radius_end": 8.44,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "nasada_tyl_P",
+      "kind": "spine",
+      "points": [
+        [
+          -202.0,
+          198.0,
+          -447.0
+        ],
+        [
+          -199.44,
+          193.52,
+          -372.18
+        ]
+      ],
+      "radius_start": 12.12,
+      "radius_end": 8.97,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_przod_P",
+      "kind": "spine",
+      "points": [
+        [
+          -176.82,
+          -212.57,
+          -264.49
+        ],
+        [
+          -163.88,
+          -203.55,
+          -193.57
+        ]
+      ],
+      "radius_start": 5.52,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_przod_ae_P",
+      "kind": "spine",
+      "points": [
+        [
+          -177.66,
+          -212.34,
+          -263.78
+        ],
+        [
+          -147.91,
+          -206.23,
+          -196.14
+        ]
+      ],
+      "radius_start": 6.79,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_przod_be_P",
+      "kind": "spine",
+      "points": [
+        [
+          -176.6,
+          -213.3,
+          -263.89
+        ],
+        [
+          -165.84,
+          -190.09,
+          -194.3
+        ]
+      ],
+      "radius_start": 6.79,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "konar_przod_czolo_P",
+      "kind": "spine",
+      "points": [
+        [
+          -176.0,
+          -212.0,
+          -260.0
+        ],
+        [
+          -146.47,
+          -219.5,
+          -194.19
+        ],
+        [
+          -113.0,
+          -228.0,
+          -125.0
+        ]
+      ],
+      "radius_start": 13.08,
+      "radius_end": 10.67,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_przod_czolo0_P",
+      "kind": "spine",
+      "points": [
+        [
+          -113.0,
+          -228.0,
+          -125.0
+        ],
+        [
+          -93.53,
+          -235.6,
+          -72.03
+        ],
+        [
+          -72.0,
+          -244.0,
+          -24.1
+        ]
+      ],
+      "radius_start": 6.81,
+      "radius_end": 7.22,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_przod_czolo1_P",
+      "kind": "spine",
+      "points": [
+        [
+          -113.0,
+          -228.0,
+          -125.0
+        ],
+        [
+          -88.78,
+          -199.03,
+          -66.23
+        ],
+        [
+          -62.0,
+          -167.0,
+          -13.05
+        ]
+      ],
+      "radius_start": 6.5,
+      "radius_end": 6.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_przod_czolo_P",
+      "kind": "spine",
+      "points": [
+        [
+          -114.49,
+          -228.64,
+          -128.43
+        ],
+        [
+          -88.81,
+          -217.56,
+          -69.34
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "konar_przod_bok_P",
+      "kind": "spine",
+      "points": [
+        [
+          -176.0,
+          -212.0,
+          -260.0
+        ],
+        [
+          -181.62,
+          -189.5,
+          -195.65
+        ],
+        [
+          -188.0,
+          -164.0,
+          -128.0
+        ]
+      ],
+      "radius_start": 9.27,
+      "radius_end": 12.22,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_przod_bok0_P",
+      "kind": "spine",
+      "points": [
+        [
+          -188.0,
+          -164.0,
+          -128.0
+        ],
+        [
+          -193.91,
+          -147.85,
+          -63.78
+        ],
+        [
+          -200.45,
+          -130.0,
+          -5.67
+        ]
+      ],
+      "radius_start": 11.26,
+      "radius_end": 9.34,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_przod_bok1_P",
+      "kind": "spine",
+      "points": [
+        [
+          -188.0,
+          -164.0,
+          -128.0
+        ],
+        [
+          -191.57,
+          -108.43,
+          -64.88
+        ],
+        [
+          -195.52,
+          -47.0,
+          -7.77
+        ]
+      ],
+      "radius_start": 7.55,
+      "radius_end": 6.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_przod_bok_P",
+      "kind": "spine",
+      "points": [
+        [
+          -187.69,
+          -166.03,
+          -131.2
+        ],
+        [
+          -193.67,
+          -126.59,
+          -69.1
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "konar_przod_srodek_P",
+      "kind": "spine",
+      "points": [
+        [
+          -176.0,
+          -212.0,
+          -260.0
+        ],
+        [
+          -151.62,
+          -194.19,
+          -198.57
+        ],
+        [
+          -124.0,
+          -174.0,
+          -134.0
+        ]
+      ],
+      "radius_start": 9.48,
+      "radius_end": 8.61,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_przod_srodek0_P",
+      "kind": "spine",
+      "points": [
+        [
+          -124.0,
+          -174.0,
+          -134.0
+        ],
+        [
+          -68.9,
+          -149.3,
+          -72.06
+        ],
+        [
+          -8.0,
+          -122.0,
+          -16.02
+        ]
+      ],
+      "radius_start": 7.79,
+      "radius_end": 7.79,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_przod_srodek1_P",
+      "kind": "spine",
+      "points": [
+        [
+          -124.0,
+          -174.0,
+          -134.0
+        ],
+        [
+          -104.05,
+          -126.5,
+          -72.64
+        ],
+        [
+          -82.0,
+          -74.0,
+          -17.12
+        ]
+      ],
+      "radius_start": 7.79,
+      "radius_end": 7.79,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_przod_srodek_P",
+      "kind": "spine",
+      "points": [
+        [
+          -125.87,
+          -175.85,
+          -136.74
+        ],
+        [
+          -89.64,
+          -139.87,
+          -83.46
+        ]
+      ],
+      "radius_start": 6.23,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "pien_tyl_P",
+      "kind": "spine",
+      "points": [
+        [
+          -202.0,
+          198.0,
+          -447.0
+        ],
+        [
+          -198.0,
+          191.0,
+          -330.0
+        ],
+        [
+          -190.0,
+          170.0,
+          -215.0
+        ]
+      ],
+      "radius_start": 10.0,
+      "radius_end": 15.36,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "konar_tyl_P",
+      "kind": "spine",
+      "points": [
+        [
+          -190.0,
+          170.0,
+          -215.0
+        ],
+        [
+          -178.28,
+          137.19,
+          -168.69
+        ],
+        [
+          -165.0,
+          100.0,
+          -120.0
+        ]
+      ],
+      "radius_start": 9.0,
+      "radius_end": 9.9,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_tyl_0_P",
+      "kind": "spine",
+      "points": [
+        [
+          -165.0,
+          100.0,
+          -120.0
+        ],
+        [
+          -177.52,
+          63.43,
+          -61.43
+        ],
+        [
+          -191.36,
+          23.0,
+          -8.45
+        ]
+      ],
+      "radius_start": 6.5,
+      "radius_end": 9.28,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_tyl_1_P",
+      "kind": "spine",
+      "points": [
+        [
+          -165.0,
+          100.0,
+          -120.0
+        ],
+        [
+          -124.62,
+          72.92,
+          -67.11
+        ],
+        [
+          -80.0,
+          43.0,
+          -19.26
+        ]
+      ],
+      "radius_start": 8.07,
+      "radius_end": 8.36,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_tyl_plecy_P",
+      "kind": "spine",
+      "points": [
+        [
+          -182.0,
+          164.0,
+          -185.0
+        ],
+        [
+          -132.6,
+          148.8,
+          -94.52
+        ],
+        [
+          -78.0,
+          132.0,
+          -12.66
+        ]
+      ],
+      "radius_start": 6.5,
+      "radius_end": 6.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "konar_tyl_srodek_P",
+      "kind": "spine",
+      "points": [
+        [
+          -190.0,
+          170.0,
+          -215.0
+        ],
+        [
+          -160.94,
+          146.56,
+          -167.71
+        ],
+        [
+          -128.0,
+          120.0,
+          -118.0
+        ]
+      ],
+      "radius_start": 8.71,
+      "radius_end": 8.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_tyl_srodek0_P",
+      "kind": "spine",
+      "points": [
+        [
+          -128.0,
+          120.0,
+          -118.0
+        ],
+        [
+          -71.95,
+          109.55,
+          -65.69
+        ],
+        [
+          -10.0,
+          98.0,
+          -18.37
+        ]
+      ],
+      "radius_start": 7.79,
+      "radius_end": 7.79,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "galaz_tyl_srodek1_P",
+      "kind": "spine",
+      "points": [
+        [
+          -128.0,
+          120.0,
+          -118.0
+        ],
+        [
+          -79.55,
+          71.55,
+          -67.5
+        ],
+        [
+          -26.0,
+          18.0,
+          -21.82
+        ]
+      ],
+      "radius_start": 7.79,
+      "radius_end": 7.79,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_tyl_srodek_P",
+      "kind": "spine",
+      "points": [
+        [
+          -130.64,
+          121.42,
+          -120.34
+        ],
+        [
+          -79.45,
+          93.79,
+          -74.93
+        ]
+      ],
+      "radius_start": 6.23,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_tyl_ce_P",
+      "kind": "spine",
+      "points": [
+        [
+          -191.6,
+          172.23,
+          -218.56
+        ],
+        [
+          -165.09,
+          135.24,
+          -159.58
+        ]
+      ],
+      "radius_start": 7.38,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_tyl_konar_P",
+      "kind": "spine",
+      "points": [
+        [
+          -165.81,
+          102.08,
+          -123.08
+        ],
+        [
+          -155.16,
+          74.86,
+          -82.77
+        ]
+      ],
+      "radius_start": 5.92,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "widly_tyl_P",
+      "kind": "spine",
+      "points": [
+        [
+          -190.51,
+          171.79,
+          -219.64
+        ],
+        [
+          -182.8,
+          144.95,
+          -150.03
+        ]
+      ],
+      "radius_start": 6.0,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "lodyga_dolna_P",
+      "kind": "spine",
+      "points": [
+        [
+          -190.0,
+          170.0,
+          -215.0
+        ],
+        [
+          -191.0,
+          163.0,
+          -102.78
+        ],
+        [
+          -192.0,
+          148.0,
+          5.44
+        ]
+      ],
+      "radius_start": 11.4,
+      "radius_end": 16.2,
+      "flatten_z": 1.0,
+      "flatten_y": 1.7,
+      "mode_hint": null
+    },
+    {
+      "name": "lodyga_przypora_P",
+      "kind": "spine",
+      "points": [
+        [
+          -192.0,
+          158.13,
+          -4.56
+        ],
+        [
+          -191.63,
+          168.55,
+          90.0
+        ],
+        [
+          -200.45,
+          178.05,
+          200.0
+        ],
+        [
+          -195.02,
+          209.45,
+          290.0
+        ]
+      ],
+      "radius_start": 14.4,
+      "radius_end": 10.0,
+      "flatten_z": 1.0,
+      "flatten_y": 2.5,
+      "mode_hint": null
+    },
+    {
+      "name": "lodyga_gorna_P",
+      "kind": "spine",
+      "points": [
+        [
+          -198.22,
+          189.98,
+          266.0
+        ],
+        [
+          -184.27,
+          214.23,
+          340.0
+        ],
+        [
+          -159.67,
+          226.52,
+          382.79
+        ]
+      ],
+      "radius_start": 9.2,
+      "radius_end": 7.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "zylka_oparcia_0_P",
+      "kind": "spine",
+      "points": [
+        [
+          -89.91,
+          170.09,
+          175.0
+        ],
+        [
+          -46.75,
+          176.47,
+          204.5
+        ],
+        [
+          -0.0,
+          181.06,
+          218.0
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.3,
+      "mode_hint": null
+    },
+    {
+      "name": "zylka_oparcia_1_P",
+      "kind": "spine",
+      "points": [
+        [
+          -82.98,
+          185.91,
+          240.0
+        ],
+        [
+          -43.15,
+          202.99,
+          274.0
+        ],
+        [
+          -0.0,
+          210.82,
+          292.0
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.3,
+      "mode_hint": null
+    },
+    {
+      "name": "obrecz_poduszki_P",
+      "kind": "spine",
+      "points": [
+        [
+          -0.0,
+          173.8,
+          151.0
+        ],
+        [
+          -47.21,
+          173.55,
+          159.71
+        ],
+        [
+          -85.11,
+          173.14,
+          185.1
+        ],
+        [
+          -73.96,
+          209.37,
+          289.75
+        ],
+        [
+          -38.0,
+          221.06,
+          320.5
+        ],
+        [
+          -0.0,
+          225.27,
+          333.0
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 6.12,
+      "flatten_z": 1.0,
+      "flatten_y": 1.3,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_0_P",
+      "kind": "spine",
+      "points": [
+        [
+          -52.84,
+          242.22,
+          417.78
+        ],
+        [
+          -50.71,
+          233.28,
+          381.51
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_1_P",
+      "kind": "spine",
+      "points": [
+        [
+          -50.71,
+          234.16,
+          381.51
+        ],
+        [
+          -67.09,
+          229.96,
+          368.13
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_2_P",
+      "kind": "spine",
+      "points": [
+        [
+          -101.11,
+          236.09,
+          405.64
+        ],
+        [
+          -67.09,
+          229.27,
+          368.13
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_3_P",
+      "kind": "spine",
+      "points": [
+        [
+          -33.13,
+          166.41,
+          115.76
+        ],
+        [
+          -24.35,
+          171.27,
+          152.8
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_4_P",
+      "kind": "spine",
+      "points": [
+        [
+          -199.78,
+          174.74,
+          247.98
+        ],
+        [
+          -149.01,
+          179.67,
+          241.17
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_5_P",
+      "kind": "spine",
+      "points": [
+        [
+          -200.69,
+          160.44,
+          208.19
+        ],
+        [
+          -150.85,
+          171.92,
+          221.31
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_6_P",
+      "kind": "spine",
+      "points": [
+        [
+          -149.01,
+          180.01,
+          241.17
+        ],
+        [
+          -150.85,
+          172.16,
+          221.31
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_7_P",
+      "kind": "spine",
+      "points": [
+        [
+          -189.48,
+          203.01,
+          318.91
+        ],
+        [
+          -149.0,
+          203.61,
+          302.73
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_8_P",
+      "kind": "spine",
+      "points": [
+        [
+          -197.08,
+          188.66,
+          275.66
+        ],
+        [
+          -157.51,
+          195.85,
+          278.07
+        ]
+      ],
+      "radius_start": 6.69,
+      "radius_end": 6.69,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_9_P",
+      "kind": "spine",
+      "points": [
+        [
+          -157.51,
+          194.36,
+          278.07
+        ],
+        [
+          -149.0,
+          204.36,
+          302.73
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_10_P",
+      "kind": "spine",
+      "points": [
+        [
+          -144.2,
+          183.56,
+          247.68
+        ],
+        [
+          -149.01,
+          180.12,
+          241.17
+        ]
+      ],
+      "radius_start": 5.56,
+      "radius_end": 5.56,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_11_P",
+      "kind": "spine",
+      "points": [
+        [
+          -144.2,
+          183.33,
+          247.68
+        ],
+        [
+          -157.51,
+          194.6,
+          278.07
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_12_P",
+      "kind": "spine",
+      "points": [
+        [
+          -136.59,
+          208.03,
+          307.96
+        ],
+        [
+          -129.68,
+          218.6,
+          343.08
+        ]
+      ],
+      "radius_start": 5.55,
+      "radius_end": 5.55,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_13_P",
+      "kind": "spine",
+      "points": [
+        [
+          -136.59,
+          208.86,
+          307.96
+        ],
+        [
+          -78.3,
+          206.32,
+          281.82
+        ]
+      ],
+      "radius_start": 6.15,
+      "radius_end": 6.96,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_14_P",
+      "kind": "spine",
+      "points": [
+        [
+          -129.68,
+          218.34,
+          343.08
+        ],
+        [
+          -120.87,
+          221.43,
+          351.33
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_15_P",
+      "kind": "spine",
+      "points": [
+        [
+          -120.87,
+          222.27,
+          351.33
+        ],
+        [
+          -75.11,
+          223.94,
+          341.44
+        ]
+      ],
+      "radius_start": 6.03,
+      "radius_end": 6.24,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_16_P",
+      "kind": "spine",
+      "points": [
+        [
+          -52.61,
+          217.25,
+          309.92
+        ],
+        [
+          -75.11,
+          224.25,
+          341.44
+        ]
+      ],
+      "radius_start": 6.81,
+      "radius_end": 6.41,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_17_P",
+      "kind": "spine",
+      "points": [
+        [
+          -180.42,
+          213.26,
+          353.51
+        ],
+        [
+          -129.68,
+          217.56,
+          343.08
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_18_P",
+      "kind": "spine",
+      "points": [
+        [
+          -149.0,
+          204.64,
+          302.73
+        ],
+        [
+          -136.59,
+          207.86,
+          307.96
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_19_P",
+      "kind": "spine",
+      "points": [
+        [
+          -144.2,
+          184.64,
+          247.68
+        ],
+        [
+          -81.46,
+          194.67,
+          253.72
+        ]
+      ],
+      "radius_start": 6.38,
+      "radius_end": 7.34,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_20_P",
+      "kind": "spine",
+      "points": [
+        [
+          -130.84,
+          230.29,
+          394.8
+        ],
+        [
+          -120.87,
+          220.51,
+          351.33
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_21_P",
+      "kind": "spine",
+      "points": [
+        [
+          -67.09,
+          230.58,
+          368.13
+        ],
+        [
+          -75.11,
+          223.29,
+          341.44
+        ]
+      ],
+      "radius_start": 5.67,
+      "radius_end": 5.67,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_22_P",
+      "kind": "spine",
+      "points": [
+        [
+          -50.71,
+          234.86,
+          381.51
+        ],
+        [
+          -0.0,
+          233.81,
+          372.14
+        ]
+      ],
+      "radius_start": 5.83,
+      "radius_end": 5.97,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_23_P",
+      "kind": "spine",
+      "points": [
+        [
+          -69.33,
+          166.35,
+          124.83
+        ],
+        [
+          -53.86,
+          170.92,
+          162.59
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_24_P",
+      "kind": "spine",
+      "points": [
+        [
+          -156.04,
+          161.97,
+          168.81
+        ],
+        [
+          -140.46,
+          168.05,
+          202.96
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_25_P",
+      "kind": "spine",
+      "points": [
+        [
+          -140.46,
+          169.85,
+          202.96
+        ],
+        [
+          -86.89,
+          175.72,
+          205.27
+        ]
+      ],
+      "radius_start": 6.54,
+      "radius_end": 6.54,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_26_P",
+      "kind": "spine",
+      "points": [
+        [
+          -117.01,
+          165.08,
+          145.4
+        ],
+        [
+          -81.68,
+          170.6,
+          181.87
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_27_P",
+      "kind": "spine",
+      "points": [
+        [
+          -150.85,
+          171.8,
+          221.31
+        ],
+        [
+          -140.46,
+          168.29,
+          202.96
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "siec_28_P",
+      "kind": "spine",
+      "points": [
+        [
+          -56.0,
+          165.8,
+          118.27
+        ],
+        [
+          -48.0,
+          170.7,
+          157.96
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.5,
+      "mode_hint": null
+    },
+    {
+      "name": "rant_boczny_P",
+      "kind": "spine",
+      "points": [
+        [
+          -204.73,
+          -202.0,
+          -10.59
+        ],
+        [
+          -201.76,
+          -152.0,
+          -2.94
+        ],
+        [
+          -197.6,
+          -82.0,
+          -3.48
+        ],
+        [
+          -192.25,
+          8.0,
+          -5.51
+        ],
+        [
+          -187.49,
+          88.0,
+          -3.68
+        ],
+        [
+          -184.64,
+          136.0,
+          -0.25
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "nerw_boczny_0_P",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          98.0,
+          -15.22
+        ],
+        [
+          -80.0,
+          43.0,
+          -16.2
+        ],
+        [
+          -193.44,
+          -12.0,
+          -5.35
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "nerw_boczny_1_P",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          -12.0,
+          -19.36
+        ],
+        [
+          -82.0,
+          -74.0,
+          -14.06
+        ],
+        [
+          -200.45,
+          -130.0,
+          -2.13
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "nerw_boczny_2_P",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          -122.0,
+          -12.85
+        ],
+        [
+          -62.0,
+          -167.0,
+          -9.99
+        ],
+        [
+          -150.0,
+          -228.0,
+          -14.73
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "nerw_oparcia_os",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          172.85,
+          114.0
+        ],
+        [
+          0.0,
+          178.93,
+          190.0
+        ],
+        [
+          0.0,
+          219.03,
+          310.0
+        ],
+        [
+          0.0,
+          246.24,
+          420.0
+        ]
+      ],
+      "radius_start": 9.8,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.3,
+      "mode_hint": null
+    },
+    {
+      "name": "rant_dolny_oparcia",
+      "kind": "spine",
+      "points": [
+        [
+          -186.92,
+          160.81,
+          190.84
+        ],
+        [
+          -97.16,
+          167.75,
+          135.5
+        ],
+        [
+          0.0,
+          168.43,
+          113.0
+        ],
+        [
+          97.16,
+          167.75,
+          135.5
+        ],
+        [
+          186.92,
+          160.81,
+          190.84
+        ]
+      ],
+      "radius_start": 7.0,
+      "radius_end": 7.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "rant_gorny_oparcia",
+      "kind": "spine",
+      "points": [
+        [
+          -159.67,
+          224.11,
+          382.79
+        ],
+        [
+          -80.05,
+          239.85,
+          411.99
+        ],
+        [
+          0.0,
+          245.18,
+          422.0
+        ],
+        [
+          80.05,
+          239.85,
+          411.99
+        ],
+        [
+          159.67,
+          224.11,
+          382.79
+        ]
+      ],
+      "radius_start": 7.0,
+      "radius_end": 7.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "nerw_glowny_siedziska",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          -240.0,
+          -18.15
+        ],
+        [
+          0.0,
+          -162.0,
+          -11.91
+        ],
+        [
+          0.0,
+          -72.0,
+          -17.19
+        ],
+        [
+          0.0,
+          18.0,
+          -19.8
+        ],
+        [
+          0.0,
+          98.0,
+          -16.04
+        ],
+        [
+          0.0,
+          134.0,
+          -11.91
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "rant_tylny",
+      "kind": "spine",
+      "points": [
+        [
+          -160.0,
+          135.0,
+          -2.01
+        ],
+        [
+          -80.0,
+          135.0,
+          -8.06
+        ],
+        [
+          0.0,
+          135.0,
+          -10.08
+        ],
+        [
+          80.0,
+          135.0,
+          -8.06
+        ],
+        [
+          160.0,
+          135.0,
+          -2.01
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "ogonek",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          134.0,
+          -14.37
+        ],
+        [
+          0.0,
+          176.0,
+          18.0
+        ],
+        [
+          0.0,
+          190.0,
+          68.0
+        ],
+        [
+          0.0,
+          170.12,
+          114.0
+        ]
+      ],
+      "radius_start": 9.5,
+      "radius_end": 8.5,
+      "flatten_z": 1.0,
+      "flatten_y": 0.8,
+      "mode_hint": null
+    },
+    {
+      "name": "walek_wodospadu",
+      "kind": "spine",
+      "points": [
+        [
+          -197.0,
+          -205.24,
+          -10.72
+        ],
+        [
+          -150.0,
+          -220.19,
+          -12.34
+        ],
+        [
+          -80.0,
+          -230.21,
+          -13.93
+        ],
+        [
+          0.0,
+          -232.0,
+          -14.53
+        ],
+        [
+          80.0,
+          -230.21,
+          -13.93
+        ],
+        [
+          150.0,
+          -220.19,
+          -12.34
+        ],
+        [
+          197.0,
+          -205.24,
+          -10.72
+        ]
+      ],
+      "radius_start": 5.5,
+      "radius_end": 5.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    }
+  ],
+  "bionic": {
+    "archetype": "mechanical_bracket",
+    "construction_mode": "solid_shell",
+    "construction_modes_mix": [],
+    "spatial_freedom": 0.0,
+    "bionic_flair": 0.6,
+    "bio_pattern": "solid",
+    "bio_patterns_mix": [],
+    "volume_fraction": 0.14,
+    "cortical_shell_mm": 1.6,
+    "trabecular_scale_mm": 7.5,
+    "trabecular_porosity": 0.42,
+    "organic_blend_radius": 8.0,
+    "smoothing_iterations": 14,
+    "simp_iterations": 24,
+    "hardware_profile": "local_rtx3060",
+    "mesh_quality": "standard",
+    "exact_cad_booleans": true,
+    "flat_base_cut": true,
+    "hollow_wall_mm": 0.0,
+    "nozzle_mm": 0.4,
+    "min_wall_mm": 4.0,
+    "printer_profile": "creality_k1",
+    "printer_bed_mm": [
+      220.0,
+      220.0,
+      250.0
+    ],
+    "design_scope": "conceptual",
+    "print_structure_mode": "auto",
+    "wall_perimeters": null,
+    "enclosed_infill_shell": true,
+    "drain_holes_enabled": false,
+    "drain_hole_diameter_mm": 3.5,
+    "num_drain_holes": 2,
+    "wolff_field_align": true,
+    "murray_vascular_channels": false,
+    "vascular_root_mm": 4.0,
+    "formwork": {
+      "enabled": false,
+      "mode": "stay_in_place",
+      "fill_material": "epoxy_resin",
+      "reinforcement": "chopped_carbon_fiber",
+      "reinforcement_pct": 10.0,
+      "wall_mm": 2.4,
+      "auto_wall_thickness": true,
+      "dimension_reference": "outer",
+      "pour_axis": "+z",
+      "pour_port_mm": 14.0,
+      "add_pour_funnel": true,
+      "vent_hole_mm": 4.0,
+      "num_vents": 2,
+      "internal_ties": false,
+      "inner_grip": true,
+      "rebar_channels": false,
+      "rebar_diameter_mm": 6.0,
+      "mold_style": "contoured",
+      "mold_wall_mm": 8.0,
+      "parting_clearance_mm": 0.25,
+      "use_composite_in_fem": true,
+      "applicator_preset": "custom"
+    }
+  },
+  "material": "pla",
+  "print_material": "pla",
+  "loads": {
+    "gravity_g": 1.0,
+    "gravity_dir": [
+      0.0,
+      0.0,
+      -1.0
+    ],
+    "dynamic_factor": 1.0,
+    "snow_kpa": 0.0,
+    "wind_kpa": 0.0,
+    "wind_dir_deg": 0.0,
+    "load_combination": "separate",
+    "primary_load_mode": "auto",
+    "primary_load_dir": [
+      0.0,
+      0.0,
+      -1.0
+    ],
+    "model_scale": 1.0,
+    "include_self_weight": true,
+    "self_weight_factor": 1.0,
+    "live_load_mass_kg": null,
+    "gravity_scales_live_load": true
+  },
+  "optimizer": {
+    "method": "sko_tree",
+    "methods_mix": [],
+    "max_iterations": 45,
+    "penal": 3.0,
+    "filter_radius_mm": null,
+    "rib_side": "outside",
+    "target_safety_factor": 2.0,
+    "stress_limit_mpa": null,
+    "perturbation_strength": 0.15,
+    "perturbation_warmup_ratio": 0.35,
+    "spatial_dropout_rate": 0.1,
+    "random_seed": 42,
+    "genetic_enabled": false,
+    "ga_population_size": 6,
+    "ga_generations": 3,
+    "ga_mutation_rate": 0.25
+  },
+  "ai_reasoning": "Drogi sił: siedzisko → nerwy → gałęzie → konary → pnie (ściskanie); oparcie → żyłki ostrołukowe → łodygi przyporowe → węzeł tylnego drzewa → pień i konar (zginanie rozłożone na parę sił); bujanie: tylne drzewo jako trójkąt; siła boczna: konary boczne i nerwy boczne."
+}

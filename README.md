@@ -1,4 +1,4 @@
-# BIOTOP — BioTopo Studio (Stwarzanie Organiczne / Creating Instead of 3D Printing)
+# BIOTOP — BioTop Studio (Stwarzanie Organiczne / Creating Instead of 3D Printing)
 
 ![BIOTOP Hero Showcase](docs/showcase/03_biotop_hero_banner.png)
 
@@ -6,7 +6,7 @@
 >
 > **`v1.0.0`** | **`Python 3.10+`** | **`Hex8 MES · SGLD · Memetic GA/MAP-Elites`** | **`Wolff 3D · Murray SDF · Formwork · Reality Bridge`** | **Dual-License: [`PolyForm NC 1.0.0 / Commercial`](LICENSE)**
 >
-> 🌐 **[QuantumIdea.pl](https://quantumidea.pl)** · **[QuantumIdea.tech](https://quantumidea.tech)** · 📋 **[Changelog](CHANGELOG.md)** · 🤝 **[Contributing](CONTRIBUTING.md)** · 🔒 **[Security](SECURITY.md)**
+> 🌐 **[QuantumIdea.pl](https://quantumidea.pl)** · **[QuantumIdea.tech](https://quantumidea.tech)** · ✨ **[Dusza Projektu](docs/DUSZA_PROJEKTU.md)** · 📋 **[Changelog](CHANGELOG.md)** · 🤝 **[Contributing](CONTRIBUTING.md)** · 🔒 **[Security](SECURITY.md)**
 
 Środowisko projektowania bionicznego, dwuskalowej optymalizacji topologicznej 3D (**Hex8 MES**), morfogenezy SKO prowadzonej naprężeniami oraz struktur szalunkowych/zalewowych (**Formwork**) z przygotowaniem do druku 3D (**DfAM**), bioluminescencyjnym interfejsem Web UI 3D, wieloagentowym wsparciem AI oraz pełnym zestawem interfejsów zewnętrznych (**HTTP REST/OpenAPI**, **Python SDK**, **Zdalny CLI**, **MCP**).
 
@@ -19,14 +19,14 @@
 | ![BIOTOP Morphogenesis Growth](docs/showcase/01_morphogenesis_growth.gif) | ![BIOTOP Wolff Streamlines Turntable](docs/showcase/02_wolff_turntable.gif) |
 | *Iteracyjna ewolucja struktury nośnej z zapisem klatek wzrostu (`growth_frames`)* | *Główne linie rozciągania (amber) i ściskania (cyan) na geometrii bionicznej* |
 
-> **🎬 Tryb Kino & Nagrywanie `.webm` w przeglądarce:** Wbudowany viewport 3D oferuje **Tryb Kino** (z nakładką telemetrii inżynierskiej i 3-punktowym oświetleniem studyjnym ACES Filmic) oraz przycisk **Nagraj `.webm`**, który jednym kliknięciem wykonuje automatyczny obrót 360° i zapisuje lokalny film `biotop_showcase.webm` (lokalne przechwytywania `*.webm` są automatycznie ignorowane przez `.gitignore`, natomiast wyselekcjonowane materiały prezentacyjne znajdują się w [`docs/showcase/`](docs/showcase/)).
+> **🎬 3D Render Studio, Tryb Kino & Nagrywanie `.webm`:** Wbudowany viewport 3D oferuje **3D Render Studio** (proceduralne IBL Z-up, miękkie cienie `☀️ Cienie`, 15 profili PBR dla materiałów, 4 presety oświetlenia: `BioLab`, `Studio`, `Clay`, `Dramatic`, podgląd **🦴 RTG** i animowany **🔬 CT Scan**), **Tryb Kino** z telemetrią inżynierską oraz eksport **📸 Studio PNG** i automatyczne nagrywanie obrotu 360° **`biotop_showcase.webm`** (lokalne przechwytywania `*.webm` są ignorowane przez `.gitignore`, natomiast wyselekcjonowane materiały prezentacyjne znajdują się w [`docs/showcase/`](docs/showcase/)).
 
 ---
 
 ## 4 Filary Przełomowe (*Stwarzarka Organiczna*)
 
-1. **Tryb Koncepcyjny Zero-Bias vs Druk 3D / Szalunek (`design_scope` & `print_structure_mode`) + Asymetryczny MES:**
-   - Ścisłe rozdzielenie czystej optymalizacji fizycznej (`conceptual` — bez ograniczeń stołu drukarki czy dyszy) od twardego audytu DfAM (`print_3d`), wraz z obsługą asymetrii rozciąganie/ściskanie, częstości drgań własnych i wyboczenia.
+1. **Tryb Koncepcyjny Zero-Bias, 9 Rdzeni Wewnętrznych (`internal_core_mode`) & Asymetryczny MES:**
+   - Ścisłe rozdzielenie czystej optymalizacji fizycznej (`conceptual` — bez ograniczeń stołu drukarki czy dyszy) od twardego audytu DfAM (`print_3d`), z wyborem **9 architektur struktury wewnętrznej** (rdzeń kostny/Wolff, TPMS, spinodoid/Voronoi, kość ptasia z przegrodami, pusta powłoka/rura, kratownica mikro, gradient FGM, sieć Murraya, lity monolit), metryką **Core Efficiency (Bone Index)**, alertem **Technology Gap**, inspekcją **🦴 RTG (X-Ray)** / **🔬 CT Scan** oraz obsługą asymetrii rozciąganie/ściskanie, częstości drgań własnych i wyboczenia.
 2. **SGLD + Memetyczny Algorytm Genetyczny (`GA`) / Pareto / MAP-Elites:**
    - Wyjście z minimów lokalnych przez zakłócenia eksploracyjne (**SGLD** z **Cosine Annealing**, **Spatial Dropout** i powtarzalnym **Seed**) oraz ewolucyjne poszukiwanie nieoczywistych rodzin rozwiązań (front Pareto i archiwum różnorodności MAP-Elites).
 3. **Linie Naprężeń Wolffa 3D, Oś Czasu Wzrostu & Kanały Naczyniowe Murraya:**
@@ -36,15 +36,17 @@
 
 ---
 
-## Paradygmat projektowania (Pierwsze Zasady — Zero-Bias)
+## Paradygmat projektowania (Pierwsze Zasady — Zero-Bias) & Dusza Projektu
 
-BioTopo Studio powstało wokół zmiany paradygmatu projektowania i wytwarzania: zamiast kierować się przyzwyczajeniami tradycyjnego CAD (ortogonalne klocki, zbędne monolity, symetria z nawyku), projektujemy od **pierwszych zasad fizyki i wytwarzania** dokładnie to, co jest optymalne dla zadanych sił, warunków brzegowych i technologii (**Zero-Bias**). **Natura** jest tu wzorcem pozwalającym oderwać się od tradycyjnych schematów myślenia — źródłem wydajnych hierarchii rozgałęzień, przejść naprężeń i kompozytowych powłok (w tym drukowanych 3D **szalunków i form** zalewanych żywicami, piankami PU, betonem czy kompozytami włóknistymi).
+> **Motto przewodnie:** **Preludium technologii przyszłości (zero ograniczeń technologii produkcji)** — pełny manifest: [`docs/DUSZA_PROJEKTU.md`](docs/DUSZA_PROJEKTU.md)
+
+BioTop Studio powstało wokół zmiany paradygmatu projektowania i wytwarzania: zamiast kierować się przyzwyczajeniami tradycyjnego CAD (ortogonalne klocki, zbędne monolity, symetria z nawyku), projektujemy od **pierwszych zasad fizyki** dokładnie to, co jest optymalne dla zadanych sił i warunków brzegowych (**Zero-Bias**). **Natura** jest tu wzorcem pozwalającym oderwać się od tradycyjnych schematów myślenia — dlatego zamiast zbędnych pełnych brył projektujemy przede wszystkim **struktury wewnętrzne** (jak w kościach, rdzeniach ptasich z przegrodami czy powierzchniach TPMS), opcjonalnie **pustą powłokę/rurę** (materia wyłącznie po powierzchni — np. technologia przyszłości formująca blachę falą lub polem) albo świadomy **lity monolit** (beton, żelbet, metal — bez martwienia się w trybie koncepcyjnym o szalunek). Dopiero osobny **Tryb Druku 3D / Szalunku** sprowadza model do dzisiejszych realiów produkcji.
 
 ---
 
 ## Geneza Koncepcyjna — QuantumIdea.pl & QuantumIdea.tech (Od Druku 3D do Stwarzania)
 
-Idea **BIOTOP / BioTopo Studio** (**Stwarzarka / Stwarzanie Organiczne**) wyrasta bezpośrednio z wieloletniej wizji opisanej na serwisach **[QuantumIdea.pl](https://quantumidea.pl)** oraz **[QuantumIdea.tech](https://quantumidea.tech)** — przejścia od tradycyjnego rysowania siatek CAD i ręcznego drukowania 3D ku autonomicznemu **stwarzaniu** obiektów na podstawie funkcji, fizyki i praw natury:
+Idea **BIOTOP / BioTop Studio** (**Stwarzarka / Stwarzanie Organiczne**) wyrasta bezpośrednio z wieloletniej wizji opisanej na serwisach **[QuantumIdea.pl](https://quantumidea.pl)** oraz **[QuantumIdea.tech](https://quantumidea.tech)** — przejścia od tradycyjnego rysowania siatek CAD i ręcznego drukowania 3D ku autonomicznemu **stwarzaniu** obiektów na podstawie funkcji, fizyki i praw natury:
 
 - 📜 [**„Ewolucja druku 3D: Stwarzarka — kolejny poziom abstrakcji procesu produkcji”** (QuantumIdea.pl, 2020)](https://quantumidea.pl/2020/02/04/ewolucja-druku-3d-stwarzarka-kolejny-poziomu-abstrakcji-procesu-produkcji/) — manifest odejścia od ręcznego modelowania brył na rzecz wyższego poziomu abstrakcji procesu wytwarzania (*Stwarzarki*).
 - 🌱 [**„Dlaczego zacząłem?” — Topologia naturalna** (QuantumIdea.pl, 2020)](https://quantumidea.pl/2020/08/23/dlaczego-zaczalem/) — geneza poszukiwań naturalnej topologii i struktur inspirowanych organizmami żywymi.
@@ -54,13 +56,13 @@ Idea **BIOTOP / BioTopo Studio** (**Stwarzarka / Stwarzanie Organiczne**) wyrast
 
 ## Tryb Koncepcyjny vs Druk 3D / Szalunek (`design_scope` & `print_structure_mode`)
 
-BioTopo Studio rozdziela swobodną optymalizację fizyczną od rygoru technologicznego wytwarzania przyrostowego poprzez pole `bionic.design_scope` oraz `bionic.print_structure_mode`:
+BioTop Studio rozdziela swobodną optymalizację fizyczną od rygoru technologicznego wytwarzania przyrostowego poprzez pole `bionic.design_scope` oraz `bionic.print_structure_mode`:
 
-- **`bionic.design_scope = "conceptual"` (Tryb Koncepcyjny / Swobodna Fizyka):**
-  - Pełna swoboda optymalizacji topologicznej MES i morfogenezy SKO bez narzuconych ograniczeń stołu drukarki (`printer_bed_mm`), średnicy dyszy (`nozzle_mm`) czy kątów zwisów.
-  - Idealny do badań wstępnych, architektury wielkoskalowej, analiz nośności oraz eksperymentów z formą bioniczno-strukturalną.
-- **`bionic.design_scope = "print_3d"` (Tryb Druku 3D / Szalunku):**
-  - Aktywuje twardy audyt DfAM pod wybrany `printer_profile`, `printer_bed_mm`, `nozzle_mm` (wokselowy pomiar grubości ścianek 3D EDT), kontrolę zwisów oraz automatyczny bioniczny podział na części w Etapie 4.
+- **`bionic.design_scope = "conceptual"` (Tryb Koncepcyjny — Preludium technologii przyszłości):**
+  - **Zero ograniczeń technologii produkcji:** brak limitów stołu drukarki (`printer_bed_mm`), średnicy dyszy (`nozzle_mm`), kątów zwisów, CNC, odlewania czy szalunków.
+  - Domyślnie dąży do struktur wewnętrznych (na wzór kości, TPMS, przegród ptasich lub ciągłego gradientu FGM) albo czystej pustej powłoki/rury (materia tylko po powierzchni). Jeśli użytkownik zażyczy sobie obiekt z litego materiału (beton, żelbet, metal), nadal ignorujemy bariery wytwórcze — **nie ograniczamy się problemem, jak zrobić szalunek**.
+- **`bionic.design_scope = "print_3d"` (Tryb Druku 3D / Szalunku — Realia dzisiejszej produkcji):**
+  - **Jedyny tryb**, w którym trzymamy się realnie dostępnych dziś technologii: audyt DfAM pod wybrany `printer_profile`, `printer_bed_mm`, `nozzle_mm` (wokselowy pomiar grubości ścianek 3D EDT), kontrolę zwisów oraz automatyczny bioniczny podział na części w Etapie 4.
   - Strategia geometrii sterowana przez **`bionic.print_structure_mode`**:
     - `auto` — automatyczny dobór strategii na podstawie parametrów `BionicSpec`,
     - `solid_slicer` — gładka, pełna bryła zewnętrzna STL przeznaczona pod wypełnienie slicera,
@@ -160,7 +162,7 @@ curl -fsS -X POST http://127.0.0.1:8080/api/pipeline/run \
 
 - [`main.py`](main.py) — główny punkt wejścia serwera FastAPI i trybu headless CLI
 - [`biotopo/web/app.py`](biotopo/web/app.py) — backend FastAPI, OpenAPI, middleware autoryzacji API, CORS i potok 4-etapowy
-- [`biotopo/web/static/index.html`](biotopo/web/static/index.html) — interfejs Web UI 3D (Three.js + Tryb Kino + Nagrywanie WebM)
+- [`biotopo/web/static/index.html`](biotopo/web/static/index.html) i [`biotopo/web/static/js/render_studio.js`](biotopo/web/static/js/render_studio.js) — interfejs Web UI 3D (Three.js + 3D Render Studio z IBL/cieniami/15 profilami PBR/4 presetami światła + X-Ray/CT Scan + Tryb Kino + Studio PNG + WebM)
 - [`biotopo/web/static/help.html`](biotopo/web/static/help.html) — wbudowana przeglądarka dokumentacji offline (`/help`)
 - [`biotopo/client.py`](biotopo/client.py) — lekki Python SDK (`BiotopoClient`)
 - [`biotopo/cli.py`](biotopo/cli.py) i [`biotop_cli.sh`](biotop_cli.sh) — zdalny interfejs CLI
@@ -178,7 +180,7 @@ curl -fsS -X POST http://127.0.0.1:8080/api/pipeline/run \
 
 ## Inspiracje Naukowe i Twórcy (Scientific Lineage)
 
-Algorytmy optymalizacji topologicznej, mechaniki materiałów, geometrii różniczkowej oraz form bionicznych w BioTopo Studio wyrastają bezpośrednio z dorobku pionierów biomechaniki, matematyki, fizyki i architektury strukturalnej:
+Algorytmy optymalizacji topologicznej, mechaniki materiałów, geometrii różniczkowej oraz form bionicznych w BioTop Studio wyrastają bezpośrednio z dorobku pionierów biomechaniki, matematyki, fizyki i architektury strukturalnej:
 
 - **Julius Wolff** — *Prawo Wolffa* (adaptacja gęstości tkanki kostnej wzdłuż głównych trajektorii naprężeń).
 - **Rik Huiskes** — matematyczne modelowanie przebudowy kości napędzanej gęstością energii odkształcenia (*strain-energy bone remodeling* z *lazy zone*).
@@ -215,7 +217,7 @@ Więcej wskazówek dla kontrybutorów (konfiguracja `.venv`, wytyczne PR, ochron
 
 ## Licencja
 
-**BIOTOP / BioTopo Studio** jest udostępniane w modelu **podwójnej licencji (Dual-License)** — szczegóły w pliku [`LICENSE`](LICENSE):
+**BIOTOP / BioTop Studio** jest udostępniane w modelu **podwójnej licencji (Dual-License)** — szczegóły w pliku [`LICENSE`](LICENSE):
 
 - **Użytek niekomercyjny:** bezpłatny dla zastosowań niekomercyjnych, naukowych, akademickich, edukacyjnych oraz hobbystycznych na warunkach **PolyForm Noncommercial License 1.0.0**.
 - **Użytek komercyjny:** każde wykorzystanie komercyjne, zarobkowe lub wdrożenie w podmiotach komercyjnych wymaga **uprzedniego pisemnego zezwolenia oraz indywidualnej licencji komercyjnej od autora**.

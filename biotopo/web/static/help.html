@@ -213,6 +213,7 @@
     </div>
     <div class="nav-actions">
       <button type="button" class="btn active" id="tabUser" onclick="loadDoc('user')">📖 Instrukcja Użytkownika</button>
+      <button type="button" class="btn" id="tabSoul" onclick="loadDoc('soul')">✨ Dusza Projektu</button>
       <button type="button" class="btn" id="tabApi" onclick="loadDoc('api')">🔌 Instrukcja Klienta API</button>
       <button type="button" class="btn" id="tabAi" onclick="loadDoc('ai')">🤖 Asystenci AI (OpenClaw / MCP)</button>
       <button type="button" class="btn" id="downloadDocBtn" onclick="downloadCurrentDoc()">⬇️ Pobierz (.md)</button>
@@ -242,6 +243,7 @@
         pageTitle: 'BIOTOP — Dokumentacja Użytkownika i Klienta API',
         brandSubtitle: 'Centrum Dokumentacji Offline',
         tabUser: '📖 Instrukcja Użytkownika',
+        tabSoul: '✨ Dusza Projektu',
         tabApi: '🔌 Instrukcja Klienta API',
         tabAi: '🤖 Asystenci AI (OpenClaw / MCP)',
         downloadBtn: '⬇️ Pobierz (.md)',
@@ -259,6 +261,7 @@
         pageTitle: 'BIOTOP — User Guide & API Client Documentation',
         brandSubtitle: 'Offline Documentation Center',
         tabUser: '📖 User Guide',
+        tabSoul: '✨ Project Soul',
         tabApi: '🔌 API Client Guide',
         tabAi: '🤖 AI Assistants (OpenClaw / MCP)',
         downloadBtn: '⬇️ Download (.md)',
@@ -298,6 +301,7 @@
       document.title = helpT('pageTitle');
       document.getElementById('brandSubtitle').textContent = helpT('brandSubtitle');
       document.getElementById('tabUser').textContent = helpT('tabUser');
+      document.getElementById('tabSoul').textContent = helpT('tabSoul');
       document.getElementById('tabApi').textContent = helpT('tabApi');
       document.getElementById('tabAi').textContent = helpT('tabAi');
       document.getElementById('downloadDocBtn').textContent = helpT('downloadBtn');
@@ -354,9 +358,11 @@
           ['INSTRUKCJA_KLIENTA_API.md', 'api', 'pl'],
           ['INSTRUKCJA_UZYTKOWNIKA.md', 'user', 'pl'],
           ['INSTRUKCJA_ASYSTENTOW_AI.md', 'ai', 'pl'],
+          ['DUSZA_PROJEKTU.md', 'soul', 'pl'],
           ['API_CLIENT_GUIDE_EN.md', 'api', 'en'],
           ['USER_GUIDE_EN.md', 'user', 'en'],
           ['AI_ASSISTANTS_GUIDE_EN.md', 'ai', 'en'],
+          ['PROJECT_SOUL_EN.md', 'soul', 'en'],
         ];
         for (const [fname, dKind, dLang] of docLinks) {
           if (href.includes(fname)) {
@@ -502,15 +508,17 @@
     };
 
     function _docEndpointFor(mode) {
-      return mode === 'api'
-        ? '/api/docs/api-guide'
-        : (mode === 'ai' ? '/api/docs/ai-assistants' : '/api/docs/user-manual');
+      if (mode === 'api') return '/api/docs/api-guide';
+      if (mode === 'ai') return '/api/docs/ai-assistants';
+      if (mode === 'soul') return '/api/docs/soul';
+      return '/api/docs/user-manual';
     }
 
     function _defaultDocFilename(mode, lang) {
       const isEn = String(lang || '').toLowerCase().startsWith('en');
       if (mode === 'api') return isEn ? 'API_CLIENT_GUIDE_EN.md' : 'INSTRUKCJA_KLIENTA_API.md';
       if (mode === 'ai') return isEn ? 'AI_ASSISTANTS_GUIDE_EN.md' : 'INSTRUKCJA_ASYSTENTOW_AI.md';
+      if (mode === 'soul') return isEn ? 'PROJECT_SOUL_EN.md' : 'DUSZA_PROJEKTU.md';
       return isEn ? 'USER_GUIDE_EN.md' : 'INSTRUKCJA_UZYTKOWNIKA.md';
     }
 
@@ -556,7 +564,7 @@
     };
 
     window.loadDoc = async (kind, langOverride) => {
-      const mode = (kind === 'api' || kind === 'ai') ? kind : 'user';
+      const mode = (kind === 'api' || kind === 'ai' || kind === 'soul') ? kind : 'user';
       currentDoc = mode;
       const lang = langOverride
         ? (String(langOverride).toLowerCase().startsWith('en') ? 'en' : 'pl')
@@ -564,6 +572,7 @@
       currentLang = lang;
       applyHelpChrome();
       document.getElementById('tabUser').classList.toggle('active', mode === 'user');
+      document.getElementById('tabSoul').classList.toggle('active', mode === 'soul');
       document.getElementById('tabApi').classList.toggle('active', mode === 'api');
       document.getElementById('tabAi').classList.toggle('active', mode === 'ai');
       const endpoint = `${_docEndpointFor(mode)}?lang=${encodeURIComponent(lang)}`;
@@ -599,7 +608,7 @@
     });
     const initDoc = initParams.get('doc');
     applyHelpChrome();
-    loadDoc(initDoc === 'api' || initDoc === 'ai' ? initDoc : 'user', currentLang);
+    loadDoc((initDoc === 'api' || initDoc === 'ai' || initDoc === 'soul') ? initDoc : 'user', currentLang);
   </script>
 </body>
 </html>

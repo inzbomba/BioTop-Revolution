@@ -1,0 +1,527 @@
+{
+  "project_name": "Stojak_Sluchawkowy_Bioniczny",
+  "description": "Ergonomiczny bioniczny stojak na słuchawki (130×120×220 mm, PETG): rozłożysta podstawa trójramienna z wycięciem odciążającym, podwójna łabędzia szyja S-curve z ażurowym zastrzałem kręgosłupowym oraz wyprofilowane siodełko pod pałąk.",
+  "bounding_box_mm": [
+    130.0,
+    120.0,
+    220.0
+  ],
+  "zones": [
+    {
+      "name": "stopa_przod_lewa",
+      "role": "ground_contact",
+      "shape": "cylinder",
+      "center": [
+        -38.0,
+        -34.0,
+        -104.0
+      ],
+      "radius": 11.0,
+      "hole_radius": 0.0,
+      "height": 7.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    },
+    {
+      "name": "stopa_przod_prawa",
+      "role": "ground_contact",
+      "shape": "cylinder",
+      "center": [
+        38.0,
+        -34.0,
+        -104.0
+      ],
+      "radius": 11.0,
+      "hole_radius": 0.0,
+      "height": 7.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    },
+    {
+      "name": "stopa_tyl_centralna",
+      "role": "ground_contact",
+      "shape": "cylinder",
+      "center": [
+        0.0,
+        42.0,
+        -104.0
+      ],
+      "radius": 13.0,
+      "hole_radius": 0.0,
+      "height": 7.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    },
+    {
+      "name": "obciazenie_palaka",
+      "role": "load",
+      "shape": "cylinder",
+      "center": [
+        0.0,
+        -14.0,
+        92.0
+      ],
+      "radius": 22.0,
+      "hole_radius": 0.0,
+      "height": 8.0,
+      "axis": "x",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        -18.0,
+        -45.0
+      ]
+    }
+  ],
+  "strokes": [
+    {
+      "name": "ramie_podstawy_lewe",
+      "kind": "spine",
+      "points": [
+        [
+          -38.0,
+          -34.0,
+          -102.0
+        ],
+        [
+          -28.0,
+          0.0,
+          -101.0
+        ],
+        [
+          -14.0,
+          32.0,
+          -98.0
+        ],
+        [
+          0.0,
+          42.0,
+          -96.0
+        ]
+      ],
+      "radius_start": 8.5,
+      "radius_end": 10.5,
+      "flatten_z": 0.45,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "ramie_podstawy_prawe",
+      "kind": "spine",
+      "points": [
+        [
+          38.0,
+          -34.0,
+          -102.0
+        ],
+        [
+          28.0,
+          0.0,
+          -101.0
+        ],
+        [
+          14.0,
+          32.0,
+          -98.0
+        ],
+        [
+          0.0,
+          42.0,
+          -96.0
+        ]
+      ],
+      "radius_start": 8.5,
+      "radius_end": 10.5,
+      "flatten_z": 0.45,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "poprzeczka_podstawy",
+      "kind": "spine",
+      "points": [
+        [
+          -38.0,
+          -34.0,
+          -102.0
+        ],
+        [
+          0.0,
+          -24.0,
+          -101.0
+        ],
+        [
+          38.0,
+          -34.0,
+          -102.0
+        ]
+      ],
+      "radius_start": 7.5,
+      "radius_end": 7.5,
+      "flatten_z": 0.45,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "kregoslup_lewy",
+      "kind": "spine",
+      "points": [
+        [
+          -10.0,
+          38.0,
+          -96.0
+        ],
+        [
+          -14.0,
+          34.0,
+          -48.0
+        ],
+        [
+          -9.0,
+          18.0,
+          8.0
+        ],
+        [
+          -6.0,
+          -2.0,
+          56.0
+        ],
+        [
+          -4.0,
+          -14.0,
+          88.0
+        ]
+      ],
+      "radius_start": 7.2,
+      "radius_end": 5.4,
+      "flatten_z": 1.0,
+      "flatten_y": 0.85,
+      "mode_hint": null
+    },
+    {
+      "name": "kregoslup_prawy",
+      "kind": "spine",
+      "points": [
+        [
+          10.0,
+          38.0,
+          -96.0
+        ],
+        [
+          14.0,
+          34.0,
+          -48.0
+        ],
+        [
+          9.0,
+          18.0,
+          8.0
+        ],
+        [
+          6.0,
+          -2.0,
+          56.0
+        ],
+        [
+          4.0,
+          -14.0,
+          88.0
+        ]
+      ],
+      "radius_start": 7.2,
+      "radius_end": 5.4,
+      "flatten_z": 1.0,
+      "flatten_y": 0.85,
+      "mode_hint": null
+    },
+    {
+      "name": "zastrzal_przedni",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          -24.0,
+          -99.0
+        ],
+        [
+          0.0,
+          -10.0,
+          -45.0
+        ],
+        [
+          0.0,
+          6.0,
+          10.0
+        ]
+      ],
+      "radius_start": 5.0,
+      "radius_end": 3.8,
+      "flatten_z": 0.85,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "wezel_dolny",
+      "kind": "spine",
+      "points": [
+        [
+          -13.0,
+          33.0,
+          -44.0
+        ],
+        [
+          0.0,
+          30.0,
+          -42.0
+        ],
+        [
+          13.0,
+          33.0,
+          -44.0
+        ]
+      ],
+      "radius_start": 4.8,
+      "radius_end": 4.8,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "wezel_gorny",
+      "kind": "spine",
+      "points": [
+        [
+          -8.0,
+          10.0,
+          28.0
+        ],
+        [
+          0.0,
+          8.0,
+          30.0
+        ],
+        [
+          8.0,
+          10.0,
+          28.0
+        ]
+      ],
+      "radius_start": 4.5,
+      "radius_end": 4.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "siodeko_palaka",
+      "kind": "plate",
+      "points": [
+        [
+          -34.0,
+          -14.0,
+          83.0
+        ],
+        [
+          -18.0,
+          -14.0,
+          91.0
+        ],
+        [
+          0.0,
+          -14.0,
+          94.0
+        ],
+        [
+          18.0,
+          -14.0,
+          91.0
+        ],
+        [
+          34.0,
+          -14.0,
+          83.0
+        ]
+      ],
+      "radius_start": 16.0,
+      "radius_end": 14.0,
+      "flatten_z": 0.28,
+      "flatten_y": 1.0,
+      "mode_hint": "solid_shell"
+    },
+    {
+      "name": "rant_przod_siodelka",
+      "kind": "spine",
+      "points": [
+        [
+          -32.0,
+          -28.0,
+          84.0
+        ],
+        [
+          0.0,
+          -29.0,
+          96.0
+        ],
+        [
+          32.0,
+          -28.0,
+          84.0
+        ]
+      ],
+      "radius_start": 3.2,
+      "radius_end": 3.2,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "rant_tyl_siodelka",
+      "kind": "spine",
+      "points": [
+        [
+          -32.0,
+          0.0,
+          84.0
+        ],
+        [
+          0.0,
+          1.0,
+          96.0
+        ],
+        [
+          32.0,
+          0.0,
+          84.0
+        ]
+      ],
+      "radius_start": 3.2,
+      "radius_end": 3.2,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    }
+  ],
+  "bionic": {
+    "archetype": "organic_sculpt",
+    "construction_mode": "ribbed_monocoque",
+    "construction_modes_mix": [],
+    "spatial_freedom": 0.0,
+    "bionic_flair": 0.78,
+    "bio_pattern": "plant_venation",
+    "bio_patterns_mix": [],
+    "volume_fraction": 0.28,
+    "cortical_shell_mm": 2.0,
+    "trabecular_scale_mm": 9.5,
+    "trabecular_porosity": 0.3,
+    "organic_blend_radius": 5.5,
+    "smoothing_iterations": 7,
+    "simp_iterations": 24,
+    "hardware_profile": "local_rtx3060",
+    "mesh_quality": "standard",
+    "exact_cad_booleans": true,
+    "flat_base_cut": true,
+    "hollow_wall_mm": 0.0,
+    "nozzle_mm": 0.4,
+    "min_wall_mm": null,
+    "printer_profile": "creality_k1",
+    "printer_bed_mm": [
+      220.0,
+      220.0,
+      250.0
+    ],
+    "design_scope": "conceptual",
+    "print_structure_mode": "auto",
+    "wall_perimeters": null,
+    "enclosed_infill_shell": true,
+    "drain_holes_enabled": false,
+    "drain_hole_diameter_mm": 3.5,
+    "num_drain_holes": 2,
+    "wolff_field_align": true,
+    "murray_vascular_channels": false,
+    "vascular_root_mm": 4.0,
+    "formwork": {
+      "enabled": false,
+      "mode": "stay_in_place",
+      "fill_material": "epoxy_resin",
+      "reinforcement": "chopped_carbon_fiber",
+      "reinforcement_pct": 10.0,
+      "wall_mm": 2.4,
+      "auto_wall_thickness": true,
+      "dimension_reference": "outer",
+      "pour_axis": "+z",
+      "pour_port_mm": 14.0,
+      "add_pour_funnel": true,
+      "vent_hole_mm": 4.0,
+      "num_vents": 2,
+      "internal_ties": false,
+      "inner_grip": true,
+      "rebar_channels": false,
+      "rebar_diameter_mm": 6.0,
+      "mold_style": "contoured",
+      "mold_wall_mm": 8.0,
+      "parting_clearance_mm": 0.25,
+      "use_composite_in_fem": true,
+      "applicator_preset": "custom"
+    }
+  },
+  "material": "petg",
+  "print_material": "petg",
+  "loads": {
+    "gravity_g": 1.0,
+    "gravity_dir": [
+      0.0,
+      0.0,
+      -1.0
+    ],
+    "dynamic_factor": 1.2,
+    "snow_kpa": 0.0,
+    "wind_kpa": 0.0,
+    "wind_dir_deg": 0.0,
+    "load_combination": "simultaneous",
+    "primary_load_mode": "auto",
+    "primary_load_dir": [
+      0.0,
+      0.0,
+      -1.0
+    ],
+    "model_scale": 1.0,
+    "include_self_weight": true,
+    "self_weight_factor": 1.0,
+    "live_load_mass_kg": null,
+    "gravity_scales_live_load": true
+  },
+  "optimizer": {
+    "method": "bone_remodeling",
+    "methods_mix": [],
+    "max_iterations": 30,
+    "penal": 3.0,
+    "filter_radius_mm": null,
+    "rib_side": "outside",
+    "target_safety_factor": 2.5,
+    "stress_limit_mpa": null,
+    "perturbation_strength": 0.15,
+    "perturbation_warmup_ratio": 0.35,
+    "spatial_dropout_rate": 0.1,
+    "random_seed": 42,
+    "genetic_enabled": false,
+    "ga_population_size": 6,
+    "ga_generations": 3,
+    "ga_mutation_rate": 0.25
+  },
+  "ai_reasoning": "Podwójna krzywizna S-curve przenosi moment zginający od zawieszonych słuchawek do trójramiennej podstawy, a przedni zastrzał zamyka trójkąt sił, tworząc lekkie organiczne okno w dolnej części stojaka."
+}

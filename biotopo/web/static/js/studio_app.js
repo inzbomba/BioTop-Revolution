@@ -8,9 +8,10 @@ import { createManufacturingController } from './manufacturing.js';
 import { createMorphoLabController } from './morpho_lab.js';
 import { createAiCopilotController } from './ai_copilot.js';
 import { initTooltips, toggleTooltips, refreshTooltipLanguage } from './tooltips.js';
+import { createRenderStudio } from './render_studio.js';
 
 let scene, camera, renderer, controls, mainMesh, femPreviewMesh;
-let interfacesGroup, bedGroup, splitGroup, clipPlane, gridHelper;
+let interfacesGroup, bedGroup, splitGroup, clipPlane, gridHelper, renderStudio;
 let currentState = null;
 let currentAiStatus = null;
 let selectedRefIds = [];
@@ -20,6 +21,8 @@ let showBedBox = false;
 let splitExplode = false;
 let viewMode = 'stress';  // 'stress' | 'active_mat' | 'bone' | 'wireframe'
 let activeColorHex = 0xe7dfd3;
+let activeMaterialId = '';
+let activeMaterialProcess = '';
 let rebuildTimer = null;
 let userEditedDims = false;
 let userEditedMaterial = false;
@@ -168,6 +171,9 @@ window.applyTheme = (theme) => {
   if (scene && gridHelper) {
     ensureGridSize(gridHelper.userData.span / 1.8 || 240, gridHelper.position.z);
   }
+  if (renderStudio) {
+    renderStudio.applyTheme(t);
+  }
 };
 
 const I18N_KEY_MAP = {
@@ -184,6 +190,8 @@ const I18N_KEY_MAP = {
   modeMatShort: ['🎨 Mat', '🎨 Mat'],
   modeBoneShort: ['🦴 Kość', '🦴 Bone'],
   modeWireShort: ['🕸️ Siatka', '🕸️ Wire'],
+  modeXrayShort: ['🦴 RTG', '🦴 X-Ray'],
+  renderShadowsShort: ['☀️ Cienie', '☀️ Shadows'],
   modeZonesShort: ['🎯 Strefy', '🎯 Zones'],
   modeBedShort: ['🖨️ Stół 3D', '🖨️ 3D Bed'],
   modeExplodeShort: ['🧩 Rozstrzelone', '🧩 Exploded'],
@@ -197,20 +205,21 @@ const I18N_KEY_MAP = {
   dockReport: ['Karta', 'Card'],
   dockCinema: ['Kino', 'Cinema'],
   dockRecord: ['WebM', 'WebM'],
+  dockSnapshot: ['PNG', 'PNG'],
   welcomeBannerText: [
-    '✨ Nowe w BioTopo Studio: Linie Wolffa 3D, Morfogeneza 0→100%, Tryb Kino, Nawigator Kamery i Szybkie Skróty.',
-    '✨ New in BioTopo Studio: 3D Wolff Lines, 0→100% Morphogenesis, Cinema Mode, Camera Nav & 3D Shortcuts.'
+    '✨ Nowe w BioTop Studio: Linie Wolffa 3D, Morfogeneza 0→100%, Tryb Kino, Nawigator Kamery i Szybkie Skróty.',
+    '✨ New in BioTop Studio: 3D Wolff Lines, 0→100% Morphogenesis, Cinema Mode, Camera Nav & 3D Shortcuts.'
   ],
   welcomeBannerStart: ['✨ Uruchom Przewodnik', '✨ Launch Guide'],
-  onboardingTitle: ['✨ Przewodnik po BioTopo Studio — Co nowego', '✨ BioTopo Studio Guide — What’s New'],
+  onboardingTitle: ['✨ Przewodnik po BioTop Studio — Co nowego', '✨ BioTop Studio Guide — What’s New'],
   onboardingIntro: [
     'Wypróbuj 4 kluczowe funkcje Stwarzarki Organicznej na żywo jednym kliknięciem — przewodnik zamknie się na chwilę, by pokazać efekt w scenie 3D.',
     'Try 4 key Organic Creation features live in one click — the guide closes briefly to show each effect directly in the 3D scene.'
   ],
   onbStep1Title: ['🌌 Tryb Koncepcyjny', '🌌 Conceptual Mode'],
   onbStep1Desc: [
-    'Optymalizuj czystą fizykę Siła → Naprężenie → Forma bez ograniczeń stołu drukarki, dyszy FDM czy kątów nawisu.',
-    'Optimize pure Force → Stress → Form physics with no printer bed, FDM nozzle, or overhang limits.'
+    'Preludium technologii przyszłości (zero ograniczeń produkcji): badaj czystą fizykę i struktury wewnętrzne jak kość, pustą powłokę lub swobodny monolit bez szalunku.',
+    'Prelude to future technologies (zero manufacturing constraints): explore pure physics, bone-like internal structures, hollow shells, or formwork-free monoliths.'
   ],
   onbStep1Btn: ['▶ Aktywuj Tryb Koncepcyjny', '▶ Activate Conceptual Mode'],
   onbStep2Title: ['🦴 Linie Wolffa 3D', '🦴 3D Wolff Lines'],
@@ -253,17 +262,28 @@ const I18N_KEY_MAP = {
   designScopeLbl: ['Cel projektowania:', 'Design scope:'],
   scopeConceptual: ['🌌 Tryb Koncepcyjny', '🌌 Conceptual Mode'],
   scopePrint3d: ['🖨️ Druk 3D / Szalunek', '🖨️ 3D Print / Formwork'],
-  conceptBannerTitle: ['🌌 Tryb Koncepcyjny (Technologie Przyszłości / Swobodna Fizyka)', '🌌 Conceptual Mode (Future Tech / Free Physics)'],
+  conceptBannerTitle: ['🌌 Tryb Koncepcyjny — Preludium technologii przyszłości', '🌌 Conceptual Mode — Prelude to Future Technologies'],
   conceptBannerDesc: [
-    'Brak ograniczeń stołu drukarki, średnicy dyszy FDM, kątów nawisu ani odlewania. Silnik optymalizuje czystą relację Siła → Naprężenie → Forma Bioniczna.',
-    'No printer bed limits, FDM nozzle constraints, overhang angles, or casting rules. The engine optimizes pure Force → Stress → Bionic Form.'
+    'Zero ograniczeń technologii produkcji (bez dyszy, stołu, zwisów, CNC ani szalunku). Tworzymy optymalne fizycznie struktury wewnętrzne (jak kość), pustą powłokę (jak rura) lub lity monolit (beton, żelbet, metal — bez problemu szalunku). Jedynie tryb Druku 3D trzyma się dzisiejszych realiów wytwarzania.',
+    'Zero manufacturing constraints (no nozzle, bed, overhang, CNC, or formwork limits). We synthesize physically optimal bone-like internal structures, hollow surface-only shells, or solid monoliths (concrete, rebar, metal — without formwork worries). Only 3D Print mode obeys today’s production realities.'
   ],
+  conceptSoulLink: ['✨ Dusza Projektu', '✨ Project Soul'],
+  conceptualCoreLbl: ['Struktura Wnętrza (Preludium Technologii Przyszłości):', 'Interior Architecture (Prelude to Future Technologies):'],
+  techGapTitle: ['🌉 Luka Technologiczna (Koncepcja → Dziś)', '🌉 Technology Gap (Concept → Today)'],
+  printInfillCoreLbl: ['Struktura wypełnienia w STL (zamiast kratki slicera):', 'STL Infill Architecture (instead of slicer grid):'],
+  coreEffModeLbl: ['Architektura wnętrza:', 'Interior architecture:'],
+  coreEffMassLbl: ['Oszczędność masy vs monolit:', 'Mass saving vs monolith:'],
+  coreEffStiffLbl: ['Zachowana sztywność zginania:', 'Retained bending stiffness:'],
+  coreEffIdxLbl: ['Indeks Kości (Efektywność):', 'Bone Index (Efficiency):'],
+  btnQuickXray: ['🦴 Podgląd RTG', '🦴 X-Ray View'],
+  btnQuickCt: ['🔬 Skan CT', '🔬 CT Scan'],
+  dfamCoreEffLbl: ['Efektywność rdzenia:', 'Core efficiency:'],
   fwMoldTitle: ['Parametry Formy 2-Częściowej', '2-Part Mold Parameters'],
   inspGenesisTitle: ['🌐 Geneza Koncepcyjna: QuantumIdea', '🌐 Conceptual Genesis: QuantumIdea'],
   inspGenesisPill: ['Od Druku 3D do Stwarzania', 'From 3D Printing to Creation'],
   inspGenesisDesc: [
-    'BIOTOP realizuje wizję opisywaną na naszych stronach już od 2020 roku: przejście od mechanicznego „drukowania” warstw ku „stwarzaniu” form przez siły fizyki, pole naprężeń i prawa wzrostu biologicznego — najpierw bez żadnych ograniczeń wytwórczych (Tryb Koncepcyjny), a dopiero potem z adaptacją pod druk 3D lub szalunek.',
-    'BIOTOP implements the vision described on our websites since 2020: moving from mechanical layer "printing" toward "creating" forms through physics, stress fields, and biological growth laws — first without manufacturing constraints (Conceptual Mode), then adapting to 3D printing or formwork.'
+    'BIOTOP realizuje wizję opisywaną od 2020 roku: przejście od mechanicznego „drukowania” warstw ku „stwarzaniu” form przez fizykę i prawa biologii. Tryb Koncepcyjny to preludium technologii przyszłości (zero ograniczeń produkcji — struktury wewnętrzne jak kość, pusta powłoka lub swobodny monolit bez szalunku), a wyłącznie Tryb Druku 3D trzyma się dzisiejszych realiów wytwarzania.',
+    'BIOTOP implements the vision described since 2020: moving from mechanical layer "printing" toward "creating" forms through physics and biology. Conceptual Mode is a prelude to future technologies (zero manufacturing constraints — bone-like internal structures, hollow shells, or formwork-free monoliths), while 3D Print mode alone enforces today’s production realities.'
   ],
   inspPioneersTitle: ['🏛️ Ludzie & Prawa Natury w BIOTOP (21 Wzorców)', '🏛️ Pioneers & Nature Laws in BIOTOP (21 Presets)'],
   inspClickUsePill: ['Kliknij ⚡ Użyj', 'Click ⚡ Use'],
@@ -277,8 +297,8 @@ const I18N_KEY_MAP = {
   inspGroup4: ['4. Optymalizacja Topologiczna, Ewolucja i AI', '4. Topology Optimization, Evolution & AI'],
   conceptReportNoLimits: ['Bez limitów', 'No limits'],
   conceptReportDesc: [
-    'Tryb koncepcyjny bada optymalną bionicznie postać fizyczną bez ograniczeń drukarki 3D, odlewu czy skrawania.',
-    'Conceptual mode explores the optimal bionic physical form without 3D printer, casting, or machining constraints.'
+    'Preludium technologii przyszłości: zero ograniczeń produkcji (druk 3D, odlew, szalunek, skrawanie). Ocena czystej fizyki formy i jej struktury wewnętrznej.',
+    'Prelude to future technologies: zero manufacturing constraints (3D print, casting, formwork, machining). Evaluates pure form physics and internal architecture.'
   ],
   fwReportTitle: ['🧪 Szalunek & Dozowanie', '🧪 Formwork & Casting'],
   fwCavityVolLbl: ['Objętość zalewu', 'Cavity Volume'],
@@ -354,8 +374,8 @@ const I18N_KEY_MAP = {
   femEigenfreqLbl: ['Drgania własne f₁ [Hz]', 'Eigenfrequency f₁ [Hz]'],
   femBucklingLbl: ['Wyboczenie λ_crit', 'Buckling λ_crit'],
   btnBreedSelected: ['🧬 Krzyżuj 2 Wybrane', '🧬 Breed 2 Selected'],
-  copilotOpenBtn: ['🤖 Copilot (Ctrl+K)', '🤖 Copilot (Ctrl+K)'],
-  copilotModalTitle: ['🤖 BioTopo AI Studio Copilot', '🤖 BioTopo AI Studio Copilot'],
+  copilotOpenBtn: ['🧬 MorfoPilot AI (Ctrl+K)', '🧬 MorfoPilot AI (Ctrl+K)'],
+  copilotModalTitle: ['🧬 BioTop MorfoPilot AI', '🧬 BioTop MorfoPilot AI'],
   copilotInputPlaceholder: [
     "Wpisz polecenie Studio lub pytanie, np. 'pokaż linie Wolffa i tryb kino', 'druk 3D Creality K1'...",
     "Type a Studio command or question, e.g. 'show Wolff lines and cinema mode', '3D print Creality K1'...",
@@ -389,11 +409,11 @@ const I18N_KEY_MAP = {
   aiIntegrationMenuBtn: ['🤖 Integracja AI Agenta (MCP / llms.txt)', '🤖 AI Agent Integration (MCP / llms.txt)'],
   aiConnectTabBtn: ['🤖 Podłącz AI Agenta (Ścieżka / Prompt / MCP)', '🤖 Connect AI Agent (Path / Prompt / MCP)'],
   welcomeAiConnect: ['🤖 Połącz AI Agenta', '🤖 Connect AI Agent'],
-  aiIntTitle: ['🤖 Połącz BioTopo Studio ze swoim Agentem AI', '🤖 Connect BioTopo Studio to Your AI Agent'],
+  aiIntTitle: ['🤖 Połącz BioTop Studio ze swoim Agentem AI', '🤖 Connect BioTop Studio to Your AI Agent'],
   aiIntCloseBtn: ['✕ Zamknij', '✕ Close'],
   aiIntIntro: [
-    'Skopiuj gotowy prompt, ścieżkę do instrukcji lub konfigurację MCP, aby połączyć dowolnego agenta AI (Claude, Antigravity, Cursor, OpenClaw, ChatGPT) z Twoim lokalnym BioTopo Studio.',
-    'Copy a ready-to-paste prompt, local guide path, or MCP config to connect any AI agent (Claude, Antigravity, Cursor, OpenClaw, ChatGPT) to your local BioTopo Studio.',
+    'Skopiuj gotowy prompt, ścieżkę do instrukcji lub konfigurację MCP, aby połączyć dowolnego agenta AI (Claude, Antigravity, Cursor, OpenClaw, ChatGPT) z Twoim lokalnym BioTop Studio.',
+    'Copy a ready-to-paste prompt, local guide path, or MCP config to connect any AI agent (Claude, Antigravity, Cursor, OpenClaw, ChatGPT) to your local BioTop Studio.',
   ],
   aiIntPromptLbl: ['1. Gotowy prompt startowy dla Twojego Agenta AI:', '1. Ready-to-paste starter prompt for your AI Agent:'],
   aiIntCopyPromptBtn: ['📋 Kopiuj prompt', '📋 Copy prompt'],
@@ -651,6 +671,23 @@ const I18N_TEXT_PAIRS = [
   ['🧪 Szalunek / Forma', '🧪 Formwork / Mold'],
   ['Skorupa lub forma 2-cz. pod piankę PU, klej 2K, żywicę lub beton.', 'Shell or 2-part mold for PU foam, 2K epoxy, resin, or concrete.'],
   ['Zewnętrzna gładka skórka + ażurowy rdzeń (odznacz = otwarty ażur)', 'Outer smooth skin + porous core (uncheck = open lattice)'],
+  ['🌟 Auto (Wg wzorca bionicznego i konstrukcji)', '🌟 Auto (From bionic pattern & construction)'],
+  ['🦴 Rdzeń kostny / beleczkowy (kora + Wolffa)', '🦴 Trabecular / bone core (cortex + Wolff)'],
+  ['🌀 Powierzchnie minimalne TPMS (Gyroid/Schwarz/Neovius)', '🌀 TPMS minimal surfaces (Gyroid/Schwarz/Neovius)'],
+  ['🫧 Spinodoid & Piana Voronoi 3D', '🫧 Spinodoid & 3D Voronoi foam'],
+  ['🪶 Rdzeń ptasi / pneumatyczny z przegrodami', '🪶 Avian / pneumatic core with septa'],
+  ['⭕ Pusta powłoka / rura (materia tylko po powierzchni)', '⭕ Hollow shell / tube (surface-only matter)'],
+  ['🔺 Mikrokratownice strukturalne (Octet / Auxetic)', '🔺 Structural micro-trusses (Octet / Auxetic)'],
+  ['🧬 Ciągły gradient funkcjonalny (FGM)', '🧬 Continuous functional gradient (FGM)'],
+  ['🌿 Hierarchia fraktalno-naczyniowa (Murray)', '🌿 Fractal & Murray vascular hierarchy'],
+  ['🪨 Lity monolit (beton, żelbet, metal — bez szalunku)', '🪨 Solid monolith (concrete, rebar, metal — no formwork)'],
+  ['🌟 Auto (Wg wzorca bionicznego)', '🌟 Auto (From bionic pattern)'],
+  ['🦴 Rdzeń kostny (Wolff)', '🦴 Trabecular bone (Wolff)'],
+  ['🌀 TPMS (Gyroid / Schwarz / Neovius)', '🌀 TPMS (Gyroid / Schwarz / Neovius)'],
+  ['🪶 Rdzeń ptasi z przegrodami', '🪶 Avian core with septa'],
+  ['🔺 Mikrokratownice (Octet / Auxetic)', '🔺 Micro-trusses (Octet / Auxetic)'],
+  ['🧬 Gradient FGM wg naprężeń MES', '🧬 FEM-stress FGM gradient'],
+  ['🌿 Rdzeń + kanały naczyniowe Murraya', '🌿 Core + Murray vascular channels'],
   ['Grubość ścianki (mm lub obrysy dyszy):', 'Wall thickness (mm or nozzle perimeters):'],
   ['2 obrysy', '2 walls'],
   ['3 obrysy', '3 walls'],
@@ -719,6 +756,8 @@ const I18N_TEXT_PAIRS = [
   ['📦 Pobierz Formę 2-Częściową (ZIP)', '📦 Download 2-Part Mold (ZIP)'],
   // Inspiration tab
   ['⚡ Użyj wzorca', '⚡ Use preset'],
+  ['✨ Dusza Projektu — Preludium Technologii Przyszłości', '✨ Project Soul — Prelude to Future Technologies'],
+  ['Manifest BioTop: struktury wewnętrzne (kość, TPMS, pusta powłoka/rura) i swobodny monolit bez ograniczeń szalunku vs realia Druku 3D.', 'BioTop Manifesto: internal structures (bone, TPMS, hollow shell/tube) and formwork-free monoliths vs 3D Print realities.'],
   ['🌐 QuantumIdea.pl — Polska baza idei & projektów', '🌐 QuantumIdea.pl — Polish Ideas & Projects Hub'],
   ['Artykuły źródłowe o technologiach wytwarzania, sztucznej inteligencji i filozofii projektowania.', 'Source articles on manufacturing technologies, artificial intelligence, and design philosophy.'],
   ['🌐 QuantumIdea.tech — International Engineering Blog', '🌐 QuantumIdea.tech — International Engineering Blog'],
@@ -973,21 +1012,13 @@ function init3D() {
   controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
 
-  // 3-point bio-lab studio lighting for sculptural aerospace quality
-  const hemiLight = new THREE.HemisphereLight(0xeef6ff, 0x0b1f1c, 0.72);
-  scene.add(hemiLight);
-
-  const keyLight = new THREE.DirectionalLight(0xfffaf2, 1.55);
-  keyLight.position.set(240, -250, 310);
-  scene.add(keyLight);
-
-  const cyanRimLight = new THREE.DirectionalLight(0x38bdf8, 0.95);
-  cyanRimLight.position.set(-240, 220, 180);
-  scene.add(cyanRimLight);
-
-  const emeraldUnderFill = new THREE.DirectionalLight(0x10b981, 0.52);
-  emeraldUnderFill.position.set(80, 190, -190);
-  scene.add(emeraldUnderFill);
+  renderStudio = createRenderStudio({ THREE, renderer, scene, camera, controls });
+  renderStudio.applyTheme(window.currentTheme || 'dark');
+  const rsState = renderStudio.getState();
+  const presetSel = document.getElementById('renderPresetSelect');
+  if (presetSel) presetSel.value = rsState.preset;
+  const shadowBtn = document.getElementById('btnToggleShadows');
+  if (shadowBtn) shadowBtn.classList.toggle('btn-active', Boolean(rsState.shadowsEnabled));
 
   ensureGridSize(240, -35);
 
@@ -1015,8 +1046,12 @@ function onResize() {
 
 function animate() {
   requestAnimationFrame(animate);
+  const nowSec = performance.now() * 0.001;
+  if (renderStudio && typeof renderStudio.tick === 'function') {
+    renderStudio.tick(nowSec * 1000);
+  }
   if (morphoLab && typeof morphoLab.tick === 'function') {
-    morphoLab.tick(performance.now() * 0.001);
+    morphoLab.tick(nowSec);
   }
   controls.update();
   renderer.render(scene, camera);
@@ -1052,6 +1087,7 @@ function syncViewportBounds(refBox = null) {
   if (controls) controls.maxDistance = Math.max(6000, maxDim * 12);
 
   ensureGridSize(maxDim, box.min.z - 2.0);
+  if (renderStudio) renderStudio.syncBounds(box, box.min.z - 2.0);
   renderBedBox(currentState?.spec, box);
 
   const clipSlider = document.getElementById('clipSlider');
@@ -1071,7 +1107,7 @@ function syncViewportBounds(refBox = null) {
   }
 }
 
-window.fitCameraToMesh = () => {
+window.fitCameraToMesh = (instant = false) => {
   const box = getActiveBox();
   if (box.isEmpty()) return;
   const center = new THREE.Vector3();
@@ -1082,9 +1118,19 @@ window.fitCameraToMesh = () => {
   const maxDim = Math.max(size.x, size.y, size.z, 25);
   const dist = maxDim * 1.48;
   camera.up.set(0, 0, 1);
-  controls.target.copy(center);
-  camera.position.set(center.x + dist * 0.72, center.y - dist * 0.92, center.z + dist * 0.65);
-  controls.update();
+  const nextPos = new THREE.Vector3(
+    center.x + dist * 0.72,
+    center.y - dist * 0.92,
+    center.z + dist * 0.65
+  );
+  if (renderStudio && !instant) {
+    renderStudio.animateCameraTo(nextPos, center, 360);
+  } else {
+    if (renderStudio) renderStudio.cancelCameraAnimation();
+    controls.target.copy(center);
+    camera.position.copy(nextPos);
+    controls.update();
+  }
 
   document.querySelectorAll('.camera-nav-btn[data-cam-view]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.camView === 'iso');
@@ -1093,7 +1139,7 @@ window.fitCameraToMesh = () => {
   syncViewportBounds(box);
 };
 
-window.setCameraPreset = (view) => {
+window.setCameraPreset = (view, instant = false) => {
   const v = String(view || 'iso').toLowerCase();
   const box = getActiveBox();
   const center = new THREE.Vector3(0, 0, 0);
@@ -1106,18 +1152,25 @@ window.setCameraPreset = (view) => {
   const dist = maxDim * 1.55;
 
   camera.up.set(0, 0, 1);
+  let nextPos;
   if (v === 'top') {
     // Tiny -Y offset avoids gimbal lock when looking straight down along -Z with Z-up
-    camera.position.set(center.x, center.y - dist * 0.002, center.z + dist);
+    nextPos = new THREE.Vector3(center.x, center.y - dist * 0.002, center.z + dist);
   } else if (v === 'front') {
-    camera.position.set(center.x, center.y - dist, center.z);
+    nextPos = new THREE.Vector3(center.x, center.y - dist, center.z);
   } else if (v === 'side') {
-    camera.position.set(center.x + dist, center.y, center.z);
+    nextPos = new THREE.Vector3(center.x + dist, center.y, center.z);
   } else {
-    camera.position.set(center.x + dist * 0.72, center.y - dist * 0.92, center.z + dist * 0.65);
+    nextPos = new THREE.Vector3(center.x + dist * 0.72, center.y - dist * 0.92, center.z + dist * 0.65);
   }
-  controls.target.copy(center);
-  controls.update();
+  if (renderStudio && !instant) {
+    renderStudio.animateCameraTo(nextPos, center, 360);
+  } else {
+    if (renderStudio) renderStudio.cancelCameraAnimation();
+    camera.position.copy(nextPos);
+    controls.target.copy(center);
+    controls.update();
+  }
 
   document.querySelectorAll('.camera-nav-btn[data-cam-view]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.camView === v);
@@ -1392,6 +1445,16 @@ function clearSingleMeshes() {
 }
 
 function buildMainMaterial(useStress) {
+  if (renderStudio) {
+    return renderStudio.buildMaterial({
+      viewMode,
+      useStress,
+      colorHex: activeColorHex,
+      materialId: activeMaterialId,
+      materialProcess: activeMaterialProcess,
+      clipPlane,
+    });
+  }
   if (useStress) {
     return new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -1403,6 +1466,20 @@ function buildMainMaterial(useStress) {
   }
   let col = activeColorHex;
   let metal = 0.15, rough = 0.35, wire = false;
+  if (viewMode === 'xray') {
+    return new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0c4a6e,
+      emissiveIntensity: 0.35,
+      roughness: 0.25,
+      metalness: 0.05,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      clippingPlanes: [clipPlane],
+    });
+  }
   if (viewMode === 'bone') { col = 0xe7dfd3; metal = 0.08; rough = 0.36; }
   else if (viewMode === 'wireframe') { col = 0x10b981; wire = true; }
   return new THREE.MeshStandardMaterial({
@@ -1434,10 +1511,15 @@ function loadActiveMesh(data, refitAfterLoad = false) {
   const pr = data.print_report || {};
   const matColorStr = (pr.selected_material && pr.selected_material.color_hex) ? pr.selected_material.color_hex : '#e7dfd3';
   activeColorHex = new THREE.Color(safeCssColor(matColorStr, '#e7dfd3')).getHex();
+  activeMaterialId = pr.selected_material?.id || data.spec?.bionic?.material_id || currentState?.spec?.bionic?.material_id || '';
+  activeMaterialProcess = pr.selected_material?.process || '';
+  const castsShadow = (viewMode !== 'wireframe' && viewMode !== 'xray');
 
   if (mainMesh && mainMesh.userData && mainMesh.userData.url === url && mainMesh.geometry) {
     if (mainMesh.material) mainMesh.material.dispose();
     mainMesh.material = buildMainMaterial(useStress);
+    mainMesh.castShadow = castsShadow;
+    mainMesh.receiveShadow = castsShadow;
     mainMesh.visible = true;
     if (refitAfterLoad) fitCameraToMesh();
     else syncViewportBounds();
@@ -1461,9 +1543,11 @@ function loadActiveMesh(data, refitAfterLoad = false) {
       const mat = buildMainMaterial(useStress);
       mainMesh = new THREE.Mesh(geometry, mat);
       mainMesh.userData.url = url;
+      mainMesh.castShadow = castsShadow;
+      mainMesh.receiveShadow = castsShadow;
       mainMesh.visible = true;
       scene.add(mainMesh);
-      if (isFirstLoad || refitAfterLoad) fitCameraToMesh();
+      if (isFirstLoad || refitAfterLoad) fitCameraToMesh(isFirstLoad);
       else syncViewportBounds();
     },
     undefined,
@@ -1509,6 +1593,8 @@ function loadFemPreviewMesh(data, refitAfterLoad = false) {
       });
       femPreviewMesh = new THREE.Mesh(geometry, mat);
       femPreviewMesh.userData.url = url;
+      femPreviewMesh.castShadow = (viewMode !== 'wireframe');
+      femPreviewMesh.receiveShadow = (viewMode !== 'wireframe');
       femPreviewMesh.visible = true;
       scene.add(femPreviewMesh);
       if (refitAfterLoad) fitCameraToMesh();
@@ -1565,6 +1651,8 @@ function loadSplitParts(splitReport, refitAfterLoad = false) {
           clippingPlanes: [clipPlane],
         });
         const mesh = new THREE.Mesh(geom, mat);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
         const pc = p.center_mm || [0, 0, 0];
         const dir = new THREE.Vector3(pc[0] - avgCenter.x, pc[1] - avgCenter.y, pc[2] - avgCenter.z);
         if (dir.lengthSq() > 1e-4) dir.normalize();
@@ -1620,13 +1708,65 @@ window.setMaterialMode = (mode) => {
   document.getElementById('btnModeMat').classList.toggle('btn-active', mode === 'active_mat');
   document.getElementById('btnModeBone').classList.toggle('btn-active', mode === 'bone');
   document.getElementById('btnModeWire').classList.toggle('btn-active', mode === 'wireframe');
+  document.getElementById('btnModeXray')?.classList.toggle('btn-active', mode === 'xray');
   document.getElementById('stressLegendWrap').style.display = (mode === 'stress') ? 'block' : 'none';
   if (femPreviewMesh && femPreviewMesh.material) {
     femPreviewMesh.material.wireframe = (mode === 'wireframe');
+    femPreviewMesh.castShadow = (mode !== 'wireframe');
+    femPreviewMesh.receiveShadow = (mode !== 'wireframe');
   }
   if (currentState && (currentState.active_stage || 4) >= 2) {
     loadActiveView(currentState, false);
   }
+};
+
+window.setRenderPreset = (presetId) => {
+  if (!renderStudio) return;
+  const resolved = renderStudio.applyPreset(presetId);
+  const sel = document.getElementById('renderPresetSelect');
+  if (sel) sel.value = resolved;
+  if (currentState && (currentState.active_stage || 4) >= 2) {
+    if (mainMesh && mainMesh.visible) {
+      const useStress = viewMode === 'stress' && Boolean(currentState.stress_ply_url);
+      if (mainMesh.material) mainMesh.material.dispose();
+      mainMesh.material = buildMainMaterial(useStress);
+    }
+  }
+};
+
+window.toggleRenderShadows = () => {
+  if (!renderStudio) return;
+  const cur = Boolean(renderStudio.getState().shadowsEnabled);
+  const next = renderStudio.setShadowsEnabled(!cur);
+  const btn = document.getElementById('btnToggleShadows');
+  if (btn) btn.classList.toggle('btn-active', next);
+};
+
+window.captureStudioRenderPng = () => {
+  const isEn = window.currentLang === 'en';
+  if (!renderStudio) {
+    showAgToast(isEn ? '⚠️ 3D Studio renderer is not ready yet.' : '⚠️ Renderer studia 3D nie jest jeszcze gotowy.', 'warn', 3500);
+    return false;
+  }
+  const rawName = String(currentState?.spec?.project_name || 'biotop_render').trim();
+  const safeBase = rawName.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'biotop_render';
+  const filename = `${safeBase}_render.png`;
+  const ok = renderStudio.captureStudioPng({ filename, theme: window.currentTheme || 'dark' });
+  if (ok) {
+    showAgToast(
+      isEn ? `📸 Saved studio render ${filename}` : `📸 Zapisano render studia ${filename}`,
+      'ok',
+      4000
+    );
+  } else {
+    showAgToast(isEn ? '⚠️ Could not capture viewport PNG.' : '⚠️ Nie udało się zapisać zrzutu PNG.', 'warn', 3500);
+  }
+  return ok;
+};
+
+window.toggleXrayMode = (forceState = null) => {
+  const next = (forceState === true || forceState === false) ? forceState : (viewMode !== 'xray');
+  window.setMaterialMode(next ? 'xray' : 'stress');
 };
 
 window.toggleInterfaces = () => {
@@ -1671,7 +1811,61 @@ window.updateClipAxis = (axis) => {
   }
 };
 
+let ctScanActive = false;
+let ctScanRafId = null;
+let ctScanPhase = 0;
+
+function stopCtScan(resetToOpen = false) {
+  if (ctScanRafId !== null) {
+    cancelAnimationFrame(ctScanRafId);
+    ctScanRafId = null;
+  }
+  ctScanActive = false;
+  document.getElementById('btnCtScan')?.classList.remove('btn-active');
+  if (resetToOpen) {
+    const sl = document.getElementById('clipSlider');
+    if (sl) {
+      const maxVal = parseFloat(sl.max) || 120;
+      sl.value = maxVal;
+      clipPlane.constant = maxVal + 20;
+      document.getElementById('btnHalfClip')?.classList.remove('btn-active');
+    }
+  }
+}
+
+window.toggleCtScan = (forceState = null) => {
+  const next = (forceState === true || forceState === false) ? forceState : !ctScanActive;
+  if (!next) {
+    stopCtScan(true);
+    return;
+  }
+  stopCtScan(false);
+  ctScanActive = true;
+  ctScanPhase = 0;
+  document.getElementById('btnCtScan')?.classList.add('btn-active');
+  let lastTs = performance.now();
+  const tick = (now) => {
+    if (!ctScanActive) return;
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+    lastTs = now;
+    ctScanPhase += dt * 1.15;
+    const sl = document.getElementById('clipSlider');
+    if (sl) {
+      const minVal = parseFloat(sl.min) ?? -120;
+      const maxVal = parseFloat(sl.max) ?? 120;
+      const t = 0.5 * (1 + Math.cos(ctScanPhase));
+      const val = minVal + (maxVal - minVal) * t;
+      sl.value = Math.round(val);
+      clipPlane.constant = val;
+      document.getElementById('btnHalfClip')?.classList.toggle('btn-active', val < maxVal - 0.5);
+    }
+    ctScanRafId = requestAnimationFrame(tick);
+  };
+  ctScanRafId = requestAnimationFrame(tick);
+};
+
 window.updateClipping = (val) => {
+  if (ctScanActive) stopCtScan(false);
   clipPlane.constant = parseFloat(val);
   const sl = document.getElementById('clipSlider');
   const btn = document.getElementById('btnHalfClip');
@@ -1682,6 +1876,7 @@ window.updateClipping = (val) => {
 };
 
 window.toggleHalfCutaway = () => {
+  if (ctScanActive) stopCtScan(false);
   const sl = document.getElementById('clipSlider');
   if (!sl) return;
   const box = getActiveBox();
@@ -2588,6 +2783,7 @@ function getDesignPreferencesFromControls(refine = false) {
     apply_dimensions: userEditedDims,
     design_scope: manufacturingCtrl.getDesignScope(),
     print_structure_mode: manufacturingCtrl.getPrintMode(),
+    internal_core_mode: manufacturingCtrl.getInternalCoreMode(),
     nozzle_mm: parseFloat(document.getElementById('nozzleSelect')?.value) || 0.4,
     preserve_character: true,
   };
@@ -3021,6 +3217,10 @@ function updateConceptMorphSummary(spec = null) {
     || (typeof manufacturingCtrl !== 'undefined' && manufacturingCtrl ? manufacturingCtrl.getPrintMode() : null)
     || currentState?.spec?.bionic?.print_structure_mode
     || 'auto';
+  const coreModeVal = b.internal_core_mode
+    || (typeof manufacturingCtrl !== 'undefined' && manufacturingCtrl ? manufacturingCtrl.getInternalCoreMode() : null)
+    || currentState?.spec?.bionic?.internal_core_mode
+    || 'auto';
 
   const { patMap, optMap, modeMap } = getMorphologyLabelMaps(isEn);
   const checkedPats = window.getSelectedBioPatternsMix ? window.getSelectedBioPatternsMix() : [];
@@ -3040,9 +3240,10 @@ function updateConceptMorphSummary(spec = null) {
       : (isEn ? '🖨️ 3D Print' : '🖨️ Druk 3D'))
     : (isEn ? '🌌 Conceptual (Free Physics)' : '🌌 Koncepcyjny (Swobodna fizyka)');
 
+  const coreSuffix = coreModeVal && coreModeVal !== 'auto' ? ` · ${coreModeVal}` : '';
   box.innerHTML = isEn
-    ? `<strong>${escapeHtml(modeLbl)}</strong> • ${escapeHtml(patLbl)} • FEM: ${escapeHtml(optLbl)} • Expression: ${flairPct}%<br/><span style="color:var(--muted);">Scope: ${escapeHtml(scopeLbl)}</span>`
-    : `<strong>${escapeHtml(modeLbl)}</strong> • ${escapeHtml(patLbl)} • MES: ${escapeHtml(optLbl)} • Ekspresja: ${flairPct}%<br/><span style="color:var(--muted);">Tryb: ${escapeHtml(scopeLbl)}</span>`;
+    ? `<strong>${escapeHtml(modeLbl)}</strong> • ${escapeHtml(patLbl)} • FEM: ${escapeHtml(optLbl)} • Expression: ${flairPct}%<br/><span style="color:var(--muted);">Scope: ${escapeHtml(scopeLbl)}${escapeHtml(coreSuffix)}</span>`
+    : `<strong>${escapeHtml(modeLbl)}</strong> • ${escapeHtml(patLbl)} • MES: ${escapeHtml(optLbl)} • Ekspresja: ${flairPct}%<br/><span style="color:var(--muted);">Tryb: ${escapeHtml(scopeLbl)}${escapeHtml(coreSuffix)}</span>`;
 }
 
 window.refreshConceptMorphSummary = () => updateConceptMorphSummary(null);
@@ -3125,6 +3326,60 @@ function renderZonesList(spec) {
     </details>`;
   }
   zList.innerHTML = zoneRows.join('') + strokeHtml;
+}
+
+function renderCoreEfficiencyUI(solverMeta) {
+  const eff = solverMeta?.core_efficiency;
+  const isEn = window.currentLang === 'en';
+  const modeNames = isEn
+    ? {
+        trabecular_bone: 'Trabecular Bone (Wolff)',
+        tpms_minimal: 'TPMS Minimal Surface',
+        cellular_spinodoid: 'Spinodoid / Voronoi Foam',
+        avian_pneumatic: 'Avian Septa Core',
+        hollow_shell: 'Hollow Shell / Tube',
+        micro_truss: 'Structural Micro-Truss',
+        fgm_field: 'Continuous FGM Gradient',
+        fractal_vascular: 'Fractal Murray Vascular',
+        monolithic_solid: 'Solid Monolith',
+      }
+    : {
+        trabecular_bone: 'Rdzeń kostny (Wolff)',
+        tpms_minimal: 'Powierzchnia TPMS',
+        cellular_spinodoid: 'Spinodoid / Piana Voronoi',
+        avian_pneumatic: 'Rdzeń ptasi z przegrodami',
+        hollow_shell: 'Pusta powłoka / rura',
+        micro_truss: 'Mikrokratownica',
+        fgm_field: 'Ciągły gradient FGM',
+        fractal_vascular: 'Fraktalno-naczyniowy (Murray)',
+        monolithic_solid: 'Lity monolit',
+      };
+  const mEl = document.getElementById('coreEffMode');
+  const sEl = document.getElementById('coreEffMassSave');
+  const kEl = document.getElementById('coreEffStiffness');
+  const iEl = document.getElementById('coreEffIndex');
+  const dEl = document.getElementById('dfamCoreEffVal');
+  if (!eff) {
+    if (mEl) mEl.textContent = '-';
+    if (sEl) sEl.textContent = '-';
+    if (kEl) kEl.textContent = '-';
+    if (iEl) iEl.textContent = '-';
+    if (dEl) dEl.textContent = '-';
+    return;
+  }
+  const cName = modeNames[eff.core_mode] || eff.core_mode || '-';
+  const saveTxt = eff.mass_saving_vs_monolith_pct > 0 ? `-${eff.mass_saving_vs_monolith_pct}%` : '0%';
+  const stiffTxt = `${eff.retained_bending_stiffness_pct}%`;
+  const idxTxt = `${eff.bone_efficiency_index}×${eff.wolff_aligned ? ' (Wolff)' : ''}`;
+  if (mEl) mEl.textContent = cName;
+  if (sEl) sEl.textContent = saveTxt;
+  if (kEl) kEl.textContent = stiffTxt;
+  if (iEl) iEl.textContent = idxTxt;
+  if (dEl) {
+    dEl.textContent = isEn
+      ? `${cName}: ${saveTxt} mass / ${stiffTxt} stiffness (${eff.bone_efficiency_index}×)`
+      : `${cName}: ${saveTxt} masy / ${stiffTxt} sztywności (${eff.bone_efficiency_index}×)`;
+  }
 }
 
 function applyStateToUI(data, refitCamera = false) {
@@ -3693,6 +3948,7 @@ function applyStateToUI(data, refitCamera = false) {
   if (typeof manufacturingCtrl !== 'undefined' && manufacturingCtrl) {
     manufacturingCtrl.syncFromSpec(spec, data);
   }
+  renderCoreEfficiencyUI(sm);
   syncBedUI(spec, data.bed_fit, data.split_report, pr);
   syncRealityCalibrationStatus(data, spec);
   renderPresetCatalog(data);
@@ -5985,6 +6241,7 @@ window.undoSpecChange = () => historyMgr.undo();
 window.redoSpecChange = () => historyMgr.redo();
 window.setDesignScope = (scope, trig = true) => manufacturingCtrl.setDesignScope(scope, trig);
 window.setPrintStructureMode = (mode, trig = true) => manufacturingCtrl.setPrintStructureMode(mode, trig);
+window.setInternalCoreMode = (mode, trig = true) => manufacturingCtrl.setInternalCoreMode(mode, trig);
 window.applyPerimetersPreset = (cnt) => manufacturingCtrl.applyPerimetersPreset(cnt);
 window.onPrintWallManualChange = () => manufacturingCtrl.onPrintWallManualChange();
 window.onApplicatorPresetChanged = () => manufacturingCtrl.onApplicatorPresetChanged();
@@ -6259,6 +6516,7 @@ const ASSIST_PARAM_LABELS = {
   nozzle_mm: ['Dysza [mm]', 'Nozzle [mm]'],
   design_scope: ['Tryb projektu', 'Design scope'],
   print_structure_mode: ['Strategia druku 3D', '3D print strategy'],
+  internal_core_mode: ['Struktura wnętrza', 'Internal core'],
   flat_base_cut: ['Płaska podstawa 3D', 'Flat 3D base cut'],
   perturbation_strength: ['Eksploracja SGLD', 'SGLD exploration'],
   spatial_dropout_rate: ['Dropout przestrzenny', 'Spatial dropout'],
@@ -6515,6 +6773,7 @@ window.gatherAssistCurrentParams = () => {
     nozzle_mm: num('nozzleSelect', 0.4),
     design_scope: manufacturingCtrl.getDesignScope(),
     print_structure_mode: manufacturingCtrl.getPrintMode(),
+    internal_core_mode: manufacturingCtrl.getInternalCoreMode(),
     flat_base_cut: Boolean(document.getElementById('chkFlatBase')?.checked),
     perturbation_strength: num('rngPerturbStrength', 0.15),
     spatial_dropout_rate: num('rngSpatialDropout', 0.10),
@@ -7341,6 +7600,12 @@ function _applyControlValuesBatch(patchObj, highlight = true) {
     mark('print3dSettingsWrap');
   }
 
+  if (patchObj.internal_core_mode !== undefined) {
+    manufacturingCtrl.setInternalCoreMode(patchObj.internal_core_mode, false);
+    mark('conceptualCoreSelect');
+    mark('printInfillCoreSelect');
+  }
+
   if (patchObj.perturbation_strength !== undefined) {
     const ps = document.getElementById('rngPerturbStrength');
     if (ps) {
@@ -7609,7 +7874,7 @@ window.runCurrentModelCritique = async () => {
   const btn = document.getElementById('btnCritiqueCurrent');
   const isEn = window.currentLang === 'en';
   const promptTxt = (document.getElementById('aiPromptInput')?.value || '').trim()
-    || (currentState?.spec?.name || (isEn ? 'Current BioTopo model' : 'Aktualny model BioTopo'));
+    || (currentState?.spec?.name || (isEn ? 'Current BioTop model' : 'Aktualny model BioTop'));
   const { critic_provider, critic_model } = getSelectedCriticSpec();
   const fallbackProv = document.getElementById('aiProviderSelect')?.value || 'claude_cli';
   const effectiveProv = critic_provider || (fallbackProv === 'antigravity_mcp' ? 'claude_cli' : fallbackProv);
@@ -8447,8 +8712,8 @@ function refreshAiIntegrationModalFields() {
         },
       },
     },
-    agent_prompt_pl: `Połącz się z lokalnym BioTopo Studio (${origin}). Przeczytaj instrukcję z ${origin}/llms.txt i użyj serwera MCP 'biotopo-studio' lub /api/ai/exchange/*.`,
-    agent_prompt_en: `Connect to local BioTopo Studio (${origin}). Read ${origin}/llms.txt and use the 'biotopo-studio' MCP server or /api/ai/exchange/*.`,
+    agent_prompt_pl: `Połącz się z lokalnym BioTop Studio (${origin}). Przeczytaj instrukcję z ${origin}/llms.txt i użyj serwera MCP 'biotopo-studio' lub /api/ai/exchange/*.`,
+    agent_prompt_en: `Connect to local BioTop Studio (${origin}). Read ${origin}/llms.txt and use the 'biotopo-studio' MCP server or /api/ai/exchange/*.`,
   };
   const promptEl = document.getElementById('aiIntPromptBox');
   const pathEl = document.getElementById('aiIntGuidePathInput');

@@ -1,4 +1,4 @@
-"""FastAPI backend for BioTopo Studio with 4-Stage Engineering Pipeline & Bed Splitting."""
+"""FastAPI backend for BioTop Studio with 4-Stage Engineering Pipeline & Bed Splitting."""
 
 from __future__ import annotations
 import base64
@@ -897,7 +897,7 @@ app = FastAPI(
     title="BIOTOP - Stwarzanie Organiczne (REST API & 4-Stage CAD/FEM Engine)",
     version=__version__,
     description=(
-        "Interfejs HTTP REST / OpenAPI dla **BioTopo Studio (BIOTOP)**.\n\n"
+        "Interfejs HTTP REST / OpenAPI dla **BioTop Studio (BIOTOP)**.\n\n"
         "Pozwala zewnętrznym programom, skryptom Python/Node/Bash oraz systemom CAD/CAM sterować "
         "4-etapowym potokiem bionicznego projektowania (Layout -> Hex8 MES 3D -> Siatka HD & B-Rep -> DfAM/Podział 3D), "
         "uruchamiać pętle AI oraz pobierać pliki STL, OBJ, PLY, STEP, .blend i paczki ZIP.\n\n"
@@ -1363,12 +1363,17 @@ def api_docs_ai_assistants(lang: str = "pl", download: bool = False) -> PlainTex
     return _doc_response("INSTRUKCJA_ASYSTENTOW_AI.md", "AI_ASSISTANTS_GUIDE_EN.md", lang, download=download)
 
 
+@app.get("/api/docs/soul", response_class=PlainTextResponse, tags=["Dokumentacja"])
+def api_docs_soul(lang: str = "pl", download: bool = False) -> PlainTextResponse:
+    return _doc_response("DUSZA_PROJEKTU.md", "PROJECT_SOUL_EN.md", lang, download=download)
+
+
 @app.get("/llms.txt", response_class=PlainTextResponse, tags=["Dokumentacja"])
 def llms_txt() -> PlainTextResponse:
     """Zwięzły przewodnik odkrywania API i protokołu wymiany dla asystentów AI (OpenClaw, Antigravity, Claude)."""
     auth_enabled = bool(os.getenv("BIOTOPO_API_KEY", "").strip())
     lines = [
-        "# BIOTOP — BioTopo Studio (AI Assistant & OpenClaw Integration)",
+        "# BIOTOP — BioTop Studio (AI Assistant & OpenClaw Integration)",
         "",
         "> 4-stage bionic 3D CAD, Hex8 FEM topology optimization, DfAM 3D-print preparation, and multi-view PNG preview engine.",
         f"> Version: {__version__}",
@@ -1386,6 +1391,11 @@ def llms_txt() -> PlainTextResponse:
         "- POST /api/ai/assistant/chat — run conversational parameter-tuning turn (sync or async Grok bridge)",
         "- GET /api/ai/assistant/poll/{request_id} — poll asynchronous Grok Bot parameter assistant result",
         "- GET /api/schema — full BionicSpec JSON Schema & valid enums",
+        "",
+        "## Project Soul & Design Scope",
+        "- `conceptual` (default): Prelude to future technologies (zero manufacturing constraints — internal bone/TPMS/hollow/FGM structures or free solid monolith without formwork limits).",
+        "- `print_3d`: The only mode obeying current 3D printing / formwork manufacturing constraints (bed fit, nozzle, overhangs, drain holes).",
+        "- Project Soul (PL / EN): `/api/docs/soul?lang=en` (or `/help?doc=soul&lang=en`)",
         "",
         "## Coordinate System Rule (Critical)",
         "- Units: millimeters (mm). Origin (0, 0, 0) is ALWAYS at the center of bounding_box_mm = [bx, by, bz].",
@@ -1411,12 +1421,12 @@ def get_ai_integration_info(request: Request) -> Dict[str, Any]:
     skill_path = str(REPO_ROOT / "integrations" / "openclaw" / "biotopo-studio" / "SKILL.md")
 
     agent_prompt_pl = (
-        f"Połącz się z lokalnym BioTopo Studio ({base_url}). "
+        f"Połącz się z lokalnym BioTop Studio ({base_url}). "
         f"Przeczytaj instrukcję integracji z pliku '{guide_pl}' (lub z {llms_url}), "
         f"a następnie użyj serwera MCP 'biotopo-studio' lub endpointów /api/ai/exchange/* (np. /api/ai/exchange/bundle i /api/ai/exchange/import)."
     )
     agent_prompt_en = (
-        f"Connect to local BioTopo Studio ({base_url}). "
+        f"Connect to local BioTop Studio ({base_url}). "
         f"Read the integration guide from '{guide_en}' (or from {llms_url}), "
         f"then use the 'biotopo-studio' MCP server or /api/ai/exchange/* endpoints (e.g. /api/ai/exchange/bundle and /api/ai/exchange/import)."
     )
@@ -2614,7 +2624,7 @@ def api_antigravity_launch() -> Dict[str, Any]:
     pending = ai_router.get_pending_task() or {}
     raw_prompt = str(pending.get("prompt") or "").strip()
     short_prompt = (raw_prompt[:57] + "...") if len(raw_prompt) > 60 else raw_prompt
-    title = f"BioTopo Studio: {short_prompt}" if short_prompt else "BioTopo Studio Task"
+    title = f"BioTop Studio: {short_prompt}" if short_prompt else "BioTop Studio Task"
 
     payload: Dict[str, Any] = {
         "title": title,
@@ -2642,8 +2652,8 @@ def api_antigravity_launch() -> Dict[str, Any]:
         raise HTTPException(
             status_code=503,
             detail=(
-                f"Nie udało się połączyć z Antigravity ({ls_addr}) — sesja Antigravity, z której uruchomiono serwer BioTopo, "
-                "prawdopodobnie została zamknięta lub zmieniła port. Zrestartuj serwer BioTopo z bieżącej sesji Antigravity "
+                f"Nie udało się połączyć z Antigravity ({ls_addr}) — sesja Antigravity, z której uruchomiono serwer BioTop, "
+                "prawdopodobnie została zamknięta lub zmieniła port. Zrestartuj serwer BioTop z bieżącej sesji Antigravity "
                 "albo wklej skopiowane polecenie w czacie (Ctrl+V → Enter)."
             ),
         ) from exc

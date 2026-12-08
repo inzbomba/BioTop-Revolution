@@ -1,4 +1,4 @@
-# User Guide — BIOTOP (BioTopo Studio)
+# User Guide — BIOTOP (BioTop Studio)
 
 **BIOTOP — Organic Creation** is an engineering environment for biomimetic 3D design, two-scale 3D Finite Element topology optimization (**Hex8 FEM**), and Design for Additive Manufacturing (**DfAM**). It combines AI-assisted geometry synthesis (local models, CLI, APIs, and Antigravity MCP integration), nature-inspired physics, and CAD/3D export (STL, OBJ, PLY, STEP, FreeCAD, Blender).
 
@@ -83,8 +83,14 @@ Every project in BIOTOP progresses through **4 decoupled computational stages**:
 ### *Character-First Two-Scale FEM* Strategy
 Unlike traditional tools that optimize a uniform solid block and only apply a surface texture afterwards, BIOTOP lets you choose the **bionic character** (e.g., *Trabecular Bone*, *Voronoi 3D*, *Gyroid*) and **construction form** (e.g., *Solid Shell*, *Openwork Lattice*, *Geodesic Diagrid*, *Ribbed Monocoque*, *Tension Membrane*, *Hyper-Spatial 3D*, or zonal form mix) up front. Already in Stage 2, the FEM solver accounts for the effective stiffness and stress concentration of that microstructure, and between AI iterations **FEM-guided SKO morphogenesis** thickens high-$K_t$ stress hotspots, slims dead zones, and grows spatial arches and gussets.
 
-### First-Principles (Zero-Bias) Design Paradigm
-BIOTOP is built around a paradigm shift in design and manufacturing: instead of repeating traditional CAD habits (orthogonal blocks, unnecessary monoliths, symmetry out of habit), we design from **first principles of physics and fabrication** for true structural and material optimality (**Zero-Bias**). **Nature** serves as a liberating pattern to break free from legacy design habits rather than a rigid dogma — and beyond monolithic 3D printing, the engine also supports **3D-printed formwork shells and split molds (`Formwork`)** for casting PU foams, resins, concrete/UHPC, and fiber-reinforced composites.
+### First-Principles (Zero-Bias) Design Paradigm & Project Soul
+BIOTOP is built around a paradigm shift in design and manufacturing: instead of repeating traditional CAD habits (orthogonal blocks, unnecessary monoliths, symmetry out of habit), we design from **first principles of physics** for true structural optimality (**Zero-Bias**). **Nature** serves as a liberating pattern to break free from legacy design habits.
+
+> **Project Soul — Prelude to future technologies (zero manufacturing constraints):**
+> - **🌌 Conceptual Mode (`design_scope = "conceptual"`):** we reject **all** constraints of today's manufacturing technologies. Instead of needless monoliths, we target **internal structures** inspired by bone (cortical shell + Wolff trabeculae), TPMS minimal surfaces, pneumatic avian septa, or a **hollow shell / tube** (matter solely on the surface, like a future wave/field-forming process). When the user requests a solid material (concrete, reinforced concrete, metal), we still ignore fabrication hurdles such as *"how to build the formwork"*.
+> - **🖨️ 3D Print / Formwork Mode (`design_scope = "print_3d"`):** the **only mode** bound to real-world fabrication today (build plate, nozzle, 3D EDT wall audit, overhangs, slicer/bionic infill, drain holes, and real `Formwork` shells/molds).
+> - **Interior architecture (`bionic.internal_core_mode`) & inspection:** in the **🖨️ Manufacturing** tab (both in Conceptual mode and in `bionic_infill` 3D Print mode instead of generic slicer grid infill) you can pick the internal structure, review **Core Efficiency (Bone Index)** and the **Technology Gap** notice, and inspect the inside via **🦴 X-Ray** or animated **🔬 CT Scan**.
+> - Full manifesto and 9-structure interior catalog: [`PROJECT_SOUL_EN.md`](PROJECT_SOUL_EN.md) (also available at `/help?doc=soul&lang=en`).
 
 ---
 
@@ -109,7 +115,7 @@ The interface is organized into **5 main areas**:
    - **`▶ Next Stage`** — advances to the next uncomputed stage.
    - **`⚡ Auto 1→4`** — runs the entire pipeline straight through to Stage 4.
 
-3. **Left Sidebar** with tabs: **✨ AI Designer**, **🌍 Material & Loads**, **🧬 Bionics & Mesh**, and **💡 Idea & Patterns** (*Idea & Wzorce*).
+3. **Left Sidebar** with tabs: **✨ AI Designer**, **🌍 Material & Loads**, **🧬 Bionics & Mesh**, **🖨️ Manufacturing** (`🌌 Conceptual` vs `🖨️ 3D Print / Formwork` switcher, printer profiles, STL strategies, and `Formwork`), and **💡 Idea & Patterns** (*Idea & Wzorce*).
 4. **Central 3D Viewport** (Three.js WebGL canvas with inspection toolbar and stress legend).
 5. **Right Analytics Panel** (Live Activity, 3D FEM, DfAM, Print Bed & Split, Mass in Other Materials, Boundary Zones list).
 
@@ -174,7 +180,7 @@ The collapsible **`💬 Parameter Assistant (AI)`** card in **✨ AI Designer** 
 - **AI Model, Thinking / Effort, and Honest Execution Statuses:**
   - Effort levels: `low`, `medium`, `high`, `xhigh`, `max`, plus a custom model ID field.
   - Every model option and dynamic info banner (`#aiProviderNote`, `#aiCriticNote`) surfaces the **honest server execution status**:
-    - **`[IDE Hint]`** (`[Wskazówka IDE]`) — under `Antigravity IDE MCP`, the selected model name is written to `workspace/ai_inbox/active_task.json` as a preference/hint while execution uses the model currently active in Antigravity IDE (plus `pro`/`flash` subagents). To invoke that model directly from BioTopo Studio, switch the engine to `OpenAI API`, `Claude API`, or `Claude Code CLI`.
+    - **`[IDE Hint]`** (`[Wskazówka IDE]`) — under `Antigravity IDE MCP`, the selected model name is written to `workspace/ai_inbox/active_task.json` as a preference/hint while execution uses the model currently active in Antigravity IDE (plus `pro`/`flash` subagents). To invoke that model directly from BioTop Studio, switch the engine to `OpenAI API`, `Claude API`, or `Claude Code CLI`.
     - **`[IDE Subagents]`** (`[Subagenty IDE]`) — for `auto_hybrid` under `Antigravity IDE MCP`: work is split between the active main agent and `pro` (Architect/Critic) + `flash` (Builder) subagents.
     - **`[Live API]`** (`[Aktywne API]`) — the provider API key (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`) is configured and requests call the live API directly.
     - **`[No API Key]`** (`[Brak klucza API]`) — the required environment variable is missing in the server process; the warning banner names the exact missing variable.
@@ -282,7 +288,7 @@ Selecting a material updates Young's modulus `E`, density, yield strength `yield
 ## 7. Conceptual Origin (`QuantumIdea.pl` & `QuantumIdea.tech`), 💡 Idea & Patterns Tab, Neural Exploration & GA
 
 ### Conceptual Origin — From 3D Printing to Creating (`QuantumIdea.pl` & `QuantumIdea.tech`)
-**BIOTOP (BioTopo Studio — Organic Creation)** brings to life the long-term vision published on **[QuantumIdea.pl](https://quantumidea.pl)** and **[QuantumIdea.tech](https://quantumidea.tech)** — elevating manufacturing to a higher level of abstraction, moving away from manual CAD drafting and conventional 3D printing toward autonomous **creating** of structures derived from physics, function, and nature:
+**BIOTOP (BioTop Studio — Organic Creation)** brings to life the long-term vision published on **[QuantumIdea.pl](https://quantumidea.pl)** and **[QuantumIdea.tech](https://quantumidea.tech)** — elevating manufacturing to a higher level of abstraction, moving away from manual CAD drafting and conventional 3D printing toward autonomous **creating** of structures derived from physics, function, and nature:
 
 - 📜 [**“Ewolucja druku 3D: Stwarzarka — kolejny poziom abstrakcji procesu produkcji”** (QuantumIdea.pl, 2020)](https://quantumidea.pl/2020/02/04/ewolucja-druku-3d-stwarzarka-kolejny-poziomu-abstrakcji-procesu-produkcji/) — the *Stwarzarka* ("Creator") concept, where the designer defines intent, loads, and constraints while the system synthesizes an optimal manufacturable form.
 - 🌱 [**“Dlaczego zacząłem?” — Natural Topology** (QuantumIdea.pl, 2020)](https://quantumidea.pl/2020/08/23/dlaczego-zaczalem/) — the origin of searching for natural topologies and breaking free from orthogonal legacy CAD habits.

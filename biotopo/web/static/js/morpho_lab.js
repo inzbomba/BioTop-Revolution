@@ -1,5 +1,5 @@
 /**
- * BioTopo Morphogenesis Lab 3D & Interactive Controller:
+ * BioTop Morphogenesis Lab 3D & Interactive Controller:
  * - 3D Wolff Principal Stress Lines (tension #f59e0b, compression #06b6d4)
  * - Morphogenesis Growth Timeline (InstancedMesh evolving voxel scrub & playback)
  * - Direct 3D Physics Gizmos (pure Three.js Raycaster + Plane drag handles)

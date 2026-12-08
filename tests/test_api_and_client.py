@@ -72,6 +72,19 @@ def test_rest_discovery_docs_cors_and_auth(monkeypatch: pytest.MonkeyPatch) -> N
         assert "BIOTOP" in r_help.text
         assert "langPlBtn" in r_help.text
         assert "langEnBtn" in r_help.text
+        assert "tabSoul" in r_help.text
+
+        r_soul_doc = client.get("/api/docs/soul")
+        assert r_soul_doc.status_code == 200
+        assert "Preludium technologii przyszłości" in r_soul_doc.text
+
+        r_soul_doc_en = client.get("/api/docs/soul?lang=en")
+        assert r_soul_doc_en.status_code == 200
+        assert "Prelude to future technologies" in r_soul_doc_en.text
+
+        r_llms = client.get("/llms.txt")
+        assert r_llms.status_code == 200
+        assert "/api/docs/soul" in r_llms.text
 
         r_user_doc = client.get("/api/docs/user-manual")
         assert r_user_doc.status_code == 200

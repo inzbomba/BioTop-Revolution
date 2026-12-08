@@ -27,7 +27,80 @@ export function createManufacturingController({
 }) {
   let currentDesignScope = 'conceptual';
   let currentPrintMode = 'auto';
+  let currentInternalCoreMode = 'auto';
   let currentWallPerimeters = null;
+  let lastTransitionFromConceptual = false;
+
+  const CORE_HINT_PL = {
+    auto: 'Automatycznie dopasowuje strukturę wnętrza do wybranego wzorca bionicznego i konstrukcji.',
+    trabecular_bone: 'Warstwa korowa + beleczki Wolffa ułożone wzdłuż głównych trajektorii naprężeń (jak w kości udowej).',
+    tpms_minimal: 'Powierzchnie minimalne TPMS (Gyroid / Schwarz / Neovius) o zerowej krzywiźnie średniej.',
+    cellular_spinodoid: 'Nieperiodyczne mikrostruktury spinodoidalne / Voronoi 3D o płynnej anizotropii.',
+    avian_pneumatic: 'Cienka powłoka + poprzeczne przegrody (septa) przeciw wyboczeniu na wzór kości ptaka.',
+    hollow_shell: 'Materia wyłącznie po powierzchni (jak rura / skorupa — np. technologia przyszłości: fala modelująca blachę).',
+    micro_truss: 'Przestrzenne mikrokratownice Octet-Truss / Auxetic zdominowane czystym rozciąganiem.',
+    fgm_field: 'Ciągły gradient funkcjonalny (FGM): grubsza kora i gęstszy rdzeń w strefach naprężeń MES.',
+    fractal_vascular: 'Rdzeń beleczkowy połączony z rozgałęzionymi kanałami wewnętrznymi wg prawa Murraya.',
+    monolithic_solid: 'Świadomy lity monolit (beton, żelbet, metal) — w trybie koncepcyjnym bez ograniczeń szalunku czy formy!',
+  };
+  const CORE_HINT_EN = {
+    auto: 'Automatically matches interior architecture to the active bionic pattern and construction mode.',
+    trabecular_bone: 'Cortical shell + Wolff trabeculae aligned along principal FEM stress trajectories.',
+    tpms_minimal: 'Zero-mean-curvature TPMS minimal surfaces (Gyroid / Schwarz / Neovius).',
+    cellular_spinodoid: 'Non-periodic spinodoid / 3D Voronoi cellular foam with smooth anisotropy.',
+    avian_pneumatic: 'Thin outer shell + angled internal anti-buckling septa inspired by bird bones.',
+    hollow_shell: 'Matter solely along the surface boundary (tube/shell — e.g., future wave/field sheet forming).',
+    micro_truss: 'Stretching-dominated Octet-Truss / Auxetic structural micro-lattices.',
+    fgm_field: 'Continuous Functionally Graded Material (FGM): thicker cortex & denser core at FEM stress peaks.',
+    fractal_vascular: 'Trabecular core integrated with Murray’s Law bifurcating internal channels.',
+    monolithic_solid: 'Deliberate solid monolith (concrete, rebar, metal) — free from formwork limits in Conceptual mode!',
+  };
+
+  function updateCoreSelectUI() {
+    const isEn = window.currentLang === 'en';
+    const hints = isEn ? CORE_HINT_EN : CORE_HINT_PL;
+    const cSel = document.getElementById('conceptualCoreSelect');
+    if (cSel) cSel.value = currentInternalCoreMode;
+    const cHint = document.getElementById('conceptualCoreHint');
+    if (cHint) cHint.textContent = hints[currentInternalCoreMode] || hints.auto;
+
+    const pSel = document.getElementById('printInfillCoreSelect');
+    if (pSel) {
+      const pVal = (currentInternalCoreMode === 'hollow_shell' || currentInternalCoreMode === 'monolithic_solid')
+        ? 'auto'
+        : currentInternalCoreMode;
+      pSel.value = pVal;
+    }
+    const pHint = document.getElementById('printInfillCoreHint');
+    if (pHint) {
+      pHint.textContent = isEn
+        ? 'Bakes the chosen architecture into the STL under nozzle-width rules instead of generic slicer grid infill.'
+        : 'Wypala wybraną strukturę wprost w STL pod grubość dyszy, zamiast losowej kratki ze slicera.';
+    }
+  }
+
+  function renderTechGapNotice(printReport, solverMeta) {
+    const banner = document.getElementById('techGapBanner');
+    const list = document.getElementById('techGapList');
+    if (!banner || !list) return;
+    if (currentDesignScope !== 'print_3d') {
+      banner.style.display = 'none';
+      return;
+    }
+    const gap = printReport?.tech_gap;
+    const isEn = window.currentLang === 'en';
+    if (!gap || (!gap.has_gap && !lastTransitionFromConceptual)) {
+      banner.style.display = 'none';
+      return;
+    }
+    const items = isEn ? (gap.items_en || []) : (gap.items_pl || []);
+    if (!items.length) {
+      banner.style.display = 'none';
+      return;
+    }
+    list.innerHTML = items.map(txt => `<li>${escapeHtml(txt)}</li>`).join('');
+    banner.style.display = 'flex';
+  }
 
   function computeWallFromPerimeters(nozzleMm, perimeters) {
     const nz = Math.max(0.15, Math.min(2.0, parseFloat(nozzleMm) || 0.4));
@@ -43,9 +116,12 @@ export function createManufacturingController({
     });
 
     const conceptBox = document.getElementById('conceptualModeInfo');
+    const conceptCoreCard = document.getElementById('conceptualCoreCard');
     const printWrap = document.getElementById('print3dSettingsWrap');
     if (conceptBox) conceptBox.style.display = isPrint ? 'none' : 'flex';
+    if (conceptCoreCard) conceptCoreCard.style.display = isPrint ? 'none' : 'flex';
     if (printWrap) printWrap.style.display = isPrint ? 'flex' : 'none';
+    updateCoreSelectUI();
 
     const step4 = document.getElementById('stepPill4');
     if (step4) {
@@ -92,15 +168,34 @@ export function createManufacturingController({
   }
 
   function setDesignScope(scope, triggerRebuild = true) {
+    const prevScope = currentDesignScope;
     currentDesignScope = scope === 'print_3d' ? 'print_3d' : 'conceptual';
+    if (prevScope === 'conceptual' && currentDesignScope === 'print_3d') {
+      lastTransitionFromConceptual = true;
+    } else if (currentDesignScope === 'conceptual') {
+      lastTransitionFromConceptual = false;
+    }
     if (currentDesignScope === 'print_3d' && currentPrintMode === 'auto') {
       currentPrintMode = 'solid_slicer';
     }
     updateScopeVisibilityUI();
     updateStructureModeCardsUI();
+    const st = typeof getCurrentState === 'function' ? getCurrentState() : null;
+    renderTechGapNotice(st?.print_report, st?.solver_meta);
     if (currentDesignScope === 'print_3d' && typeof setBedBoxVisible === 'function') {
       setBedBoxVisible(true);
     }
+    if (triggerRebuild && typeof scheduleRebuild === 'function') {
+      scheduleRebuild(false);
+    }
+    if (typeof window.refreshConceptMorphSummary === 'function') {
+      window.refreshConceptMorphSummary();
+    }
+  }
+
+  function setInternalCoreMode(mode, triggerRebuild = true) {
+    currentInternalCoreMode = mode || 'auto';
+    updateCoreSelectUI();
     if (triggerRebuild && typeof scheduleRebuild === 'function') {
       scheduleRebuild(false);
     }
@@ -289,6 +384,7 @@ export function createManufacturingController({
     const b = spec?.bionic || {};
     currentDesignScope = b.design_scope === 'print_3d' || b.formwork?.enabled ? 'print_3d' : 'conceptual';
     currentPrintMode = b.print_structure_mode || (b.formwork?.enabled ? 'formwork_fill' : 'auto');
+    currentInternalCoreMode = b.internal_core_mode || 'auto';
     currentWallPerimeters = b.wall_perimeters || null;
 
     if (data?.printer_presets) {
@@ -329,12 +425,14 @@ export function createManufacturingController({
 
     updateScopeVisibilityUI();
     updateStructureModeCardsUI();
+    renderTechGapNotice(data?.print_report, data?.solver_meta);
   }
 
   function applyToSpec(spec) {
     spec.bionic = spec.bionic || {};
     spec.bionic.design_scope = currentDesignScope;
     spec.bionic.print_structure_mode = currentDesignScope === 'conceptual' ? 'auto' : currentPrintMode;
+    spec.bionic.internal_core_mode = currentInternalCoreMode || 'auto';
     spec.bionic.wall_perimeters = currentWallPerimeters;
     spec.bionic.enclosed_infill_shell = document.getElementById('chkEnclosedInfill')?.checked !== false;
     spec.bionic.drain_holes_enabled = Boolean(document.getElementById('chkDrainHoles')?.checked);
@@ -358,6 +456,8 @@ export function createManufacturingController({
   return {
     setDesignScope,
     setPrintStructureMode,
+    setInternalCoreMode,
+    renderTechGapNotice,
     applyPerimetersPreset,
     onPrintWallManualChange,
     onApplicatorPresetChanged,
@@ -368,5 +468,6 @@ export function createManufacturingController({
     applyToSpec,
     getDesignScope: () => currentDesignScope,
     getPrintMode: () => currentPrintMode,
+    getInternalCoreMode: () => currentInternalCoreMode,
   };
 }

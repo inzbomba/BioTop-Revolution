@@ -1,4 +1,4 @@
-"""Reference media manager for BioTopo Studio AI vision workflows.
+"""Reference media manager for BioTop Studio AI vision workflows.
 
 Supports user-uploaded reference photos (png, jpg, jpeg, webp, bmp) and videos
 (mp4, webm, mov, avi, mkv, gif) in `workspace_dir / "ai_references"`.

@@ -1,4 +1,4 @@
-"""Official MCP Server exposing BioTopo Studio 4-Stage CAD/FEM/3D-Print & Iterative Agent Pipeline."""
+"""Official MCP Server exposing BioTop Studio 4-Stage CAD/FEM/3D-Print & Iterative Agent Pipeline."""
 
 from __future__ import annotations
 import json
@@ -12,7 +12,7 @@ from mcp.server.mcpserver import Image, MCPServer
 from biotopo.ai.router import ANTIGRAVITY_MODELS, EFFORT_LEVELS, SYSTEM_PROMPT
 from biotopo.ai.validator import format_validation_feedback, validate_bionic_spec
 from biotopo.materials import MATERIALS
-from biotopo.models import BionicSpec, PRESETS
+from biotopo.models import BionicSpec, INTERNAL_CORE_MODES, PRESETS
 from biotopo.print3d.splitter import PRINTER_PROFILES
 
 STUDIO_URL = os.getenv("BIOTOPO_STUDIO_URL", "http://127.0.0.1:8080").rstrip("/")
@@ -25,9 +25,9 @@ mcp = MCPServer(
         "podglądem 4-rzutowym PNG, pętlą iteracyjną i eksportem CAD z poziomu Antigravity."
     ),
     instructions=(
-        "Aby projektować złożone modele 3D wysokiej jakości w BioTopo Studio (http://127.0.0.1:8080):\n"
+        "Aby projektować złożone modele 3D wysokiej jakości w BioTop Studio (http://127.0.0.1:8080):\n"
         "1. Sprawdź `biotopo_get_pending_task` (jeśli użytkownik kliknął zlecenie w UI) oraz `biotopo_get_spec_schema` / `biotopo_list_references`.\n"
-        "2. Uwzględnij nadrzędny tryb `bionic.design_scope` (`'conceptual'` = swobodna fizyka MES bez ograniczeń stołu/dyszy/zwisów vs `'print_3d'` = druk 3D z audytem `printer_profile`, `printer_bed_mm`, `nozzle_mm` i wyborem `bionic.print_structure_mode`: `'auto'` | `'solid_slicer'` | `'bionic_infill'` | `'hollow_shell'` | `'formwork_fill'`).\n"
+        "2. Uwzględnij nadrzędny tryb `bionic.design_scope`: `'conceptual'` to Preludium technologii przyszłości (ZERO ograniczeń produkcji/szalunku — preferuj struktury wewnętrzne jak kość, TPMS lub pustą powłokę, a przy litym materiale jak beton/żelbet/metal ignoruj kwestię szalunku) vs `'print_3d'` (JEDYNY tryb realiów dzisiejszego druku 3D z audytem `printer_profile`, `printer_bed_mm`, `nozzle_mm` i wyborem `bionic.print_structure_mode`: `'auto'` | `'solid_slicer'` | `'bionic_infill'` | `'hollow_shell'` | `'formwork_fill'`).\n"
         "3. Podziel pracę między role/podagenty: Architekt + Krytyk Wizualny (`pro`) planują geometrię w układzie (0,0,0)=środek i oceniają rzuty, a Budowniczy (`flash`) buduje i waliduje BionicSpec.\n"
         "4. Zawsze najpierw uruchom `biotopo_validate_spec`, następnie `biotopo_apply_spec(stop_at_stage=1)` lub `biotopo_patch_spec`, i obejrzyj model przez `biotopo_render_preview`.\n"
         "5. Przejdź przez etapy `biotopo_run_stage(2/3/4)`, ponownie wywołaj `biotopo_render_preview` i iteruj (`Wytwórz -> Oceń -> Popraw`), aż connected_components==1, is_watertight==true oraz sylwetka w 4 rzutach pasuje do celu."
@@ -42,7 +42,7 @@ def _api(
     timeout: float = 360.0,
     tool_name: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Call the live BioTopo Studio FastAPI backend cleanly."""
+    """Call the live BioTop Studio FastAPI backend cleanly."""
     url = f"{STUDIO_URL}{path}"
     api_key = os.getenv("BIOTOPO_API_KEY", "").strip()
     headers: Dict[str, str] = {"X-Biotopo-Client": "antigravity_mcp"}
@@ -60,17 +60,17 @@ def _api(
             return resp.json()
     except httpx.TimeoutException as exc:
         raise RuntimeError(
-            f"Przekroczono limit czasu ({int(timeout)}s) żądania {method} {path} do BioTopo Studio — "
+            f"Przekroczono limit czasu ({int(timeout)}s) żądania {method} {path} do BioTop Studio — "
             "dla dużych prototypów wykonuj etapy krok po kroku (`biotopo_run_stage(2)` -> `biotopo_run_stage(3)` -> `biotopo_run_stage(4)`)."
         ) from exc
     except httpx.ConnectError as exc:
         start_py_path = str(Path(__file__).resolve().parents[1] / "start.py")
         raise RuntimeError(
-            f"BioTopo Studio nie odpowiada pod {STUDIO_URL}. "
+            f"BioTop Studio nie odpowiada pod {STUDIO_URL}. "
             f"Uruchom serwer poleceniem 'python {start_py_path} --host 127.0.0.1 --port 8080'."
         ) from exc
     except httpx.HTTPStatusError as exc:
-        raise RuntimeError(f"Błąd BioTopo Studio HTTP {exc.response.status_code}: {exc.response.text}") from exc
+        raise RuntimeError(f"Błąd BioTop Studio HTTP {exc.response.status_code}: {exc.response.text}") from exc
 
 
 def _compact_state(data: Dict[str, Any], include_spec: bool = False) -> Dict[str, Any]:
@@ -268,9 +268,11 @@ def biotopo_get_spec_schema() -> Dict[str, Any]:
         "primary_load_mode_options": ["auto", "custom"],
         "design_scope_options": ["conceptual", "print_3d"],
         "print_structure_mode_options": ["auto", "solid_slicer", "bionic_infill", "hollow_shell", "formwork_fill"],
+        "internal_core_mode_options": list(INTERNAL_CORE_MODES),
         "design_scope_guide": {
-            "conceptual": "Swobodna fizyka MES i morfogeneza bez ograniczeń stołu drukarki, średnicy dyszy i kątów zwisów.",
-            "print_3d": "Projektowanie pod wytwarzanie przyrostowe (respektuje printer_profile, printer_bed_mm, nozzle_mm, zwisy oraz print_structure_mode).",
+            "conceptual": "Preludium technologii przyszłości (ZERO ograniczeń technologii produkcji): czysta fizyka MES i morfogeneza, struktury wewnętrzne (kość/TPMS/pusta powłoka/FGM) lub lity monolit na życzenie bez ograniczeń szalunku.",
+            "print_3d": "Jedyny tryb realiów dzisiejszego wytwarzania (respektuje printer_profile, printer_bed_mm, nozzle_mm, zwisy oraz print_structure_mode).",
+            "internal_core_mode": "Architektura wnętrza obiektu (dla trybu koncepcyjnego bez limitów produkcji oraz dla druku 3D przy bionic_infill): trabecular_bone, tpms_minimal, cellular_spinodoid, avian_pneumatic, hollow_shell, micro_truss, fgm_field, fractal_vascular, monolithic_solid.",
             "print_structure_mode": {
                 "auto": "Dobór automatyczny z parametrów BionicSpec (formwork -> formwork_fill, hollow_wall_mm -> hollow_shell, itd.).",
                 "solid_slicer": "Lity STL zewnętrzny przygotowany pod wypełnienie slicera.",
@@ -293,14 +295,14 @@ def biotopo_get_spec_schema() -> Dict[str, Any]:
 
 @mcp.tool()
 def biotopo_get_state(include_full_spec: bool = True) -> Dict[str, Any]:
-    """Pobiera aktualny stan projektu z działającego BioTopo Studio (wymiary, etap, MES, komponenty spójne, druk 3D)."""
+    """Pobiera aktualny stan projektu z działającego BioTop Studio (wymiary, etap, MES, komponenty spójne, druk 3D)."""
     data = _api("GET", "/api/state", timeout=30.0, tool_name="biotopo_get_state")
     return _compact_state(data, include_spec=include_full_spec)
 
 
 @mcp.tool()
 def biotopo_get_pending_task(claim: bool = True) -> Dict[str, Any]:
-    """Pobiera zadanie wysłane z UI BioTopo Studio dla Antigravity (prompt, design_preferences, model, effort, max_iterations, ścieżki zdjęć/klatek)."""
+    """Pobiera zadanie wysłane z UI BioTop Studio dla Antigravity (prompt, design_preferences, model, effort, max_iterations, ścieżki zdjęć/klatek)."""
     res = _api("GET", f"/api/ai/pending_task?claim={'true' if claim else 'false'}", timeout=15.0, tool_name="biotopo_get_pending_task")
     task = res.get("task")
     if not task or not res.get("has_pending", False):
@@ -395,7 +397,7 @@ def biotopo_critique_current_model(
     reference_ids: Optional[List[str]] = None,
     design_preferences: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Ocenia aktualny model w BioTopo Studio za pomocą zewnętrznego Krytyka (np. claude_cli/opus, gemini_api, ollama_local)."""
+    """Ocenia aktualny model w BioTop Studio za pomocą zewnętrznego Krytyka (np. claude_cli/opus, gemini_api, ollama_local)."""
     payload: Dict[str, Any] = {
         "prompt": prompt,
         "critic_provider": critic_provider,
@@ -410,7 +412,7 @@ def biotopo_critique_current_model(
 
 @mcp.tool()
 def biotopo_list_references() -> Dict[str, Any]:
-    """Zwraca listę wgranych zdjęć i wyekstrahowanych klatek wideo referencyjnych w BioTopo Studio."""
+    """Zwraca listę wgranych zdjęć i wyekstrahowanych klatek wideo referencyjnych w BioTop Studio."""
     return _api("GET", "/api/ai/references", timeout=15.0, tool_name="biotopo_list_references")
 
 
@@ -453,13 +455,13 @@ def biotopo_apply_spec(
     stop_at_stage: int = 1,
     provider_label: str = "Antigravity MCP (Natywny Agent)",
 ) -> Dict[str, Any]:
-    """Waliduje i wysyła pełny obiekt BionicSpec JSON do BioTopo Studio, odświeżając podgląd 3D.
+    """Waliduje i wysyła pełny obiekt BionicSpec JSON do BioTop Studio, odświeżając podgląd 3D.
 
     Args:
         spec_json: Słownik lub tekst JSON zgodny ze schematem BionicSpec.
         stop_at_stage: 1 = szybki szkic koncepcyjny (zalecane najpierw dla kontroli wymiarów),
             2 = fizyka MES 3D, 3 = siatka HD + CAD, 4 = pełny rurociąg z analizą druku 3D.
-        provider_label: Etykieta źródła wyświetlana w UI BioTopo Studio.
+        provider_label: Etykieta źródła wyświetlana w UI BioTop Studio.
     """
     try:
         raw_obj = json.loads(spec_json) if isinstance(spec_json, str) else spec_json

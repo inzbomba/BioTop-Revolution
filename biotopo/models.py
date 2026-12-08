@@ -6,7 +6,9 @@ model is analysed as a real house.
 """
 
 from __future__ import annotations
+import json
 import math
+from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -376,6 +378,81 @@ _CONSTRUCTION_MODE_ALIASES: Dict[str, str] = {
     "all_best": "auto_supreme",
 }
 
+INTERNAL_CORE_MODES: Tuple[str, ...] = (
+    "auto",
+    "trabecular_bone",
+    "tpms_minimal",
+    "cellular_spinodoid",
+    "avian_pneumatic",
+    "hollow_shell",
+    "micro_truss",
+    "fgm_field",
+    "fractal_vascular",
+    "monolithic_solid",
+)
+
+_INTERNAL_CORE_MODE_ALIASES: Dict[str, str] = {
+    "auto": "auto",
+    "default": "auto",
+    "bone": "trabecular_bone",
+    "trabecular": "trabecular_bone",
+    "cancellous": "trabecular_bone",
+    "kosc": "trabecular_bone",
+    "kość": "trabecular_bone",
+    "rdzen_kostny": "trabecular_bone",
+    "beleczki": "trabecular_bone",
+    "tpms": "tpms_minimal",
+    "gyroid": "tpms_minimal",
+    "schwarz": "tpms_minimal",
+    "schwarz_p": "tpms_minimal",
+    "schwarz_d": "tpms_minimal",
+    "neovius": "tpms_minimal",
+    "spinodoid": "cellular_spinodoid",
+    "voronoi": "cellular_spinodoid",
+    "foam": "cellular_spinodoid",
+    "piana": "cellular_spinodoid",
+    "avian": "avian_pneumatic",
+    "bird": "avian_pneumatic",
+    "bird_bone": "avian_pneumatic",
+    "pneumatic": "avian_pneumatic",
+    "septa": "avian_pneumatic",
+    "bamboo": "avian_pneumatic",
+    "ptasia": "avian_pneumatic",
+    "przegrody": "avian_pneumatic",
+    "hollow": "hollow_shell",
+    "shell": "hollow_shell",
+    "tube": "hollow_shell",
+    "pipe": "hollow_shell",
+    "rura": "hollow_shell",
+    "skorupa": "hollow_shell",
+    "pusta": "hollow_shell",
+    "pusta_rura": "hollow_shell",
+    "pusta_powloka": "hollow_shell",
+    "pusta_powłoka": "hollow_shell",
+    "kosc_ptasia": "avian_pneumatic",
+    "kość_ptasia": "avian_pneumatic",
+    "lity_monolit": "monolithic_solid",
+    "lity_beton": "monolithic_solid",
+    "truss": "micro_truss",
+    "octet": "micro_truss",
+    "octet_truss": "micro_truss",
+    "auxetic": "micro_truss",
+    "kagome": "micro_truss",
+    "kratownica": "micro_truss",
+    "fgm": "fgm_field",
+    "gradient": "fgm_field",
+    "organ_recipe": "fgm_field",
+    "vascular": "fractal_vascular",
+    "murray": "fractal_vascular",
+    "fractal": "fractal_vascular",
+    "naczynia": "fractal_vascular",
+    "solid": "monolithic_solid",
+    "monolith": "monolithic_solid",
+    "monolit": "monolithic_solid",
+    "lity": "monolithic_solid",
+    "beton": "monolithic_solid",
+}
+
 
 class FormworkSettings(BaseModel):
     enabled: bool = Field(
@@ -637,6 +714,27 @@ class BionicParameters(BaseModel):
         default="auto",
         description="Strategia struktury pod druk 3D: 'auto', 'solid_slicer' (czysty lity STL zewnętrzny), 'bionic_infill' (ażur bioniczny w STL), 'hollow_shell' (pusta skorupa o zadanej ściance), 'formwork_fill' (szalunek/forma z otworami technologicznymi).",
     )
+    internal_core_mode: Literal[
+        "auto",
+        "trabecular_bone",
+        "tpms_minimal",
+        "cellular_spinodoid",
+        "avian_pneumatic",
+        "hollow_shell",
+        "micro_truss",
+        "fgm_field",
+        "fractal_vascular",
+        "monolithic_solid",
+    ] = Field(
+        default="auto",
+        description=(
+            "Architektura struktury wewnętrznej: 'auto', 'trabecular_bone' (rdzeń kostny/Wolff), "
+            "'tpms_minimal' (Gyroid/Schwarz/Neovius), 'cellular_spinodoid' (spinodoid/Voronoi), "
+            "'avian_pneumatic' (kość ptasia z przegrodami), 'hollow_shell' (pusta powłoka/rura), "
+            "'micro_truss' (Octet/Auxetic), 'fgm_field' (ciągły gradient FGM), "
+            "'fractal_vascular' (rdzeń + kanały Murraya), 'monolithic_solid' (lity monolit)."
+        ),
+    )
     wall_perimeters: Optional[int] = Field(
         default=None,
         ge=1,
@@ -691,6 +789,14 @@ class BionicParameters(BaseModel):
             self.print_structure_mode = "formwork_fill"
             self.design_scope = "print_3d"
         return self
+
+    @field_validator("internal_core_mode", mode="before")
+    @classmethod
+    def _alias_internal_core_mode(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            key = v.lower().strip().replace("-", "_").replace(" ", "_")
+            return _INTERNAL_CORE_MODE_ALIASES.get(key, key)
+        return v
 
     @field_validator("construction_mode", mode="before")
     @classmethod
@@ -932,6 +1038,13 @@ def get_ground_plane_z(
     return float(max(-bz * 0.55, min(bz * 0.85, raw_z)))
 
 
+def _load_preset_json(filename: str) -> BionicSpec:
+    """Load and validate a packaged preset JSON spec from biotopo/presets/."""
+    preset_path = Path(__file__).resolve().parent / "presets" / filename
+    data = json.loads(preset_path.read_text(encoding="utf-8"))
+    return BionicSpec.model_validate(data)
+
+
 PRESETS: Dict[str, BionicSpec] = {
     "femur_cantilever": BionicSpec(
         project_name="Wspornik_Kosc_Udowa",
@@ -1018,491 +1131,11 @@ PRESETS: Dict[str, BionicSpec] = {
             "ciężar własny, śnieg i wiatr do fundamentu – podobnie jak żebra na spodzie liścia Victoria amazonica."
         ),
     ),
-    "victoria_leaf_pavilion": BionicSpec(
-        project_name="Kolumna_Drzewiasta_Lisc_Wiktorii",
-        description=(
-            "Bioniczna kolumna i wspornik kielichowy inspirowany łodygą bambusa, koroną drzewa (dendryty) "
-            "oraz promienistym unerwieniem liścia Victoria amazonica."
-        ),
-        bounding_box_mm=(104.0, 104.0, 76.0),
-        zones=[
-            _cyl("stopa_korzeniowa_centralna", "anchor", (0.0, 0.0, -30.0), 18.0, 4.2, 10.0, "z"),
-            _cyl("galez_nosna_NW", "load", (-28.0, -28.0, 26.0), 11.0, 2.7, 8.0, "z", (0.0, 0.0, -180.0)),
-            _cyl("galez_nosna_NE", "load", (28.0, -28.0, 26.0), 11.0, 2.7, 8.0, "z", (0.0, 0.0, -180.0)),
-            _cyl("galez_nosna_SW", "load", (-28.0, 28.0, 26.0), 11.0, 2.7, 8.0, "z", (0.0, 0.0, -180.0)),
-            _cyl("galez_nosna_SE", "load", (28.0, 28.0, 26.0), 11.0, 2.7, 8.0, "z", (0.0, 0.0, -180.0)),
-        ],
-        bionic=BionicParameters(
-            archetype="botanical_column",
-            bio_pattern="arboreal_canopy",
-            volume_fraction=0.32,
-            cortical_shell_mm=2.0,
-            trabecular_scale_mm=9.0,
-        ),
-        material="wood_composite",
-        print_material="pla",
-        loads=LoadSettings(gravity_g=1.0, dynamic_factor=1.5),
-        optimizer=OptimizerSettings(method="sko_tree"),
-        ai_reasoning=(
-            "Metoda SKO (Mattheck) oraz rozgałęzienie dendrytyczne tworzą pień rozdzielający się w 4 konary "
-            "wzdłuż głównych trajektorii ściskania z unerwieniem liścia Victoria amazonica."
-        ),
-    ),
-    "bionic_back_scratcher": BionicSpec(
-        project_name="Drapaczka_Bioniczna",
-        description=(
-            "Ergonomiczna drapaczka do pleców (220 mm pod druk 3D) wzorowana na łodydze bambusa, "
-            "kręgosłupie i pazurach drapieżnego ptaka – z oczkiem do zawieszenia i 5 zaokrąglonymi palcami."
-        ),
-        bounding_box_mm=(220.0, 56.0, 34.0),
-        zones=[
-            _cyl("uchwyt_dlon", "anchor", (-72.0, 0.0, 0.0), 9.0, 0.0, 14.0, "z"),
-            _cyl("nacisk_pazury", "load", (84.0, 0.0, -5.0), 12.0, 0.0, 8.0, "z", (0.0, 0.0, 35.0)),
-        ],
-        strokes=[
-            OrganicStroke(
-                name="uchwyt_glowny",
-                kind="spine",
-                points=[(-86.0, 0.0, 0.0), (-45.0, 0.0, 3.0), (10.0, 0.0, -2.0), (58.0, 0.0, 5.0), (74.0, 0.0, 7.0)],
-                radius_start=6.8,
-                radius_end=4.6,
-                flatten_z=0.58,
-            ),
-            OrganicStroke(
-                name="oczko_zawieszka",
-                kind="ring",
-                points=[(-94.0, 0.0, 0.0)],
-                radius_start=8.5,
-                radius_end=2.8,
-                flatten_z=0.85,
-            ),
-            OrganicStroke(
-                name="nasada_dloni",
-                kind="spine",
-                points=[(66.0, -10.0, 6.0), (74.0, 0.0, 7.0), (66.0, 10.0, 6.0)],
-                radius_start=3.6,
-                radius_end=3.6,
-                flatten_z=0.6,
-            ),
-            OrganicStroke(
-                name="pazur_1",
-                kind="spine",
-                points=[(69.0, -12.0, 6.0), (88.0, -18.0, 3.0), (96.0, -19.5, -7.5)],
-                radius_start=2.8,
-                radius_end=1.4,
-            ),
-            OrganicStroke(
-                name="pazur_2",
-                kind="spine",
-                points=[(71.0, -6.0, 6.5), (91.0, -9.0, 3.5), (99.0, -10.0, -7.5)],
-                radius_start=2.8,
-                radius_end=1.4,
-            ),
-            OrganicStroke(
-                name="pazur_3_srodkowy",
-                kind="spine",
-                points=[(72.0, 0.0, 7.0), (93.0, 0.0, 3.8), (101.0, 0.0, -7.5)],
-                radius_start=3.0,
-                radius_end=1.5,
-            ),
-            OrganicStroke(
-                name="pazur_4",
-                kind="spine",
-                points=[(71.0, 6.0, 6.5), (91.0, 9.0, 3.5), (99.0, 10.0, -7.5)],
-                radius_start=2.8,
-                radius_end=1.4,
-            ),
-            OrganicStroke(
-                name="pazur_5",
-                kind="spine",
-                points=[(69.0, 12.0, 6.0), (88.0, 18.0, 3.0), (96.0, 19.5, -7.5)],
-                radius_start=2.8,
-                radius_end=1.4,
-            ),
-        ],
-        bionic=BionicParameters(
-            archetype="organic_sculpt",
-            bio_pattern="bamboo_nodes",
-            volume_fraction=0.36,
-            cortical_shell_mm=1.8,
-            trabecular_scale_mm=8.0,
-            trabecular_porosity=0.28,
-            organic_blend_radius=4.5,
-            smoothing_iterations=8,
-        ),
-        material="petg",
-        print_material="petg",
-        loads=LoadSettings(gravity_g=1.0, dynamic_factor=1.0),
-        optimizer=OptimizerSettings(method="simp"),
-        ai_reasoning=(
-            "Profil trzonka spłaszczony (flatten_z=0.58) z węzłami bambusowymi zwiększa sztywność zginania "
-            "przy minimalnej masie, a 5 wygiętych palców o zaokrąglonych końcach drukuje się łatwo na boku bez podpór."
-        ),
-    ),
-    "openwork_voronoi_cantilever": BionicSpec(
-        project_name="Kratownica_Azurowa_Voronoi",
-        description=(
-            "Ażurowy wspornik bioniczny 200 mm z otwartą kratownicą Voronoi 3D / beleczkami naprężeń "
-            "zoptymalizowany pod PA12-CF / Creality K1 (ultralekka konstrukcja bez pustych zamkniętych komór)."
-        ),
-        bounding_box_mm=(200.0, 48.0, 96.0),
-        zones=[
-            _cyl("baza_gorna_M8", "anchor", (-80.0, 0.0, 26.0), 14.0, 4.2, 48.0, "y"),
-            _cyl("baza_dolna_M8", "anchor", (-80.0, 0.0, -26.0), 14.0, 4.2, 48.0, "y"),
-            _cyl("strefa_odciazenia", "keep_out", (-10.0, 0.0, -4.0), 18.0, 0.0, 56.0, "y"),
-            _cyl("uchwyt_obciazenia", "load", (78.0, 0.0, -14.0), 15.0, 5.2, 48.0, "y", (0.0, 0.0, -520.0)),
-        ],
-        bionic=BionicParameters(
-            archetype="mechanical_bracket",
-            construction_mode="openwork_lattice",
-            bio_pattern="voronoi_truss",
-            volume_fraction=0.34,
-            cortical_shell_mm=1.8,
-            trabecular_scale_mm=12.0,
-            trabecular_porosity=0.52,
-            organic_blend_radius=6.0,
-            smoothing_iterations=10,
-        ),
-        material="pa_cf",
-        print_material="pa_cf",
-        loads=LoadSettings(gravity_g=1.5, dynamic_factor=1.4),
-        optimizer=OptimizerSettings(method="bone_remodeling"),
-        ai_reasoning=(
-            "Otwarta na wylot sieć Voronoi 3D (bez zaślepionej skóry zewnętrznej) wzmocniona pasmem "
-            "rozciągano-ściskanym wzdłuż głównych trajektorii MES redukuje masę i ułatwia druk/odpylanie."
-        ),
-    ),
-    "bionic_chair": BionicSpec(
-        project_name="Krzeslo_Bioniczne",
-        description=(
-            "Ergonomiczny fotel / krzesło bioniczne (skala prototypowa 140×128×188 mm dla wysokiej precyzji siatki): "
-            "smukła, anatomiczna muszla siedziska (rant podkolanowy waterfall + profilowane podparcie bioder) i oparcia typu S "
-            "z czystą powierzchnią A-surface od frontu, oknem lędźwiowym, opływowymi podłokietnikami, żebrami wzmacniającymi "
-            "wyłącznie na rewersie B-surface oraz 4 smukłymi łukowymi odnogami korzeniowymi zakończonymi płaskimi stopami styku z podłożem."
-        ),
-        bounding_box_mm=(140.0, 128.0, 188.0),
-        zones=[
-            _cyl("stopa_przod_lewa", "ground_contact", (-39.0, -37.0, -86.5), 7.2, 0.0, 5.0, "z"),
-            _cyl("stopa_przod_prawa", "ground_contact", (39.0, -37.0, -86.5), 7.2, 0.0, 5.0, "z"),
-            _cyl("stopa_tyl_lewa", "ground_contact", (-41.0, 39.0, -86.5), 7.6, 0.0, 5.0, "z"),
-            _cyl("stopa_tyl_prawa", "ground_contact", (41.0, 39.0, -86.5), 7.6, 0.0, 5.0, "z"),
-            _cyl("obciazenie_siedziska", "load", (0.0, -8.0, -11.0), 30.0, 0.0, 5.5, "z", (0.0, -95.0, -750.0)),
-            _cyl("obciazenie_oparcia", "load", (0.0, 41.0, 44.0), 21.0, 0.0, 5.5, "y", (0.0, 140.0, -50.0)),
-        ],
-        strokes=[
-            OrganicStroke(
-                name="siedzisko_muszla",
-                kind="plate",
-                points=[
-                    (0.0, -39.0, -21.0),
-                    (0.0, -26.0, -13.0),
-                    (0.0, -2.0, -14.0),
-                    (0.0, 22.0, -12.0),
-                    (0.0, 32.0, -8.5),
-                ],
-                radius_start=39.0,
-                radius_end=34.0,
-                flatten_y=0.95,
-                flatten_z=0.068,
-            ),
-            OrganicStroke(
-                name="oparcie_muszla",
-                kind="plate",
-                points=[
-                    (0.0, 30.0, -10.5),
-                    (0.0, 36.0, 10.0),
-                    (0.0, 42.0, 34.0),
-                    (0.0, 45.0, 60.0),
-                    (0.0, 40.0, 84.0),
-                ],
-                radius_start=35.0,
-                radius_end=30.0,
-                flatten_y=0.96,
-                flatten_z=0.072,
-            ),
-            OrganicStroke(
-                name="okno_ledzwiowe",
-                kind="cutout",
-                points=[(0.0, 20.0, 22.0), (0.0, 56.0, 24.0)],
-                radius_start=10.5,
-                radius_end=10.5,
-            ),
-            OrganicStroke(
-                name="korzen_przod_lewy",
-                kind="spine",
-                points=[(-39.0, -37.0, -83.5), (-33.0, -27.0, -50.0), (-25.0, -16.0, -14.0)],
-                radius_start=4.8,
-                radius_end=5.8,
-            ),
-            OrganicStroke(
-                name="korzen_przod_prawy",
-                kind="spine",
-                points=[(39.0, -37.0, -83.5), (33.0, -27.0, -50.0), (25.0, -16.0, -14.0)],
-                radius_start=4.8,
-                radius_end=5.8,
-            ),
-            OrganicStroke(
-                name="korzen_tyl_lewy",
-                kind="spine",
-                points=[(-41.0, 39.0, -83.5), (-35.0, 31.0, -48.0), (-26.0, 24.0, -10.5)],
-                radius_start=5.0,
-                radius_end=6.0,
-            ),
-            OrganicStroke(
-                name="korzen_tyl_prawy",
-                kind="spine",
-                points=[(41.0, 39.0, -83.5), (35.0, 31.0, -48.0), (26.0, 24.0, -10.5)],
-                radius_start=5.0,
-                radius_end=6.0,
-            ),
-            OrganicStroke(
-                name="podlokietnik_lewy",
-                kind="spine",
-                points=[(-34.0, -22.0, -12.5), (-40.0, -2.0, 12.0), (-37.0, 20.0, 21.0), (-30.0, 38.0, 29.0)],
-                radius_start=3.6,
-                radius_end=4.0,
-            ),
-            OrganicStroke(
-                name="podlokietnik_prawy",
-                kind="spine",
-                points=[(34.0, -22.0, -12.5), (40.0, -2.0, 12.0), (37.0, 20.0, 21.0), (30.0, 38.0, 29.0)],
-                radius_start=3.6,
-                radius_end=4.0,
-            ),
-            OrganicStroke(
-                name="luk_sklepieniowy_lewy",
-                kind="spine",
-                points=[(-34.0, -29.0, -50.0), (-21.0, -2.0, -16.0), (-35.0, 31.0, -48.0)],
-                radius_start=3.8,
-                radius_end=3.8,
-            ),
-            OrganicStroke(
-                name="luk_sklepieniowy_prawy",
-                kind="spine",
-                points=[(34.0, -29.0, -50.0), (21.0, -2.0, -16.0), (35.0, 31.0, -48.0)],
-                radius_start=3.8,
-                radius_end=3.8,
-            ),
-            OrganicStroke(
-                name="zebro_tylne_lewe",
-                kind="spine",
-                points=[(-24.0, 29.0, -10.0), (-25.0, 41.0, 10.0), (-21.0, 46.5, 36.0)],
-                radius_start=3.8,
-                radius_end=3.0,
-            ),
-            OrganicStroke(
-                name="zebro_tylne_prawe",
-                kind="spine",
-                points=[(24.0, 29.0, -10.0), (25.0, 41.0, 10.0), (21.0, 46.5, 36.0)],
-                radius_start=3.8,
-                radius_end=3.0,
-            ),
-        ],
-        bionic=BionicParameters(
-            archetype="organic_sculpt",
-            construction_mode="solid_shell",
-            bio_pattern="plant_venation",
-            volume_fraction=0.28,
-            cortical_shell_mm=2.2,
-            trabecular_scale_mm=10.5,
-            trabecular_porosity=0.28,
-            organic_blend_radius=4.5,
-            smoothing_iterations=7,
-            flat_base_cut=True,
-        ),
-        material="petg",
-        print_material="petg",
-        loads=LoadSettings(gravity_g=1.0, dynamic_factor=1.2),
-        optimizer=OptimizerSettings(method="auto_supreme", target_safety_factor=2.4),
-        ai_reasoning=(
-            "Smukła, anatomiczna muszla siedziska i oparcia z gładką powierzchnią A-surface od frontu, "
-            "żebrami wzmacniającymi wyłącznie na rewersie (+Y) oraz 4 smukłymi odnogami korzeniowymi i łukami pod siedziskiem."
-        ),
-    ),
-    "bionic_car_body": BionicSpec(
-        project_name="Karoseria_Bioniczna_Monocoque",
-        description=(
-            "Aerodynamiczna karoseria monocoque (skala 1:18 ~ coupé hatchback 196×92×76 mm): "
-            "jednoczęściowa pusta skorupa A-surface z wgłębnymi nadkolami, przelotową szybą przednią, tylną i dzielonymi "
-            "oknami bocznymi zachowującymi słupki A/B/C oraz zintegrowaną ramą podwozia."
-        ),
-        bounding_box_mm=(196.0, 92.0, 76.0),
-        zones=[
-            _cyl("kielich_FL", "anchor", (52.0, -16.0, -14.0), 6.5, 0.0, 9.0, "z"),
-            _cyl("kielich_FR", "anchor", (52.0, 16.0, -14.0), 6.5, 0.0, 9.0, "z"),
-            _cyl("kielich_RL", "anchor", (-54.0, -16.0, -14.0), 6.5, 0.0, 9.0, "z"),
-            _cyl("kielich_RR", "anchor", (-54.0, 16.0, -14.0), 6.5, 0.0, 9.0, "z"),
-            _cyl("docisk_aero_dach", "load", (-10.0, 0.0, 24.0), 14.0, 0.0, 6.0, "z", (0.0, 0.0, -650.0)),
-            _cyl("zderzak_przod_crash", "load", (80.0, 0.0, -13.0), 11.0, 0.0, 10.0, "x", (-950.0, 0.0, -180.0)),
-        ],
-        strokes=[
-            OrganicStroke(
-                name="podwozie_monocoque",
-                kind="plate",
-                points=[(-86.0, 0.0, -10.0), (-52.0, 0.0, -9.0), (0.0, 0.0, -9.0), (52.0, 0.0, -10.0), (86.0, 0.0, -13.0)],
-                radius_start=34.0,
-                radius_end=33.0,
-                flatten_y=1.08,
-                flatten_z=0.38,
-            ),
-            OrganicStroke(
-                name="maska_aerodynamiczna",
-                kind="plate",
-                points=[(26.0, 0.0, 1.0), (56.0, 0.0, -4.0), (84.0, 0.0, -12.0)],
-                radius_start=32.0,
-                radius_end=28.0,
-                flatten_y=1.00,
-                flatten_z=0.22,
-            ),
-            OrganicStroke(
-                name="kabina_dach",
-                kind="plate",
-                points=[(-72.0, 0.0, 0.0), (-50.0, 0.0, 10.0), (-18.0, 0.0, 13.0), (8.0, 0.0, 11.5), (32.0, 0.0, 1.0)],
-                radius_start=27.0,
-                radius_end=25.5,
-                flatten_y=0.92,
-                flatten_z=0.46,
-            ),
-            OrganicStroke(
-                name="slupek_A_lewy",
-                kind="spine",
-                points=[(34.0, -23.5, 2.0), (21.0, -21.5, 14.0), (7.0, -19.5, 23.0)],
-                radius_start=3.8,
-                radius_end=3.4,
-            ),
-            OrganicStroke(
-                name="slupek_A_prawy",
-                kind="spine",
-                points=[(34.0, 23.5, 2.0), (21.0, 21.5, 14.0), (7.0, 19.5, 23.0)],
-                radius_start=3.8,
-                radius_end=3.4,
-            ),
-            OrganicStroke(
-                name="luk_B_dachowy",
-                kind="spine",
-                points=[(-13.0, -26.0, -2.0), (-13.0, -23.5, 14.0), (-13.0, 0.0, 25.5), (-13.0, 23.5, 14.0), (-13.0, 26.0, -2.0)],
-                radius_start=3.8,
-                radius_end=3.8,
-            ),
-            OrganicStroke(
-                name="slupek_C_lewy",
-                kind="spine",
-                points=[(-62.0, -23.5, 0.0), (-50.0, -21.5, 14.0), (-32.0, -19.5, 23.0)],
-                radius_start=4.0,
-                radius_end=3.6,
-            ),
-            OrganicStroke(
-                name="slupek_C_prawy",
-                kind="spine",
-                points=[(-62.0, 23.5, 0.0), (-50.0, 21.5, 14.0), (-32.0, 19.5, 23.0)],
-                radius_start=4.0,
-                radius_end=3.6,
-            ),
-            OrganicStroke(
-                name="zastrzal_podwozia_X1",
-                kind="spine",
-                points=[(52.0, -16.0, -14.0), (0.0, 0.0, -13.0), (-54.0, 16.0, -14.0)],
-                radius_start=4.0,
-                radius_end=4.0,
-            ),
-            OrganicStroke(
-                name="zastrzal_podwozia_X2",
-                kind="spine",
-                points=[(52.0, 16.0, -14.0), (0.0, 0.0, -13.0), (-54.0, -16.0, -14.0)],
-                radius_start=4.0,
-                radius_end=4.0,
-            ),
-            OrganicStroke(
-                name="nadkole_FL",
-                kind="cutout",
-                points=[(52.0, -33.0, -20.0), (52.0, -50.0, -20.0)],
-                radius_start=14.0,
-                radius_end=14.0,
-                flatten_y=0.65,
-            ),
-            OrganicStroke(
-                name="nadkole_FR",
-                kind="cutout",
-                points=[(52.0, 33.0, -20.0), (52.0, 50.0, -20.0)],
-                radius_start=14.0,
-                radius_end=14.0,
-                flatten_y=0.65,
-            ),
-            OrganicStroke(
-                name="nadkole_RL",
-                kind="cutout",
-                points=[(-54.0, -33.0, -20.0), (-54.0, -50.0, -20.0)],
-                radius_start=14.0,
-                radius_end=14.0,
-                flatten_y=0.65,
-            ),
-            OrganicStroke(
-                name="nadkole_RR",
-                kind="cutout",
-                points=[(-54.0, 33.0, -20.0), (-54.0, 50.0, -20.0)],
-                radius_start=14.0,
-                radius_end=14.0,
-                flatten_y=0.65,
-            ),
-            OrganicStroke(
-                name="szyba_przednia",
-                kind="cutout",
-                points=[(12.0, 0.0, 21.0), (28.0, 0.0, 12.0)],
-                radius_start=8.5,
-                radius_end=8.0,
-                flatten_y=1.95,
-                flatten_z=0.95,
-            ),
-            OrganicStroke(
-                name="szyba_tylna",
-                kind="cutout",
-                points=[(-35.0, 0.0, 20.5), (-55.0, 0.0, 11.5)],
-                radius_start=8.5,
-                radius_end=8.0,
-                flatten_y=1.90,
-                flatten_z=0.95,
-            ),
-            OrganicStroke(
-                name="okno_boczne_przod",
-                kind="cutout",
-                points=[(-2.0, 0.0, 13.0), (11.0, 0.0, 12.0)],
-                radius_start=8.4,
-                radius_end=7.6,
-                flatten_y=4.8,
-                flatten_z=0.68,
-            ),
-            OrganicStroke(
-                name="okno_boczne_tyl",
-                kind="cutout",
-                points=[(-40.0, 0.0, 12.0), (-25.0, 0.0, 13.0)],
-                radius_start=7.4,
-                radius_end=8.4,
-                flatten_y=4.8,
-                flatten_z=0.65,
-            ),
-        ],
-        bionic=BionicParameters(
-            archetype="organic_sculpt",
-            construction_mode="solid_shell",
-            bio_pattern="voronoi_truss",
-            volume_fraction=0.34,
-            cortical_shell_mm=2.4,
-            trabecular_scale_mm=10.5,
-            trabecular_porosity=0.25,
-            organic_blend_radius=4.5,
-            smoothing_iterations=6,
-            hollow_wall_mm=2.4,
-            flat_base_cut=True,
-        ),
-        material="pa_cf",
-        print_material="petg",
-        loads=LoadSettings(model_scale=1.0, gravity_g=1.0, wind_kpa=0.8, dynamic_factor=1.4),
-        optimizer=OptimizerSettings(method="stress_constrained", target_safety_factor=2.2),
-        ai_reasoning=(
-            "Jednoobjętościowa pusta skorupa monocoque z płynnym profilem coupé, wgłębnymi kieszeniami nadkoli, "
-            "przelotową szybą przednią, tylną oraz dzielonymi oknami bocznymi z zachowanymi słupkami A/B/C."
-        ),
-    ),
+    "bionic_gazebo_5p": _load_preset_json("bionic_gazebo_5p.json"),
+    "bionic_chair": _load_preset_json("bionic_chair.json"),
+    "bionic_bauble_kociorozek": _load_preset_json("bionic_bauble_kociorozek.json"),
+    "bionic_coral_lamp": _load_preset_json("bionic_coral_lamp.json"),
+    "bionic_headphone_stand": _load_preset_json("bionic_headphone_stand.json"),
     "formwork_cf_epoxy_beam": BionicSpec(
         project_name="Szalunek_Belka_Epoksyd_CF",
         description=(
@@ -1627,41 +1260,41 @@ PRESET_CATEGORIES: Dict[str, Dict[str, Any]] = {
         "label_pl": "Mostek Gyroid (Lotniczy)",
         "label_en": "Gyroid Aero Bridge",
     },
-    "openwork_voronoi_cantilever": {
-        "category": "mechanics",
-        "icon": "🕳️",
-        "label_pl": "Ażur Voronoi 3D",
-        "label_en": "Openwork Voronoi",
+    "bionic_chair": {
+        "category": "sculpt",
+        "icon": "🪑",
+        "label_pl": "Krzesło Bionik Max",
+        "label_en": "Bionic Chair Max",
+    },
+    "bionic_bauble_kociorozek": {
+        "category": "sculpt",
+        "icon": "🎄",
+        "label_pl": "Bombka Kocio-Rożek",
+        "label_en": "Cat-Unicorn Bauble",
+    },
+    "bionic_coral_lamp": {
+        "category": "sculpt",
+        "icon": "🏮",
+        "label_pl": "Lampa Koralowa Voronoi",
+        "label_en": "Coral Voronoi Lamp",
+    },
+    "bionic_headphone_stand": {
+        "category": "sculpt",
+        "icon": "🎧",
+        "label_pl": "Stojak na Słuchawki",
+        "label_en": "Bionic Headphone Stand",
+    },
+    "bionic_gazebo_5p": {
+        "category": "architecture",
+        "icon": "⛱️",
+        "label_pl": "Altana Bioniczna (5 osób)",
+        "label_en": "Bionic Gazebo (5-Person)",
     },
     "bionic_house_1p_bath": {
         "category": "architecture",
         "icon": "🏠",
         "label_pl": "Dom Kopułowy 1P",
         "label_en": "Bionic Dome House",
-    },
-    "victoria_leaf_pavilion": {
-        "category": "architecture",
-        "icon": "🪷",
-        "label_pl": "Pawilon Victoria",
-        "label_en": "Victoria Pavilion",
-    },
-    "bionic_back_scratcher": {
-        "category": "sculpt",
-        "icon": "🪵",
-        "label_pl": "Drapaczka Ergonomiczna",
-        "label_en": "Ergonomic Back Scratcher",
-    },
-    "bionic_chair": {
-        "category": "sculpt",
-        "icon": "🪑",
-        "label_pl": "Krzesło Biometryczne",
-        "label_en": "Biometric Chair",
-    },
-    "bionic_car_body": {
-        "category": "sculpt",
-        "icon": "🏎️",
-        "label_pl": "Karoseria Coupé",
-        "label_en": "Bionic Coupé Body",
     },
     "formwork_cf_epoxy_beam": {
         "category": "formwork",

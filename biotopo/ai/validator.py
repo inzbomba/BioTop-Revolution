@@ -1,4 +1,4 @@
-"""Deterministic geometric, physical, and printability validator for BioTopo BionicSpec.
+"""Deterministic geometric, physical, and printability validator for BioTop BionicSpec.
 
 Performs comprehensive pre-flight verification before running FEM solvers or CAD mesh generators:
 - Envelope sanity (positive dimensions, sensible scale bounds)
@@ -507,7 +507,7 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
     structural_roles = {"anchor", "fixed_support", "ground_contact", "load", "load_application", "solid_body", "room_cavity"}
 
     # 2. Coordinate Frame Mistake Detection
-    # BioTopo convention centers the domain around (0,0,0):
+    # BioTop convention centers the domain around (0,0,0):
     # X in [-bx/2, bx/2], Y in [-by/2, by/2], Z in [-bz/2, bz/2]
     # Bottom-center Z in [0, bz] is also accepted if used consistently across the whole spec.
     # For ring strokes, points[1] is a direction normal vector, not a spatial coordinate.
@@ -540,7 +540,7 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
         if min_z < (-half_z - tol) and (max_z < -5.0 or (neg_frac >= 0.85 and max_z <= 0.0)):
             errors.append(
                 f"Coordinate frame error: Z coordinates are predominantly negative (min Z = {min_z:.1f}, max Z = {max_z:.1f} mm). "
-                f"BioTopo convention requires coordinates centered around (0,0,0) "
+                f"BioTop convention requires coordinates centered around (0,0,0) "
                 f"with Z in [-{half_z:.1f}..{half_z:.1f}] mm or bottom-center Z in [0..{bz:.1f}] mm."
             )
         elif not fits_centered and not fits_bottom and any(pz < (-tol) for pz in struct_zs) and any(pz > (half_z + tol) for pz in struct_zs):
@@ -995,7 +995,7 @@ def format_validation_feedback(validation: Dict[str, Any]) -> str:
         err_text = " ".join(errors).lower()
         if "coordinate frame" in err_text or "outside domain" in err_text:
             lines.append(
-                "- 📌 **Układ współrzędnych:** BioTopo centruje bryłę w `(0,0,0)`. Zakres to `[-bx/2..bx/2, -by/2..by/2, -bz/2..bz/2]`. "
+                "- 📌 **Układ współrzędnych:** BioTop centruje bryłę w `(0,0,0)`. Zakres to `[-bx/2..bx/2, -by/2..by/2, -bz/2..bz/2]`. "
                 "Upewnij się, że współrzędne Z nie są przesunięte w ujemną stronę."
             )
         if "fixed_support" in err_text or "anchor" in err_text:

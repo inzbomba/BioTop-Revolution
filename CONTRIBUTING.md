@@ -1,7 +1,7 @@
-# Contributing to BIOTOP / BioTopo Studio (PL / EN)
+# Contributing to BIOTOP / BioTop Studio (PL / EN)
 
-Dziękujemy za zainteresowanie współtworzeniem **BIOTOP / BioTopo Studio** (*Stwarzarka / Stwarzanie Organiczne*)!  
-Thank you for your interest in contributing to **BIOTOP / BioTopo Studio** (*Creating Instead of 3D Printing*)!
+Dziękujemy za zainteresowanie współtworzeniem **BIOTOP / BioTop Studio** (*Stwarzarka / Stwarzanie Organiczne*)!  
+Thank you for your interest in contributing to **BIOTOP / BioTop Studio** (*Creating Instead of 3D Printing*)!
 
 ---
 
@@ -111,7 +111,7 @@ node --check biotopo/web/static/js/manufacturing.js
 
 ### 5. Dual-License Notice
 
-**BIOTOP / BioTopo Studio** is dual-licensed (see [`LICENSE`](LICENSE)):
+**BIOTOP / BioTop Studio** is dual-licensed (see [`LICENSE`](LICENSE)):
 - **Noncommercial use:** free under **PolyForm Noncommercial License 1.0.0** (academic, scientific, educational, personal, and hobbyist work).
 - **Commercial use:** requires prior written permission and a separate commercial license from the author ([QuantumIdea.tech](https://quantumidea.tech) / [QuantumIdea.pl](https://quantumidea.pl)).
 

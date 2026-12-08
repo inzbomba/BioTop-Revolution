@@ -1,6 +1,6 @@
 # Instrukcja Klienta API i Interfejsów Zewnętrznych — BIOTOP
 
-**BIOTOP (BioTopo Studio)** udostępnia kompletny zestaw interfejsów pozwalających dowolnemu zewnętrznemu programowi (skryptom Python, aplikacjom Node.js/TypeScript, pipeline'om CI/CD, skryptom powłoki Bash, środowiskom CAD takim jak FreeCAD i Blender oraz agentom MCP) na pełne, programowe sterowanie silnikiem projektowania zorientowanym na optymalność od pierwszych zasad (**Zero-Bias** — natura jako wzorzec przełamujący nawyki tradycyjnego CAD), solverem MES 3D, morfogenezą SKO, strukturami szalunkowymi/odlewniczymi (`Formwork`) oraz analizą druku 3D.
+**BIOTOP (BioTop Studio)** udostępnia kompletny zestaw interfejsów pozwalających dowolnemu zewnętrznemu programowi (skryptom Python, aplikacjom Node.js/TypeScript, pipeline'om CI/CD, skryptom powłoki Bash, środowiskom CAD takim jak FreeCAD i Blender oraz agentom MCP) na pełne, programowe sterowanie silnikiem projektowania zorientowanym na optymalność od pierwszych zasad (**Zero-Bias** — natura jako wzorzec przełamujący nawyki tradycyjnego CAD), solverem MES 3D, morfogenezą SKO, strukturami szalunkowymi/odlewniczymi (`Formwork`) oraz analizą druku 3D.
 
 ---
 
@@ -485,7 +485,7 @@ node examples/api_client_node.mjs
 
 ### FreeCAD i Blender
 - **FreeCAD:** Po uruchomieniu Studio automatycznie instaluje makro `~/.local/share/FreeCAD/Macro/BioTopo_Studio.FCMacro`, które pobiera bieżący STL przez `GET /api/state`. Z zewnątrz możesz też pobrać interfejsy B-Rep bezpośrednio przez `GET /api/download/step` lub `POST /api/open_freecad?launch_gui=false`.
-- **Blender 4.2:** Bridge w [`biotopo/bridges/blender_bridge.py`](../biotopo/bridges/blender_bridge.py) tworzy gotową scenę `.blend` (`GET /api/download/blend`) oraz wbudowuje panel *BioTopo AI* synchronizujący siatkę przez `GET /api/state`.
+- **Blender 4.2:** Bridge w [`biotopo/bridges/blender_bridge.py`](../biotopo/bridges/blender_bridge.py) tworzy gotową scenę `.blend` (`GET /api/download/blend`) oraz wbudowuje panel *BioTop AI* synchronizujący siatkę przez `GET /api/state`.
 
 ---
 

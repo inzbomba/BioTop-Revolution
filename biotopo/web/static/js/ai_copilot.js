@@ -1,5 +1,5 @@
 /**
- * BioTopo AI Studio Copilot Controller:
+ * BioTop AI Studio Copilot Controller:
  * - Global Ctrl+K / Cmd+K Omni-Command Bar (openOmniBar, closeOmniBar, runOmniCommand)
  * - Validated Studio Action Executor with automatic Undo Snapshot before mutations
  * - Viewport 3D JPEG Snapshot Capture (<=768px width, 0.72 quality) for Vision AI
@@ -125,6 +125,12 @@ const ACTION_TYPE_ALIASES = {
   toggle_half_cutaway: 'toggle_half_cutaway',
   toggle_cutaway: 'toggle_half_cutaway',
   cutaway: 'toggle_half_cutaway',
+  toggle_xray: 'toggle_xray',
+  xray: 'toggle_xray',
+  rtg: 'toggle_xray',
+  toggle_ct_scan: 'toggle_ct_scan',
+  ct_scan: 'toggle_ct_scan',
+  ct: 'toggle_ct_scan',
   set_camera: 'set_camera',
   set_camera_preset: 'set_camera',
   camera: 'set_camera',
@@ -158,6 +164,8 @@ const SAFE_AUTO_EXEC_ACTIONS = new Set([
   'toggle_cinema',
   'toggle_showcase',
   'toggle_half_cutaway',
+  'toggle_xray',
+  'toggle_ct_scan',
   'set_camera',
   'open_variants',
   'open_specimen_report',
@@ -191,6 +199,7 @@ const PARAM_LABELS_PL = {
   nozzle_mm: 'Dysza [mm]',
   design_scope: 'Tryb pracy',
   print_structure_mode: 'Strategia druku',
+  internal_core_mode: 'Struktura wnętrza',
   flat_base_cut: 'Płaska podstawa',
   perturbation_strength: 'Siła perturbacji',
   spatial_dropout_rate: 'Dropout przestrzenny',
@@ -230,6 +239,7 @@ const PARAM_LABELS_EN = {
   nozzle_mm: 'Nozzle [mm]',
   design_scope: 'Design Scope',
   print_structure_mode: 'Print Strategy',
+  internal_core_mode: 'Internal Core',
   flat_base_cut: 'Flat Base',
   perturbation_strength: 'Perturbation',
   spatial_dropout_rate: 'Spatial Dropout',
@@ -349,6 +359,10 @@ function describeActionChip(normAction, en) {
       return en ? '🌀 Turntable Showcase' : '🌀 Obrót Pokazowy';
     case 'toggle_half_cutaway':
       return en ? '✂️ Half Cutaway' : '✂️ Przekrój 3D';
+    case 'toggle_xray':
+      return en ? '🦴 X-Ray View' : '🦴 Podgląd RTG';
+    case 'toggle_ct_scan':
+      return en ? '🔬 CT Scan' : '🔬 Skan CT';
     case 'set_camera': {
       const v = String(a.view || a.preset || a.value || 'iso').toUpperCase();
       return en ? `📷 Camera: ${v}` : `📷 Kamera: ${v}`;
@@ -703,6 +717,26 @@ export function createAiCopilotController(ctx = {}) {
           return { ok: true, type: norm.type, detail: force };
         }
 
+        case 'toggle_xray': {
+          if (typeof window.setMaterialMode !== 'function') {
+            return { ok: false, type: norm.type, reason: 'missing_handler' };
+          }
+          const force = parseOptionalBool(a.state ?? a.enabled ?? a.force ?? a.value);
+          const isXrayNow = Boolean(document.getElementById('btnModeXray')?.classList.contains('btn-active'));
+          const nextXray = force === undefined ? !isXrayNow : force;
+          window.setMaterialMode(nextXray ? 'xray' : 'stress');
+          return { ok: true, type: norm.type, detail: nextXray };
+        }
+
+        case 'toggle_ct_scan': {
+          if (typeof window.toggleCtScan !== 'function') {
+            return { ok: false, type: norm.type, reason: 'missing_handler' };
+          }
+          const force = parseOptionalBool(a.state ?? a.enabled ?? a.force ?? a.value);
+          window.toggleCtScan(force);
+          return { ok: true, type: norm.type, detail: force };
+        }
+
         case 'set_camera': {
           const rawView = String(a.view || a.preset || a.value || 'iso').trim().toLowerCase();
           const view = CAMERA_ALIASES[rawView] || 'iso';
@@ -793,7 +827,7 @@ export function createAiCopilotController(ctx = {}) {
       }
     } catch (err) {
       notify(
-        `${en ? 'Copilot action failed' : 'Błąd akcji Copilota'}: ${err?.message || err}`,
+        `${en ? 'MorfoPilot action failed' : 'Błąd akcji MorfoPilot AI'}: ${err?.message || err}`,
         'err',
         4500
       );
@@ -1173,7 +1207,7 @@ export function createAiCopilotController(ctx = {}) {
 
     if (!text) {
       notify(
-        en ? '💬 Type a Studio command or question first.' : '💬 Wpisz polecenie lub pytanie dla Copilota.',
+        en ? '💬 Type a Studio command or question first.' : '💬 Wpisz polecenie lub pytanie dla MorfoPilot AI.',
         'warn',
         3000
       );
@@ -1237,7 +1271,7 @@ export function createAiCopilotController(ctx = {}) {
       const data = await postJson(
         '/api/ai/assistant/command',
         payload,
-        en ? 'Copilot command failed' : 'Błąd polecenia Copilota'
+        en ? 'MorfoPilot command failed' : 'Błąd polecenia MorfoPilot AI'
       );
 
       const elapsedMs = Math.max(
@@ -1314,10 +1348,11 @@ export function createAiCopilotController(ctx = {}) {
     const trappedCnt = Number(diag.trapped_pocket_count);
     const trappedVol = Number(diag.trapped_void_volume_cm3);
 
+    const isPrint3d = String(params.design_scope || diag.design_scope || 'conceptual') === 'print_3d';
     const hasLowSf = Number.isFinite(sf) && Number.isFinite(targetSf) && sf < targetSf;
     const hasBucklingRisk = diag.stability_ok === false || (Number.isFinite(buck) && buck < 1.25);
-    const hasThinWall = diag.wall_thickness_ok === false || (Number.isFinite(thinPct) && thinPct > 10);
-    const hasDrainIssue = diag.drain_ok === false || (Number.isFinite(trappedCnt) && trappedCnt > 0 && diag.void_percolating === false);
+    const hasThinWall = isPrint3d && (diag.wall_thickness_ok === false || (Number.isFinite(thinPct) && thinPct > 10));
+    const hasDrainIssue = isPrint3d && (diag.drain_ok === false || (Number.isFinite(trappedCnt) && trappedCnt > 0 && diag.void_percolating === false));
 
     let effectiveTopic = topic;
     if (!effectiveTopic || effectiveTopic === 'auto') {
@@ -1366,6 +1401,12 @@ export function createAiCopilotController(ctx = {}) {
       return en
         ? `Diagnose trapped powder / resin pockets and drainage issues${metricSummary}. Inspect the 3D snapshot and percolation audit, and recommend parameter fixes (murray_vascular_channels, trabecular_porosity, hollow_shell/openwork_lattice, drain strategy) to open percolation.`
         : `Zdiagnozuj uwięziony proszek/żywicę i problem drenażu wewnętrznych komór${metricSummary}. Oceń zrzut 3D i audyt perkolacji oraz zaproponuj poprawki (kanały naczyniowe Murraya, porowatość, siatka ażurowa / drenaż), aby udrożnić odpływ.`;
+    }
+
+    if (!isPrint3d) {
+      return en
+        ? `Run a conceptual pure-physics & internal-structure check (zero manufacturing/formwork constraints) on the current 3D model${metricSummary}. Evaluate the viewport snapshot, SF, buckling, Wolff alignment, and internal structure suitability (bone-like core, hollow shell, or deliberate solid monolith), then suggest the top 2-3 high-impact improvements.`
+        : `Przeprowadź diagnostykę czystej fizyki i struktury wewnętrznej w trybie koncepcyjnym (preludium technologii przyszłości, zero ograniczeń produkcji/szalunku)${metricSummary}. Oceń zrzut widoku 3D, SF, wyboczenie, zgodność z polem Wolffa i sensowność wnętrza (kość/TPMS, pusta powłoka lub świadomy monolit), a następnie zaproponuj 2-3 najskuteczniejsze poprawki.`;
     }
 
     return en

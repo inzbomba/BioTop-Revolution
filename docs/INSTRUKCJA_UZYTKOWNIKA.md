@@ -1,4 +1,4 @@
-# Instrukcja Użytkownika — BIOTOP (BioTopo Studio)
+# Instrukcja Użytkownika — BIOTOP (BioTop Studio)
 
 **BIOTOP — Stwarzanie Organiczne** to środowisko inżynierskiego projektowania bionicznego, optymalizacji topologicznej 3D metodą elementów skończonych (**Hex8 MES**) oraz przygotowania do druku 3D (**DfAM**). Łączy generowanie geometrii przez AI (modele lokalne, CLI, API oraz integrację MCP z Antigravity), fizykę opartą o wzorce natury i eksport CAD/3D (STL, OBJ, PLY, STEP, FreeCAD, Blender).
 
@@ -83,8 +83,14 @@ Każdy projekt w BIOTOP przechodzi przez **4 rozdzielone etapy obliczeniowe**:
 ### Strategia *Charakter Najpierw (Character-First Two-Scale FEM)*
 W przeciwieństwie do klasycznych programów, które najpierw liczą jednolity blok, a dopiero na końcu dodają teksturę, w BIOTOP najpierw wybierasz **charakter bioniczny** (np. *Kość gąbczasta*, *Voronoi 3D*, *Gyroid*) oraz **formę konstrukcyjną** (np. *Powłoka Pełna*, *Ażurowa*, *Geodezyjna Powłoka Diagrid*, *Monokok Żebrowany*, *Membrana Napięta*, *Hiper-Przestrzenna 3D* lub strefowy miks form). Solver MES już na Etapie 2 uwzględnia efektywną sztywność i koncentrację naprężeń danej mikrostruktury, a między iteracjami AI działa **morfogeneza SKO prowadzona MES** (pogrubianie węzłów o wysokim $K_t$, odchudzanie stref martwych, dodawanie łuków i zastrzałów).
 
-### Paradygmat Pierwszych Zasad (Zero-Bias)
-BIOTOP powstał wokół zmiany paradygmatu projektowania i wytwarzania: zamiast powielać przyzwyczajenia tradycyjnego CAD (ortogonalne klocki, zbędne monolity, symetria z nawyku), dążymy od **pierwszych zasad fizyki i wytwarzania** do konstrukcji maksymalnie optymalnej (**Zero-Bias**). **Natura** jest tu wzorcem pozwalającym oderwać się od tradycyjnych schematów myślenia — nie ogranicza nas do jednej technologii, dlatego oprócz druku monolitycznego system obsługuje też **struktury szalunkowe i formy odlewnicze (`Formwork`)** do wypełniania piankami, żywicami, betonem i kompozytami włóknistymi.
+### Paradygmat Pierwszych Zasad (Zero-Bias) & Dusza Projektu
+BIOTOP powstał wokół zmiany paradygmatu projektowania i wytwarzania: zamiast powielać przyzwyczajenia tradycyjnego CAD (ortogonalne klocki, zbędne monolity, symetria z nawyku), dążymy od **pierwszych zasad fizyki** do konstrukcji maksymalnie optymalnej (**Zero-Bias**). **Natura** jest tu wzorcem pozwalającym oderwać się od tradycyjnych schematów myślenia.
+
+> **Dusza Projektu — Preludium technologii przyszłości (zero ograniczeń technologii produkcji):**
+> - **🌌 Tryb Koncepcyjny (`design_scope = "conceptual"`):** odrzucamy **wszelkie** ograniczenia dzisiejszych technologii wytwarzania. Zamiast pełnych bloków projektujemy **struktury wewnętrzne** na wzór kości (warstwa korowa + beleczki Wolffa), powierzchnie minimalne TPMS, rdzenie ptasie z przegrodami lub **pustą powłokę/rurę** (materia wyłącznie na powierzchni, jak przy modelowaniu blachy falą lub polem). Gdy użytkownik zażyczy sobie obiekt z litego materiału (beton, żelbet, metal), nadal nie ograniczamy się problemami produkcyjnymi typu *„jak zrobić szalunek”*.
+> - **🖨️ Tryb Druku 3D / Szalunek (`design_scope = "print_3d"`):** to **jedyny tryb**, w którym trzymamy się realnych dzisiejszych metod produkcji (stół, dysza, min. ścianka 3D EDT, zwisy, wypełnienie slicera, ażur STL, drenaż oraz realne szalunki i formy `Formwork`).
+> - **Sterowanie wnętrzem (`bionic.internal_core_mode`) & podgląd:** w zakładce **🖨️ Wytwarzanie** (zarówno w trybie Koncepcyjnym, jak i przy `bionic_infill` w Druku 3D zamiast kratki slicera) wybierzesz architekturę wnętrza, sprawdzisz **Efektywność Rdzenia (Indeks Kości)**, baner **Luki Technologicznej** oraz prześwietlisz bryłę w widoku **🦴 RTG** lub animowanym **🔬 Skan CT**.
+> - Pełny manifest i katalog 9 struktur wewnętrznych: [`DUSZA_PROJEKTU.md`](DUSZA_PROJEKTU.md) (dostępny też w `/help?doc=soul`).
 
 ---
 
@@ -109,7 +115,7 @@ Interfejs składa się z **5 głównych obszarów**:
    - **`▶ Następny Etap`** — przechodzi do kolejnego niepoliczonego etapu.
    - **`⚡ Auto 1→4`** — przelicza od razu cały potok do Etapu 4.
 
-3. **Lewy panel boczny** z zakładkami: **✨ AI Projektant**, **🌍 Materiał & Siły**, **🧬 Bionika & Siatka** oraz **💡 Idea & Wzorce**.
+3. **Lewy panel boczny** z zakładkami: **✨ AI Projektant**, **🌍 Materiał & Siły**, **🧬 Bionika & Siatka**, **🖨️ Wytwarzanie** (przełącznik `🌌 Koncepcyjny` vs `🖨️ Druk 3D / Szalunek`, profile drukarek, strategie struktury STL i `Formwork`) oraz **💡 Idea & Wzorce**.
 4. **Centralny Widok 3D** (płótno WebGL Three.js z paskiem narzędzi i legendą).
 5. **Prawy panel analityczny** (Aktywność Live, MES 3D, DfAM, Stół drukarki i podział, masa w innych materiałach, lista stref brzegowych).
 
@@ -282,7 +288,7 @@ Wybór materiału zmienia jednocześnie moduł Younga `E`, gęstość, granicę 
 ## 7. Geneza Koncepcyjna (`QuantumIdea.pl` & `QuantumIdea.tech`), zakładka 💡 Idea & Wzorce, Eksploracja Neuronowa i GA
 
 ### Geneza Koncepcyjna — Od Druku 3D do Stwarzarki (`QuantumIdea.pl` & `QuantumIdea.tech`)
-Projekt **BIOTOP (BioTopo Studio — Stwarzanie Organiczne)** realizuje wieloletnią koncepcję opisaną na serwisach **[QuantumIdea.pl](https://quantumidea.pl)** oraz **[QuantumIdea.tech](https://quantumidea.tech)**, której celem jest podniesienie procesu wytwarzania na wyższy poziom abstrakcji — od ręcznego modelowania i prostego druku 3D ku autonomicznemu **stwarzaniu** struktur optymalnych pod względem fizyki, funkcji i natury:
+Projekt **BIOTOP (BioTop Studio — Stwarzanie Organiczne)** realizuje wieloletnią koncepcję opisaną na serwisach **[QuantumIdea.pl](https://quantumidea.pl)** oraz **[QuantumIdea.tech](https://quantumidea.tech)**, której celem jest podniesienie procesu wytwarzania na wyższy poziom abstrakcji — od ręcznego modelowania i prostego druku 3D ku autonomicznemu **stwarzaniu** struktur optymalnych pod względem fizyki, funkcji i natury:
 
 - 📜 [**„Ewolucja druku 3D: Stwarzarka — kolejny poziom abstrakcji procesu produkcji”** (QuantumIdea.pl, 2020)](https://quantumidea.pl/2020/02/04/ewolucja-druku-3d-stwarzarka-kolejny-poziomu-abstrakcji-procesu-produkcji/) — wizja *Stwarzarki*, w której użytkownik określa cel, obciążenia i wymagania, a system sam wyprowadza optymalną formę gotową do wytworzenia.
 - 🌱 [**„Dlaczego zacząłem?” — Topologia naturalna** (QuantumIdea.pl, 2020)](https://quantumidea.pl/2020/08/23/dlaczego-zaczalem/) — uzasadnienie zwrotu ku topologii naturalnej oraz odejścia od ortogonalnych przyzwyczajeń tradycyjnego CAD.

@@ -1,0 +1,733 @@
+{
+  "project_name": "Kociorozek_Bombka_Swiateczna",
+  "description": "Ażurowa bombka świąteczna w kształcie kociego pyszczka (kocio-rożek) z kratownicą Voronoi, spiczastymi uszami, rogiem jednorożca, noskiem, oczkami, łapkami i uszkiem do zawieszenia.",
+  "bounding_box_mm": [
+    60.0,
+    60.0,
+    60.0
+  ],
+  "zones": [
+    {
+      "name": "wieszak_anchor",
+      "role": "anchor",
+      "shape": "cylinder",
+      "center": [
+        0.0,
+        4.5,
+        19.0
+      ],
+      "radius": 3.5,
+      "hole_radius": 0.0,
+      "height": 3.5,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    },
+    {
+      "name": "nos_koci",
+      "role": "solid_body",
+      "shape": "ellipsoid",
+      "center": [
+        0.0,
+        -19.8,
+        -2.0
+      ],
+      "radius": 3.0,
+      "hole_radius": 2.4,
+      "height": 3.8,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    },
+    {
+      "name": "dol_bombki_load",
+      "role": "load",
+      "shape": "sphere",
+      "center": [
+        0.0,
+        0.0,
+        -19.5
+      ],
+      "radius": 4.0,
+      "hole_radius": 0.0,
+      "height": 4.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -25.0
+      ]
+    },
+    {
+      "name": "glowa_kocia",
+      "role": "solid_body",
+      "shape": "ellipsoid",
+      "center": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "radius": 19.5,
+      "hole_radius": 19.0,
+      "height": 37.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    }
+  ],
+  "strokes": [
+    {
+      "name": "uszko_bombki",
+      "kind": "ring",
+      "points": [
+        [
+          0.0,
+          4.5,
+          23.5
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "radius_start": 4.5,
+      "radius_end": 1.9,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "ucho_lewe_zewn",
+      "kind": "spine",
+      "points": [
+        [
+          -15.5,
+          1.0,
+          9.0
+        ],
+        [
+          -18.5,
+          0.0,
+          18.0
+        ],
+        [
+          -20.0,
+          -1.0,
+          27.0
+        ]
+      ],
+      "radius_start": 3.8,
+      "radius_end": 1.6,
+      "flatten_z": 1.0,
+      "flatten_y": 0.65,
+      "mode_hint": null
+    },
+    {
+      "name": "ucho_lewe_wewn",
+      "kind": "spine",
+      "points": [
+        [
+          -7.0,
+          1.0,
+          14.5
+        ],
+        [
+          -13.5,
+          0.0,
+          21.5
+        ],
+        [
+          -20.0,
+          -1.0,
+          27.0
+        ]
+      ],
+      "radius_start": 3.2,
+      "radius_end": 1.6,
+      "flatten_z": 1.0,
+      "flatten_y": 0.65,
+      "mode_hint": null
+    },
+    {
+      "name": "ucho_prawe_zewn",
+      "kind": "spine",
+      "points": [
+        [
+          15.5,
+          1.0,
+          9.0
+        ],
+        [
+          18.5,
+          0.0,
+          18.0
+        ],
+        [
+          20.0,
+          -1.0,
+          27.0
+        ]
+      ],
+      "radius_start": 3.8,
+      "radius_end": 1.6,
+      "flatten_z": 1.0,
+      "flatten_y": 0.65,
+      "mode_hint": null
+    },
+    {
+      "name": "ucho_prawe_wewn",
+      "kind": "spine",
+      "points": [
+        [
+          7.0,
+          1.0,
+          14.5
+        ],
+        [
+          13.5,
+          0.0,
+          21.5
+        ],
+        [
+          20.0,
+          -1.0,
+          27.0
+        ]
+      ],
+      "radius_start": 3.2,
+      "radius_end": 1.6,
+      "flatten_z": 1.0,
+      "flatten_y": 0.65,
+      "mode_hint": null
+    },
+    {
+      "name": "rog_kociorozka",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          -5.5,
+          14.5
+        ],
+        [
+          0.0,
+          -8.0,
+          22.0
+        ],
+        [
+          0.0,
+          -10.5,
+          29.0
+        ]
+      ],
+      "radius_start": 4.0,
+      "radius_end": 1.2,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "obrecz_rogu",
+      "kind": "ring",
+      "points": [
+        [
+          0.0,
+          -6.0,
+          15.5
+        ],
+        [
+          0.0,
+          -0.3,
+          0.95
+        ]
+      ],
+      "radius_start": 3.8,
+      "radius_end": 1.2,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "ramka_oka_lewego",
+      "kind": "ring",
+      "points": [
+        [
+          -8.5,
+          -16.5,
+          4.5
+        ],
+        [
+          0.0,
+          -1.0,
+          0.15
+        ]
+      ],
+      "radius_start": 4.2,
+      "radius_end": 1.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "ramka_oka_prawego",
+      "kind": "ring",
+      "points": [
+        [
+          8.5,
+          -16.5,
+          4.5
+        ],
+        [
+          0.0,
+          -1.0,
+          0.15
+        ]
+      ],
+      "radius_start": 4.2,
+      "radius_end": 1.5,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "mostek_nosa",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          -17.5,
+          3.5
+        ],
+        [
+          0.0,
+          -19.5,
+          0.5
+        ],
+        [
+          0.0,
+          -20.0,
+          -2.0
+        ]
+      ],
+      "radius_start": 2.1,
+      "radius_end": 3.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "pyszczek_lewy",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          -19.2,
+          -2.5
+        ],
+        [
+          -4.5,
+          -18.8,
+          -5.0
+        ],
+        [
+          -9.5,
+          -16.5,
+          -5.5
+        ]
+      ],
+      "radius_start": 2.8,
+      "radius_end": 2.2,
+      "flatten_z": 0.85,
+      "flatten_y": 0.85,
+      "mode_hint": null
+    },
+    {
+      "name": "pyszczek_prawy",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          -19.2,
+          -2.5
+        ],
+        [
+          4.5,
+          -18.8,
+          -5.0
+        ],
+        [
+          9.5,
+          -16.5,
+          -5.5
+        ]
+      ],
+      "radius_start": 2.8,
+      "radius_end": 2.2,
+      "flatten_z": 0.85,
+      "flatten_y": 0.85,
+      "mode_hint": null
+    },
+    {
+      "name": "lapka_lewa",
+      "kind": "spine",
+      "points": [
+        [
+          -9.0,
+          -9.0,
+          -15.0
+        ],
+        [
+          -8.5,
+          -13.5,
+          -18.5
+        ],
+        [
+          -7.5,
+          -15.5,
+          -20.5
+        ]
+      ],
+      "radius_start": 3.4,
+      "radius_end": 4.0,
+      "flatten_z": 0.75,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "lapka_prawa",
+      "kind": "spine",
+      "points": [
+        [
+          9.0,
+          -9.0,
+          -15.0
+        ],
+        [
+          8.5,
+          -13.5,
+          -18.5
+        ],
+        [
+          7.5,
+          -15.5,
+          -20.5
+        ]
+      ],
+      "radius_start": 3.4,
+      "radius_end": 4.0,
+      "flatten_z": 0.75,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "wasy_lewe_gorne",
+      "kind": "spine",
+      "points": [
+        [
+          -12.0,
+          -15.0,
+          -1.5
+        ],
+        [
+          -17.5,
+          -9.0,
+          -0.5
+        ],
+        [
+          -19.5,
+          -2.0,
+          0.5
+        ]
+      ],
+      "radius_start": 1.7,
+      "radius_end": 1.4,
+      "flatten_z": 0.7,
+      "flatten_y": 0.7,
+      "mode_hint": null
+    },
+    {
+      "name": "wasy_prawe_gorne",
+      "kind": "spine",
+      "points": [
+        [
+          12.0,
+          -15.0,
+          -1.5
+        ],
+        [
+          17.5,
+          -9.0,
+          -0.5
+        ],
+        [
+          19.5,
+          -2.0,
+          0.5
+        ]
+      ],
+      "radius_start": 1.7,
+      "radius_end": 1.4,
+      "flatten_z": 0.7,
+      "flatten_y": 0.7,
+      "mode_hint": null
+    },
+    {
+      "name": "wyciecie_oka_lewego",
+      "kind": "cutout",
+      "points": [
+        [
+          -8.5,
+          -14.5,
+          4.5
+        ],
+        [
+          -8.5,
+          -22.0,
+          4.5
+        ]
+      ],
+      "radius_start": 2.6,
+      "radius_end": 2.6,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "wyciecie_oka_prawego",
+      "kind": "cutout",
+      "points": [
+        [
+          8.5,
+          -14.5,
+          4.5
+        ],
+        [
+          8.5,
+          -22.0,
+          4.5
+        ]
+      ],
+      "radius_start": 2.6,
+      "radius_end": 2.6,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "wasy_lewe_dolne",
+      "kind": "spine",
+      "points": [
+        [
+          -11.5,
+          -15.5,
+          -3.5
+        ],
+        [
+          -17.0,
+          -10.5,
+          -3.5
+        ],
+        [
+          -19.0,
+          -3.5,
+          -3.0
+        ]
+      ],
+      "radius_start": 1.5,
+      "radius_end": 1.2,
+      "flatten_z": 0.7,
+      "flatten_y": 0.7,
+      "mode_hint": null
+    },
+    {
+      "name": "wasy_prawe_dolne",
+      "kind": "spine",
+      "points": [
+        [
+          11.5,
+          -15.5,
+          -3.5
+        ],
+        [
+          17.0,
+          -10.5,
+          -3.5
+        ],
+        [
+          19.0,
+          -3.5,
+          -3.0
+        ]
+      ],
+      "radius_start": 1.5,
+      "radius_end": 1.2,
+      "flatten_z": 0.7,
+      "flatten_y": 0.7,
+      "mode_hint": null
+    },
+    {
+      "name": "obrecz_rogu_gorna",
+      "kind": "ring",
+      "points": [
+        [
+          0.0,
+          -7.8,
+          20.0
+        ],
+        [
+          0.0,
+          -0.3,
+          0.95
+        ]
+      ],
+      "radius_start": 2.7,
+      "radius_end": 1.1,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "obrecz_rogu_szczyt",
+      "kind": "ring",
+      "points": [
+        [
+          0.0,
+          -9.2,
+          24.5
+        ],
+        [
+          0.0,
+          -0.3,
+          0.95
+        ]
+      ],
+      "radius_start": 1.9,
+      "radius_end": 0.9,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    }
+  ],
+  "bionic": {
+    "archetype": "organic_sculpt",
+    "construction_mode": "openwork_lattice",
+    "construction_modes_mix": [],
+    "spatial_freedom": 0.1,
+    "bionic_flair": 0.6,
+    "bio_pattern": "voronoi_truss",
+    "bio_patterns_mix": [],
+    "volume_fraction": 0.32,
+    "cortical_shell_mm": 1.8,
+    "trabecular_scale_mm": 6.5,
+    "trabecular_porosity": 0.48,
+    "organic_blend_radius": 2.5,
+    "smoothing_iterations": 7,
+    "simp_iterations": 24,
+    "hardware_profile": "local_rtx3060",
+    "mesh_quality": "high",
+    "exact_cad_booleans": true,
+    "flat_base_cut": false,
+    "hollow_wall_mm": 2.2,
+    "nozzle_mm": 0.4,
+    "min_wall_mm": 1.2,
+    "printer_profile": "creality_k1",
+    "printer_bed_mm": [
+      220.0,
+      220.0,
+      250.0
+    ],
+    "design_scope": "conceptual",
+    "print_structure_mode": "auto",
+    "wall_perimeters": null,
+    "enclosed_infill_shell": true,
+    "drain_holes_enabled": false,
+    "drain_hole_diameter_mm": 3.5,
+    "num_drain_holes": 2,
+    "wolff_field_align": true,
+    "murray_vascular_channels": false,
+    "vascular_root_mm": 4.0,
+    "formwork": {
+      "enabled": false,
+      "mode": "stay_in_place",
+      "fill_material": "epoxy_resin",
+      "reinforcement": "chopped_carbon_fiber",
+      "reinforcement_pct": 10.0,
+      "wall_mm": 2.4,
+      "auto_wall_thickness": true,
+      "dimension_reference": "outer",
+      "pour_axis": "+z",
+      "pour_port_mm": 14.0,
+      "add_pour_funnel": true,
+      "vent_hole_mm": 4.0,
+      "num_vents": 2,
+      "internal_ties": false,
+      "inner_grip": true,
+      "rebar_channels": false,
+      "rebar_diameter_mm": 6.0,
+      "mold_style": "contoured",
+      "mold_wall_mm": 8.0,
+      "parting_clearance_mm": 0.25,
+      "use_composite_in_fem": true,
+      "applicator_preset": "custom"
+    }
+  },
+  "material": "pla",
+  "print_material": "pla",
+  "loads": {
+    "gravity_g": 1.0,
+    "gravity_dir": [
+      0.0,
+      0.0,
+      -1.0
+    ],
+    "dynamic_factor": 1.0,
+    "snow_kpa": 0.0,
+    "wind_kpa": 0.0,
+    "wind_dir_deg": 0.0,
+    "load_combination": "simultaneous",
+    "primary_load_mode": "custom",
+    "primary_load_dir": [
+      0.0,
+      0.0,
+      -1.0
+    ],
+    "model_scale": 1.0,
+    "include_self_weight": true,
+    "self_weight_factor": 1.0,
+    "live_load_mass_kg": null,
+    "gravity_scales_live_load": true
+  },
+  "optimizer": {
+    "method": "simp",
+    "methods_mix": [],
+    "max_iterations": 45,
+    "penal": 3.0,
+    "filter_radius_mm": null,
+    "rib_side": "outside",
+    "target_safety_factor": 1.5,
+    "stress_limit_mpa": null,
+    "perturbation_strength": 0.15,
+    "perturbation_warmup_ratio": 0.35,
+    "spatial_dropout_rate": 0.1,
+    "random_seed": 42,
+    "genetic_enabled": false,
+    "ga_population_size": 6,
+    "ga_generations": 3,
+    "ga_mutation_rate": 0.25
+  },
+  "ai_reasoning": "Iteracja 4: Pełna spójność topologiczna żeber sfery (wszystkie krzywe spine łączą się z kotwą górną i obciążeniem dolnym), oczka bez przechodzących przez środek prętów, wyraźne uszko bombki, róg kocio-rożka, spiczaste uszy, nos, wąsy i łapki."
+}

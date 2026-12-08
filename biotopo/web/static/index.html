@@ -36,8 +36,8 @@
         <button type="button" class="pill-opt" id="btnThemeLight" onclick="applyTheme('light')">☀️</button>
       </div>
       <button type="button" class="btn-tooltip-toggle active" id="btnToggleTooltips" onclick="toggleTooltips()" aria-pressed="true">💡</button>
-      <button type="button" class="btn btn-sm btn-copilot-trigger" id="btnOpenCopilot" onclick="openCopilotOmniBar()" title="AI Studio Copilot (Ctrl+K) — szybkie komendy 3D, diagnostyka i pamięć projektanta">
-        <span data-i18n="copilotOpenBtn">🤖 Copilot (Ctrl+K)</span>
+      <button type="button" class="btn btn-sm btn-copilot-trigger" id="btnOpenCopilot" onclick="openCopilotOmniBar()" title="MorfoPilot AI (Ctrl+K) — szybkie komendy 3D, diagnostyka i pamięć projektanta">
+        <span data-i18n="copilotOpenBtn">🧬 MorfoPilot AI (Ctrl+K)</span>
         <span class="badge-new" data-i18n="badgeNew">✨ NOWOŚĆ</span>
       </button>
       <button type="button" class="btn btn-sm" id="btnOnboardingTour" onclick="openOnboardingTour()" title="Przewodnik po nowościach i skrótach 3D">
@@ -93,7 +93,7 @@
     <div class="project-bar-right">
       <span style="font-size:0.71rem; color:var(--muted); font-weight:600;" data-i18n="designScopeLbl">Cel projektowania:</span>
       <div class="scope-switcher" role="group" aria-label="Cel projektowania">
-        <button type="button" class="scope-opt active" id="btnScopeConceptual" data-scope="conceptual" onclick="setDesignScope('conceptual')" title="Czysta fizyka i morfogeneza bez ograniczeń stołu, dyszy i zwisów" data-i18n="scopeConceptual">🌌 Tryb Koncepcyjny</button>
+        <button type="button" class="scope-opt active" id="btnScopeConceptual" data-scope="conceptual" onclick="setDesignScope('conceptual')" title="Preludium technologii przyszłości — zero ograniczeń technologii produkcji (struktury wewnętrzne jak kość, pusta powłoka lub lity monolit bez szalunku)" data-i18n="scopeConceptual">🌌 Tryb Koncepcyjny</button>
         <button type="button" class="scope-opt" id="btnScopePrint3d" data-scope="print_3d" onclick="setDesignScope('print_3d')" title="Aktywuje profile drukarek, audyt ścianek, ażur STL, szalunek i podział pod stół" data-i18n="scopePrint3d">🖨️ Druk 3D / Szalunek</button>
       </div>
       <button type="button" class="btn btn-sm btn-active btn-sidebar-toggle" id="btnToggleRightSidebar" onclick="toggleSidebarPanel('right')" title="Zwiń / Rozwiń prawy panel diagnostyki (])" aria-pressed="true">◨</button>
@@ -391,13 +391,14 @@
         </div>
 
         <div class="card">
-          <div class="card-title"><span>Szybkie Wzorce Startowe (11 Presetów)</span></div>
+          <div class="card-title"><span>Szybkie Wzorce Startowe (Presety)</span></div>
           <div id="presetCatalogContainer">
             <div class="preset-pills">
               <button class="btn" onclick="loadPreset('femur_cantilever')">🦴 Wspornik (Kość Udowa)</button>
-              <button class="btn" onclick="loadPreset('bionic_house_1p_bath')">🏠 Dom Kopułowy 1P</button>
-              <button class="btn" onclick="loadPreset('bionic_chair')">🪑 Krzesło Biometryczne</button>
-              <button class="btn" onclick="loadPreset('formwork_cf_epoxy_beam')">🧪 Szalunek Belka Epoksyd+CF</button>
+              <button class="btn" onclick="loadPreset('bionic_gazebo_5p')">⛱️ Altana Bioniczna (5 osób)</button>
+              <button class="btn" onclick="loadPreset('bionic_chair')">🪑 Krzesło Bionik Max</button>
+              <button class="btn" onclick="loadPreset('bionic_bauble_kociorozek')">🎄 Bombka Kocio-Rożek</button>
+              <button class="btn" onclick="loadPreset('bionic_coral_lamp')">🏮 Lampa Koralowa Voronoi</button>
             </div>
           </div>
         </div>
@@ -782,13 +783,41 @@
             <button type="button" class="scope-opt" style="flex:1;" data-scope="print_3d" onclick="setDesignScope('print_3d')">🖨️ Druk 3D / Szalunek</button>
           </div>
           <div id="conceptualModeInfo" class="scope-banner-conceptual" style="display:flex; flex-direction:column; gap:6px;">
-            <strong data-i18n="conceptBannerTitle">🌌 Tryb Koncepcyjny (Technologie Przyszłości / Swobodna Fizyka)</strong>
-            <span data-i18n="conceptBannerDesc">Brak ograniczeń stołu drukarki, średnicy dyszy FDM, kątów nawisu ani odlewania. Silnik optymalizuje czystą relację Siła → Naprężenie → Forma Bioniczna.</span>
-            <button type="button" class="btn btn-primary btn-sm" onclick="setDesignScope('print_3d')" style="align-self:flex-start;">🖨️ Aktywuj Druk 3D jako demonstrator</button>
+            <strong data-i18n="conceptBannerTitle">🌌 Tryb Koncepcyjny — Preludium technologii przyszłości</strong>
+            <span data-i18n="conceptBannerDesc">Zero ograniczeń technologii produkcji (bez dyszy, stołu, zwisów, CNC ani szalunku). Tworzymy optymalne fizycznie struktury wewnętrzne (jak kość), pustą powłokę (jak rura) lub lity monolit (beton, żelbet, metal — bez problemu szalunku). Jedynie tryb Druku 3D trzyma się dzisiejszych realiów wytwarzania.</span>
+            <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+              <button type="button" class="btn btn-primary btn-sm" onclick="setDesignScope('print_3d')">🖨️ Aktywuj Druk 3D jako demonstrator</button>
+              <a class="btn btn-sm" href="/help?doc=soul" target="_blank" data-i18n="conceptSoulLink">✨ Dusza Projektu</a>
+            </div>
+          </div>
+          <div id="conceptualCoreCard" style="display:flex; flex-direction:column; gap:6px; margin-top:8px; padding-top:8px; border-top:1px solid var(--border-soft);">
+            <label for="conceptualCoreSelect" data-i18n="conceptualCoreLbl">Struktura Wnętrza (Preludium Technologii Przyszłości):</label>
+            <select id="conceptualCoreSelect" onchange="setInternalCoreMode(this.value)">
+              <option value="auto">🌟 Auto (Wg wzorca bionicznego i konstrukcji)</option>
+              <option value="trabecular_bone">🦴 Rdzeń kostny / beleczkowy (kora + Wolffa)</option>
+              <option value="tpms_minimal">🌀 Powierzchnie minimalne TPMS (Gyroid/Schwarz/Neovius)</option>
+              <option value="cellular_spinodoid">🫧 Spinodoid &amp; Piana Voronoi 3D</option>
+              <option value="avian_pneumatic">🪶 Rdzeń ptasi / pneumatyczny z przegrodami</option>
+              <option value="hollow_shell">⭕ Pusta powłoka / rura (materia tylko po powierzchni)</option>
+              <option value="micro_truss">🔺 Mikrokratownice strukturalne (Octet / Auxetic)</option>
+              <option value="fgm_field">🧬 Ciągły gradient funkcjonalny (FGM)</option>
+              <option value="fractal_vascular">🌿 Hierarchia fraktalno-naczyniowa (Murray)</option>
+              <option value="monolithic_solid">🪨 Lity monolit (beton, żelbet, metal — bez szalunku)</option>
+            </select>
+            <div id="conceptualCoreHint" style="font-size:0.72rem; color:var(--text-soft); line-height:1.38;">
+              Wybierz architekturę wnętrza: tryb koncepcyjny nie nakłada limitów dyszy, otworów drenażowych ani szalunków.
+            </div>
           </div>
         </div>
 
         <div id="print3dSettingsWrap" style="display:none; flex-direction:column; gap:10px;">
+          <div id="techGapBanner" class="card" style="display:none; border-color:rgba(245,158,11,0.45); background:rgba(245,158,11,0.08); gap:6px;">
+            <div class="card-title" style="margin-bottom:2px;">
+              <span data-i18n="techGapTitle">🌉 Luka Technologiczna (Koncepcja → Dziś)</span>
+              <button type="button" class="btn btn-sm" onclick="document.getElementById('techGapBanner').style.display='none'" title="Ukryj">✕</button>
+            </div>
+            <ul id="techGapList" style="margin:0; padding-left:16px; font-size:0.72rem; color:var(--text-soft); line-height:1.4;"></ul>
+          </div>
           <div class="card">
             <div class="card-title">
               <span>A. Profil Drukarki &amp; Dysza</span>
@@ -842,6 +871,20 @@
             </div>
 
             <div id="infillOptionsWrap" style="display:none; flex-direction:column; gap:6px; margin-top:6px; padding-top:6px; border-top:1px solid var(--border-soft);">
+              <label for="printInfillCoreSelect" data-i18n="printInfillCoreLbl">Struktura wypełnienia w STL (zamiast kratki slicera):</label>
+              <select id="printInfillCoreSelect" onchange="setInternalCoreMode(this.value)">
+                <option value="auto">🌟 Auto (Wg wzorca bionicznego)</option>
+                <option value="trabecular_bone">🦴 Rdzeń kostny (Wolff)</option>
+                <option value="tpms_minimal">🌀 TPMS (Gyroid / Schwarz / Neovius)</option>
+                <option value="cellular_spinodoid">🫧 Spinodoid &amp; Piana Voronoi 3D</option>
+                <option value="avian_pneumatic">🪶 Rdzeń ptasi z przegrodami</option>
+                <option value="micro_truss">🔺 Mikrokratownice (Octet / Auxetic)</option>
+                <option value="fgm_field">🧬 Gradient FGM wg naprężeń MES</option>
+                <option value="fractal_vascular">🌿 Rdzeń + kanały naczyniowe Murraya</option>
+              </select>
+              <div id="printInfillCoreHint" style="font-size:0.71rem; color:var(--muted); line-height:1.35;">
+                Wypala wybraną strukturę wprost w STL pod grubość dyszy, zamiast losowego wypełnienia slicera.
+              </div>
               <label style="margin:0; gap:6px; align-items:center; cursor:pointer; font-size:0.74rem;">
                 <input type="checkbox" id="chkEnclosedInfill" checked onchange="scheduleRebuild(false)" />
                 <span>Zewnętrzna gładka skórka + ażurowy rdzeń (odznacz = otwarty ażur)</span>
@@ -1062,9 +1105,13 @@
             <span class="status-pill" data-i18n="inspGenesisPill" style="background:rgba(56,189,248,0.16); color:#38bdf8;">Od Druku 3D do Stwarzania</span>
           </div>
           <div data-i18n="inspGenesisDesc" style="font-size:0.73rem; color:var(--text-soft); line-height:1.45;">
-            BIOTOP realizuje wizję opisywaną na naszych stronach już od 2020 roku: przejście od mechanicznego „drukowania” warstw ku „stwarzaniu” form przez siły fizyki, pole naprężeń i prawa wzrostu biologicznego — najpierw bez żadnych ograniczeń wytwórczych (Tryb Koncepcyjny), a dopiero potem z adaptacją pod druk 3D lub szalunek.
+            BIOTOP realizuje wizję opisywaną od 2020 roku: przejście od mechanicznego „drukowania” warstw ku „stwarzaniu” form przez fizykę i prawa biologii. Tryb Koncepcyjny to preludium technologii przyszłości (zero ograniczeń produkcji — struktury wewnętrzne jak kość, pusta powłoka lub swobodny monolit bez szalunku), a wyłącznie Tryb Druku 3D trzyma się dzisiejszych realiów wytwarzania.
           </div>
           <div class="quantum-link-list">
+            <a class="quantum-link-card" href="/help?doc=soul" target="_blank">
+              <span class="quantum-link-title">✨ Dusza Projektu — Preludium Technologii Przyszłości</span>
+              <span class="quantum-link-sub">Manifest BioTop: struktury wewnętrzne (kość, TPMS, pusta powłoka/rura) i swobodny monolit bez ograniczeń szalunku vs realia Druku 3D.</span>
+            </a>
             <a class="quantum-link-card" href="https://quantumidea.pl" target="_blank" rel="noopener">
               <span class="quantum-link-title">🌐 QuantumIdea.pl — Polska baza idei &amp; projektów</span>
               <span class="quantum-link-sub">Artykuły źródłowe o technologiach wytwarzania, sztucznej inteligencji i filozofii projektowania.</span>
@@ -1280,6 +1327,14 @@
           <button class="btn btn-sm" id="btnModeMat" onclick="setMaterialMode('active_mat')" data-i18n="modeMatShort">🎨 Mat</button>
           <button class="btn btn-sm" id="btnModeBone" onclick="setMaterialMode('bone')" data-i18n="modeBoneShort">🦴 Kość</button>
           <button class="btn btn-sm" id="btnModeWire" onclick="setMaterialMode('wireframe')" data-i18n="modeWireShort">🕸️ Siatka</button>
+          <button class="btn btn-sm" id="btnModeXray" onclick="setMaterialMode('xray')" data-i18n="modeXrayShort">🦴 RTG</button>
+          <select id="renderPresetSelect" class="render-preset-select" title="Oświetlenie studia 3D" onchange="setRenderPreset(this.value)">
+            <option value="biolab">💡 BioLab</option>
+            <option value="studio">📸 Studio</option>
+            <option value="clay">🏺 Glina / Clay</option>
+            <option value="dramatic">🎭 Dramatyczne</option>
+          </select>
+          <button class="btn btn-sm btn-active" id="btnToggleShadows" onclick="toggleRenderShadows()" title="Miękkie cienie w czasie rzeczywistym" data-i18n="renderShadowsShort">☀️ Cienie</button>
           <button class="btn btn-sm btn-active" id="btnToggleZones" onclick="toggleInterfaces()" data-i18n="modeZonesShort">🎯 Strefy</button>
           <button class="btn btn-sm" id="btnToggleBed" onclick="toggleBedBox()" data-i18n="modeBedShort">🖨️ Stół 3D</button>
           <button class="btn btn-sm" id="btnExplodeSplit" onclick="toggleSplitExplode()" style="display:none;" data-i18n="modeExplodeShort">🧩 Rozstrzelone</button>
@@ -1293,6 +1348,7 @@
           </select>
           <input type="range" id="clipSlider" min="-120" max="120" value="120" style="width:90px;" oninput="updateClipping(this.value)" />
           <button class="btn btn-sm" id="btnHalfClip" title="Przetnij model na pół, aby podejrzeć wnętrze [X]" onclick="toggleHalfCutaway()">✂️ Półwidok</button>
+          <button class="btn btn-sm" id="btnCtScan" title="Animowany skan CT przez wnętrze bryły" onclick="toggleCtScan()">🔬 CT</button>
         </div>
       </div>
 
@@ -1340,6 +1396,10 @@
             <span class="dock-ico" aria-hidden="true">🎥</span>
             <span class="dock-lbl" data-i18n="dockRecord">WebM</span>
             <span class="dot-new" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="btn dock-btn" id="btnRenderSnapshot" onclick="captureStudioRenderPng()" title="Zapisz render PNG ze sceny 3D">
+            <span class="dock-ico" aria-hidden="true">📸</span>
+            <span class="dock-lbl" data-i18n="dockSnapshot">PNG</span>
           </button>
         </div>
       </div>
@@ -1446,7 +1506,7 @@
         </div>
         <div id="geneticReportBox" class="genetic-report-box" style="display:none;"></div>
         <div id="vascularReportBox" class="vascular-report-box" style="display:none;"></div>
-        <button type="button" class="btn btn-sm btn-ai-diagnose" id="btnDiagnoseFemAI" onclick="diagnoseModelWithAI('fem')" title="Uruchom AI Copilota z diagnostyką MES 3D i zrzutem widoku">
+        <button type="button" class="btn btn-sm btn-ai-diagnose" id="btnDiagnoseFemAI" onclick="diagnoseModelWithAI('fem')" title="Uruchom MorfoPilot AI z diagnostyką MES 3D i zrzutem widoku">
           <span data-i18n="diagnoseFemAiBtn">🤖 Zdiagnozuj z AI</span>
         </button>
       </div>
@@ -1457,7 +1517,17 @@
           <span class="status-pill" data-i18n="conceptReportNoLimits" style="background:rgba(14,165,233,0.18); color:#38bdf8;">Bez limitów</span>
         </div>
         <div data-i18n="conceptReportDesc" style="font-size:0.73rem; color:var(--text-soft); line-height:1.4;">
-          Tryb koncepcyjny bada optymalną bionicznie postać fizyczną bez ograniczeń drukarki 3D, odlewu czy skrawania.
+          Preludium technologii przyszłości: zero ograniczeń produkcji (druk 3D, odlew, szalunek, skrawanie). Ocena czystej fizyki formy i jej struktury wewnętrznej.
+        </div>
+        <div id="coreEfficiencyBox" style="display:flex; flex-direction:column; gap:4px; margin-top:4px; padding:7px; border-radius:8px; background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.25); font-size:0.73rem;">
+          <div><strong data-i18n="coreEffModeLbl">Architektura wnętrza:</strong> <span id="coreEffMode">-</span></div>
+          <div><strong data-i18n="coreEffMassLbl">Oszczędność masy vs monolit:</strong> <span id="coreEffMassSave" style="color:var(--accent); font-weight:700;">-</span></div>
+          <div><strong data-i18n="coreEffStiffLbl">Zachowana sztywność zginania:</strong> <span id="coreEffStiffness">-</span></div>
+          <div><strong data-i18n="coreEffIdxLbl">Indeks Kości (Efektywność):</strong> <span id="coreEffIndex" style="color:#38bdf8; font-weight:700;">-</span></div>
+        </div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:2px;">
+          <button type="button" class="btn btn-sm" onclick="toggleXrayMode()" data-i18n="btnQuickXray">🦴 Podgląd RTG</button>
+          <button type="button" class="btn btn-sm" onclick="toggleCtScan()" data-i18n="btnQuickCt">🔬 Skan CT</button>
         </div>
         <button type="button" class="btn btn-sm" onclick="setDesignScope('print_3d'); switchTab('tabManufacturing')">🖨️ Sprawdź wykonalność w Druku 3D</button>
       </div>
@@ -1480,8 +1550,9 @@
           <div><strong>Szacowany czas druku:</strong> <span id="mPrintTime" style="color:var(--blue);">-</span></div>
           <div><strong>Ścianki (Dysza):</strong> <span id="mWallAudit">-</span></div>
           <div><strong>Perkolacja / Drenaż:</strong> <span id="mPercolationAudit">-</span></div>
+          <div><strong data-i18n="dfamCoreEffLbl">Efektywność rdzenia:</strong> <span id="dfamCoreEffVal" style="color:var(--accent);">-</span></div>
         </div>
-        <button type="button" class="btn btn-sm btn-ai-diagnose" id="btnDiagnoseDfamAI" onclick="diagnoseModelWithAI('dfam')" title="Uruchom AI Copilota do naprawy ścianek, perkolacji i druku 3D">
+        <button type="button" class="btn btn-sm btn-ai-diagnose" id="btnDiagnoseDfamAI" onclick="diagnoseModelWithAI('dfam')" title="Uruchom MorfoPilot AI do naprawy ścianek, perkolacji i druku 3D">
           <span data-i18n="diagnoseDfamAiBtn">🤖 Napraw DfAM z AI</span>
         </button>
       </div>
@@ -1609,11 +1680,11 @@
   <div class="modal-backdrop" id="aiIntegrationModal" onclick="closeAiIntegrationModal()">
     <div class="modal onboarding-modal" onclick="event.stopPropagation()">
       <div class="card-title">
-        <span data-i18n="aiIntTitle">🤖 Połącz BioTopo Studio ze swoim Agentem AI</span>
+        <span data-i18n="aiIntTitle">🤖 Połącz BioTop Studio ze swoim Agentem AI</span>
         <button type="button" class="btn btn-sm" onclick="closeAiIntegrationModal()" data-i18n="aiIntCloseBtn">✕ Zamknij</button>
       </div>
       <div class="onboarding-intro" data-i18n="aiIntIntro">
-        Skopiuj gotowy prompt, ścieżkę do instrukcji lub konfigurację MCP, aby połączyć dowolnego agenta AI (Claude, Antigravity, Cursor, OpenClaw, ChatGPT) z Twoim lokalnym BioTopo Studio.
+        Skopiuj gotowy prompt, ścieżkę do instrukcji lub konfigurację MCP, aby połączyć dowolnego agenta AI (Claude, Antigravity, Cursor, OpenClaw, ChatGPT) z Twoim lokalnym BioTop Studio.
       </div>
       <div style="display:flex; flex-direction:column; gap:10px;">
         <div class="card" style="margin:0; gap:6px;">
@@ -1661,7 +1732,7 @@
   <div class="modal-backdrop" id="onboardingModal" onclick="closeOnboardingTour(false)">
     <div class="modal onboarding-modal" onclick="event.stopPropagation()">
       <div class="card-title">
-        <span data-i18n="onboardingTitle">✨ Przewodnik po BioTopo Studio — Co nowego</span>
+        <span data-i18n="onboardingTitle">✨ Przewodnik po BioTop Studio — Co nowego</span>
         <button type="button" class="btn btn-sm" onclick="closeOnboardingTour(false)">✕ Zamknij</button>
       </div>
       <div class="onboarding-intro" data-i18n="onboardingIntro">
@@ -1674,7 +1745,7 @@
             <strong data-i18n="onbStep1Title">🌌 Tryb Koncepcyjny</strong>
           </div>
           <p class="onboarding-step-desc" data-i18n="onbStep1Desc">
-            Optymalizuj czystą fizykę Siła → Naprężenie → Forma bez ograniczeń stołu drukarki, dyszy FDM czy kątów nawisu.
+            Preludium technologii przyszłości (zero ograniczeń produkcji): badaj czystą fizykę i struktury wewnętrzne jak kość, pustą powłokę lub swobodny monolit bez szalunku.
           </p>
           <button type="button" class="btn btn-primary btn-sm" onclick="runOnboardingAction(1)" data-i18n="onbStep1Btn">▶ Aktywuj Tryb Koncepcyjny</button>
         </div>
@@ -1739,7 +1810,7 @@
     <div class="modal copilot-omni-modal" onclick="event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="copilotOmniTitle">
       <div class="card-title copilot-omni-header">
         <span class="copilot-omni-title-wrap">
-          <span id="copilotOmniTitle" data-i18n="copilotModalTitle">🤖 BioTopo AI Studio Copilot</span>
+          <span id="copilotOmniTitle" data-i18n="copilotModalTitle">🧬 BioTop MorfoPilot AI</span>
           <span class="badge-new" data-i18n="badgeNew">✨ NOWOŚĆ</span>
           <kbd class="ag-kbd">Ctrl+K</kbd>
         </span>
@@ -1838,7 +1909,7 @@
   <!-- WELCOME ONBOARDING STRIP (NON-BLOCKING FLOATING) -->
   <div id="welcomeTourBanner" class="welcome-tour-banner" style="display:none;" role="region" aria-label="Przewodnik po nowościach">
     <div class="welcome-tour-inner">
-      <span class="welcome-tour-msg" data-i18n="welcomeBannerText">✨ Nowe w BioTopo Studio: Linie Wolffa 3D, Morfogeneza 0→100%, Tryb Kino, Nawigator Kamery i Szybkie Skróty.</span>
+      <span class="welcome-tour-msg" data-i18n="welcomeBannerText">✨ Nowe w BioTop Studio: Linie Wolffa 3D, Morfogeneza 0→100%, Tryb Kino, Nawigator Kamery i Szybkie Skróty.</span>
       <div class="welcome-tour-actions">
         <button type="button" class="btn btn-primary btn-sm" onclick="openOnboardingTour()" data-i18n="welcomeBannerStart">✨ Uruchom Przewodnik</button>
         <button type="button" class="btn btn-sm" onclick="openAiIntegrationModal()" data-i18n="welcomeAiConnect">🤖 Połącz AI Agenta</button>

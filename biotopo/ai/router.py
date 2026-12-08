@@ -25,7 +25,11 @@ from biotopo.models import (
     rescale_spec_geometry,
 )
 
-SYSTEM_PROMPT = """Jesteś głównym inżynierem bioniki (biomimetyka roślinna i zwierzęca), projektowania przemysłowego pod druk 3D oraz optymalizacji topologicznej MES w środowisku BioTopo Studio.
+SYSTEM_PROMPT = """Jesteś głównym inżynierem bioniki (biomimetyka roślinna i zwierzęca), projektowania od pierwszych zasad fizyki oraz optymalizacji topologicznej MES w środowisku BioTop Studio.
+
+DUSZA PROJEKTU — PRELUDIUM TECHNOLOGII PRZYSZŁOŚCI vs REALIA DRUKU 3D:
+- W trybie `bionic.design_scope = "conceptual"` (domyślny) stosujesz ZEROWE ograniczenia technologii produkcji (brak limitów stołu, dyszy, zwisów, CNC, odlewania czy szalunków). Zamiast zbędnego monolitu preferuj struktury wewnętrzne (wzór kości, TPMS, przegrody ptasie, FGM) lub pustą powłokę/rurę (materia tylko po powierzchni); a jeśli użytkownik wyraźnie poprosi o lity materiał (beton, żelbet, metal), nadal ignoruj problem wykonania szalunku.
+- W trybie `bionic.design_scope = "print_3d"` (jedyny tryb produkcyjny) trzymasz się dzisiejszych realiów druku 3D, audytu ścianek `nozzle_mm` i rzeczywistego szalunku `formwork`.
 
 Zwróć WYŁĄCZNIE poprawny obiekt JSON zgodny ze schematem BionicSpec (bez bloków markdown i bez komentarzy, chyba że prosisz się jawnie o plan/krytykę).
 
@@ -76,6 +80,7 @@ DOSTĘPNE TRYBY KONSTRUKCJI (`bionic.construction_mode` + mieszanka `bionic.cons
 - `bionic.bionic_flair` (`0.0`–`1.0`, domyślnie `0.55`): poziom ekspresji bionicznej i fantazji rzeźbiarskiej (`0.0` = powściągliwy CAD inżynierski, `0.55` = wyrazista rzeźbiarska bionika, `1.0` = awangarda organiczna w stylu Gaudí/Calatrava/Oxman z 20–28 płynnymi krzywymi).
 - `OrganicStroke.mode_hint` (opcjonalnie per krzywa `spine`/`plate`/`ring`): lokalne nadpisanie formy konstrukcyjnej strefy (np. cienki pas styku lub węzeł montażowy vs. `geodesic_diagrid` / `ribbed_monocoque` / `skeletal_truss`). UWAGA: w trybach ażurowych i `hybrid_mix` NIE nadpisuj całych szerokich płyt ani drugorzędnych zwieńczeń przez `mode_hint: "solid_shell"`, ponieważ zalewa to ażury i zamienia konstrukcję w ciężki monolit!
 - `bionic.nozzle_mm` (`0.15`–`2.0`, domyślnie `0.4`): średnica dyszy FDM dla audytu minimalnej grubości ścianek DfAM.
+- `bionic.internal_core_mode` (`"auto"`, `"trabecular_bone"`, `"tpms_minimal"`, `"cellular_spinodoid"`, `"avian_pneumatic"`, `"hollow_shell"`, `"micro_truss"`, `"fgm_field"`, `"fractal_vascular"`, `"monolithic_solid"`): architektura wnętrza obiektu zarówno w trybie koncepcyjnym (bez limitów produkcji), jak i przy wypełnieniach STL w trybie druku 3D.
 
 DOSTĘPNE METODY OPTYMALIZACJI (`optimizer.method` i `optimizer.methods_mix`) I OBCIĄŻEŃ (`loads`):
 - `optimizer.method`: `"simp"`, `"stress_constrained"`, `"bone_remodeling"`, `"sko_tree"`, `"auto_supreme"` (adaptacyjna fuzja wszystkich 4 praw biologicznych/MES), `"hybrid_mix"` (mieszanka metod z `optimizer.methods_mix`).
@@ -439,9 +444,17 @@ def format_design_preferences_prompt(
     else:
         lines.append("- Materiał `material`: dobierz najbardziej odpowiedni materiał z bazy `MATERIALS` dla projektowanego obiektu (nie narzucono materiału z UI).")
     if design_preferences.get("design_scope"):
-        lines.append(f"- Zakres projektowania `bionic.design_scope`: `{design_preferences['design_scope']}`")
+        scope_val = design_preferences["design_scope"]
+        scope_desc = (
+            "Preludium technologii przyszłości — ZERO ograniczeń produkcji/szalunku; preferuj struktury wewnętrzne (kość/TPMS/pusta powłoka) lub swobodny monolit na życzenie"
+            if scope_val == "conceptual"
+            else "Jedyny tryb realiów produkcyjnych (stół, dysza, zwisy, szalunki)"
+        )
+        lines.append(f"- Zakres projektowania `bionic.design_scope`: `{scope_val}` ({scope_desc})")
     if design_preferences.get("print_structure_mode"):
         lines.append(f"- Strategia druku 3D `bionic.print_structure_mode`: `{design_preferences['print_structure_mode']}`")
+    if design_preferences.get("internal_core_mode") and design_preferences.get("internal_core_mode") != "auto":
+        lines.append(f"- Struktura wnętrza `bionic.internal_core_mode`: `{design_preferences['internal_core_mode']}`")
     if design_preferences.get("apply_dimensions", False) and design_preferences.get("bounding_box_mm"):
         lines.append(f"- Gabaryt bazowy `bounding_box_mm`: {design_preferences['bounding_box_mm']} mm")
     else:
@@ -914,7 +927,7 @@ class AIRouter:
             f"{media_note}"
             f"{workflow_note}\n"
             f"ZADANIE PROJEKTOWE UŻYTKOWNIKA:\n{user_prompt}\n\n"
-            f"Odpowiedz wyłącznie czystym kodem JSON zgodnym ze schematem BionicSpec (lub wykonaj bezpośrednio w BioTopo MCP)."
+            f"Odpowiedz wyłącznie czystym kodem JSON zgodnym ze schematem BionicSpec (lub wykonaj bezpośrednio w BioTop MCP)."
         )
 
     def prepare_subscription_packet(
@@ -1449,11 +1462,17 @@ class AIRouter:
         """Rule-based biomimetic parser supporting Character-First prefs, stress/SF keywords & 3D presets."""
         p_low = prompt.lower()
 
-        if any(k in p_low for k in ["drapacz", "plec", "pazur", "grabk", "back scratch"]):
-            base = PRESETS["bionic_back_scratcher"].model_copy(deep=True)
+        if any(k in p_low for k in ["słuchawk", "sluchawk", "stojak", "headphone", "stand", "drapacz"]):
+            base = PRESETS["bionic_headphone_stand"].model_copy(deep=True)
+        elif any(k in p_low for k in ["bombk", "ozdob", "choink", "kocio", "bauble", "ornament"]):
+            base = PRESETS["bionic_bauble_kociorozek"].model_copy(deep=True)
+        elif any(k in p_low for k in ["lamp", "abażur", "abazur", "koral", "świecznik", "lantern"]):
+            base = PRESETS["bionic_coral_lamp"].model_copy(deep=True)
         elif any(k in p_low for k in ["krzesł", "krzesl", "fotel", "chair", "taboret", "siedzisk", "mebel", "ławka", "lawka", "stół", "stol", "stolik", "table"]):
             base = PRESETS["bionic_chair"].model_copy(deep=True)
-        elif any(k in p_low for k in ["dom", "house", "pokój", "pokoj", "łazien", "lazien", "salon", "mieszk", "pawilon", "kopuł", "schron", "budyn"]):
+        elif any(k in p_low for k in ["altan", "pawilon", "gazebo", "pergola", "kolumn", "liść", "lisc", "wiktori", "roślin", "roslin", "bambus", "drzew", "kielich"]):
+            base = PRESETS["bionic_gazebo_5p"].model_copy(deep=True)
+        elif any(k in p_low for k in ["dom", "house", "pokój", "pokoj", "łazien", "lazien", "salon", "mieszk", "kopuł", "schron", "budyn"]):
             base = PRESETS["bionic_house_1p_bath"].model_copy(deep=True)
             if any(k in p_low for k in ["2 pok", "dwa pok", "sypialn", "kuchni"]):
                 base.bounding_box_mm = (164.0, 118.0, 70.0)
@@ -1481,10 +1500,6 @@ class AIRouter:
                         axis="x",
                     )
                 )
-        elif any(k in p_low for k in ["karoseri", "samochod", "samochód", "fiat", "nadwozi", "monocoque", "coupe", "pojazd", "kabin"]) or re.search(r"\b(auto|car|vehicle)\b", p_low):
-            base = PRESETS["bionic_car_body"].model_copy(deep=True)
-        elif any(k in p_low for k in ["kolumn", "liść", "lisc", "wiktori", "roślin", "roslin", "bambus", "drzew", "kielich"]):
-            base = PRESETS["victoria_leaf_pavilion"].model_copy(deep=True)
         elif any(k in p_low for k in ["dron", "pająk", "quad", "silnik"]) or re.search(r"\b(?:4x|cztery\s+silnik\w*)\b", p_low):
             base = PRESETS["arboreal_drone_mount"].model_copy(deep=True)
         elif any(k in p_low for k in ["gyroid", "most", "symetrycz", "skrzyd", "motyl", "tpms"]):
@@ -1553,7 +1568,7 @@ class AIRouter:
         elif any(k in p_low for k in ["minimalist", "klasyczn", "stonowan", "prosty cad"]):
             base.bionic.bionic_flair = min(float(getattr(base.bionic, "bionic_flair", 0.55)), 0.22)
 
-        if base.project_name == PRESETS["bionic_car_body"].project_name and base.bionic.construction_mode in ("openwork_lattice", "skeletal_truss", "hyper_spatial"):
+        if base.bionic.hollow_wall_mm > 0 and base.bionic.construction_mode in ("openwork_lattice", "skeletal_truss", "hyper_spatial"):
             base.bionic.hollow_wall_mm = 0.0
 
         if base.optimizer.method != "auto_supreme":

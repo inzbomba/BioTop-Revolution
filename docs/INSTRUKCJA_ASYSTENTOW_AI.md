@@ -1,6 +1,6 @@
 # Instrukcja Wymiany Danych z Asystentami AI — BIOTOP (`biotopo.ai_exchange.v1`)
 
-**BIOTOP (BioTopo Studio)** udostępnia ustandaryzowany, dwukierunkowy mechanizm wymiany danych z zewnętrznymi asystentami i agentami AI — w szczególności z **OpenClaw**, **Antigravity IDE**, **Claude Desktop / Claude Code**, **Cursor / Windsurf**, czatami WWW (**ChatGPT**, **SuperGrok**, **Claude Web**) oraz własnymi botami i potokami automatyzacji (**n8n**, **Make**, skrypty CLI).
+**BIOTOP (BioTop Studio)** udostępnia ustandaryzowany, dwukierunkowy mechanizm wymiany danych z zewnętrznymi asystentami i agentami AI — w szczególności z **OpenClaw**, **Antigravity IDE**, **Claude Desktop / Claude Code**, **Cursor / Windsurf**, czatami WWW (**ChatGPT**, **SuperGrok**, **Claude Web**) oraz własnymi botami i potokami automatyzacji (**n8n**, **Make**, skrypty CLI).
 
 ---
 
@@ -19,7 +19,7 @@
 
 ## 1. Architektura protokołu wymiany `biotopo.ai_exchange.v1`
 
-Każdy asystent AI może połączyć się z działającym serwerem BioTopo Studio (`http://127.0.0.1:8080`) na cztery równoważne sposoby:
+Każdy asystent AI może połączyć się z działającym serwerem BioTop Studio (`http://127.0.0.1:8080`) na cztery równoważne sposoby:
 
 1. **HTTP REST (`biotopo.ai_exchange.v1`):** ustandaryzowany pakiet JSON łączący stan projektu, pełny `BionicSpec`, metryki MES 3D i DfAM, raport walidacji, linki do plików STL/STEP/PLY/ZIP, opcjonalny rzut 4-widokowy PNG w `base64` oraz listę wgranych referencji.
 2. **Zdalny CLI (`./biotop_cli.sh exchange ...`):** przyjazny dla agentów powłokowych (takich jak **OpenClaw** czy skrypty bash) z flagą `--json`.
@@ -39,6 +39,11 @@ Backend raportuje rzeczywisty tryb wykonania każdego dostawcy AI poprzez pola:
 - Domyślnie serwer nasłuchuje lokalnie na `http://127.0.0.1:8080` (`./run_studio.sh`).
 - Aby połączyć zewnętrznego agenta z innej maszyny, uruchom serwer z `--host 0.0.0.0 --port 8080` oraz ustaw zmienną środowiskową `BIOTOPO_API_KEY` (wymuszającą nagłówek `X-API-Key` lub `Authorization: Bearer <klucz>` na wszystkich endpointach `/api/*` poza `/api/health`).
 - W agencie zdalnym ustaw `BIOTOPO_STUDIO_URL=http://<adres-serwera>:8080` i `BIOTOPO_API_KEY=<klucz>`.
+
+### Dusza Projektu i tryby `design_scope` (`conceptual` vs `print_3d`)
+> Pełny manifest: [`DUSZA_PROJEKTU.md`](DUSZA_PROJEKTU.md) (`/api/docs/soul`)
+- **`conceptual` — Preludium technologii przyszłości (zero ograniczeń technologii produkcji):** nie narzucaj ograniczeń stołu drukarki, dyszy, zwisów, CNC, odlewania ani szalunków. Zamiast zbędnego monolitu preferuj **struktury wewnętrzne** (na wzór kości, TPMS, przegród ptasich lub ciągłego gradientu FGM) albo **pustą powłokę/rurę** (materia tylko po powierzchni). Jeśli użytkownik wyraźnie poprosi o lity materiał (beton, żelbet, metal), nadal ignoruj problemy typu *„jak zrobić szalunek”*.
+- **`print_3d` — Jedyny tryb realiów produkcyjnych:** tu egzekwujemy profil i stół drukarki (`printer_bed_mm`), średnicę dyszy (`nozzle_mm`), audyt ścianek 3D EDT, zwisy, otwory drenażowe oraz realne szalunki (`Formwork`).
 
 ### Nowe parametry bioniczne i audyt DfAM w Walidatorze oraz Krytyku
 - **`bionic.bionic_flair`** (`0.0..1.0`, domyślnie `0.55`): steruje rzeźbiarską ekspresją krzywych `OrganicStroke` oraz wytycznymi wyobraźni architektonicznej AI.
@@ -100,7 +105,7 @@ Alternatywnie (lub równolegle) możesz podpiąć serwer **MCP (`stdio`)** z [`i
 
 **Antigravity IDE** komunikuje się z BIOTOP przez natywny serwer MCP (`biotopo-studio`, 17 narzędzi).
 
-### Przepływ z UI BioTopo Studio → Antigravity:
+### Przepływ z UI BioTop Studio → Antigravity:
 1. W zakładce **✨ AI Projektant** wybierz dostawcę **Antigravity IDE MCP** (`antigravity_mcp`), opisz konstrukcję i kliknij przycisk akcji — Studio zapisze zadanie w `workspace/ai_inbox/active_task.json` i `active_task.md`.
 2. Agent w Antigravity pobiera zadanie przez `biotopo_get_pending_task()` (lub `biotopo_export_exchange_bundle()`), ogląda załączone zdjęcia/klatki wideo przez `read_file` i projektuje w pętli:
    - `biotopo_validate_spec` → `biotopo_apply_spec(stop_at_stage=1)` / `biotopo_patch_spec` → `biotopo_run_stage(4, split_for_bed=..., split_style="bio_wave_2d", seam_clearance_mm=0.20, stress_guided=True)` → `biotopo_render_preview()` (inspekcja 4 rzutów PNG przez `read_file`).

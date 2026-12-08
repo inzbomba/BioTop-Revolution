@@ -1,0 +1,1238 @@
+{
+  "project_name": "Altana_Bioniczna_5_Osob",
+  "description": "Asymetryczna bioniczna altana zelbetowa dla 5 osob: trojnog drzewiasty z rozgalezieniami Murraya, pelne sklepione zadaszenie powlokowo-zebrowe bez otworow oraz czysta ergonomiczna lawka lukowa z oparciem.",
+  "bounding_box_mm": [
+    4000.0,
+    4000.0,
+    3000.0
+  ],
+  "zones": [
+    {
+      "name": "kotwa_polnoc",
+      "role": "anchor",
+      "shape": "cylinder",
+      "center": [
+        0.0,
+        1480.0,
+        -1425.0
+      ],
+      "radius": 240.0,
+      "hole_radius": 0.0,
+      "height": 150.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    },
+    {
+      "name": "kotwa_zachod",
+      "role": "anchor",
+      "shape": "cylinder",
+      "center": [
+        -1400.0,
+        -820.0,
+        -1425.0
+      ],
+      "radius": 205.0,
+      "hole_radius": 0.0,
+      "height": 150.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    },
+    {
+      "name": "kotwa_wschod",
+      "role": "anchor",
+      "shape": "cylinder",
+      "center": [
+        1420.0,
+        -680.0,
+        -1425.0
+      ],
+      "radius": 205.0,
+      "hole_radius": 0.0,
+      "height": 150.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    },
+    {
+      "name": "stopa_lawki_zach",
+      "role": "ground_contact",
+      "shape": "cylinder",
+      "center": [
+        -800.0,
+        560.0,
+        -1440.0
+      ],
+      "radius": 135.0,
+      "hole_radius": 0.0,
+      "height": 120.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    },
+    {
+      "name": "stopa_lawki_wsch",
+      "role": "ground_contact",
+      "shape": "cylinder",
+      "center": [
+        820.0,
+        520.0,
+        -1440.0
+      ],
+      "radius": 135.0,
+      "hole_radius": 0.0,
+      "height": 120.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    },
+    {
+      "name": "obciazenie_dach_pn",
+      "role": "load",
+      "shape": "cylinder",
+      "center": [
+        0.0,
+        960.0,
+        1280.0
+      ],
+      "radius": 250.0,
+      "hole_radius": 0.0,
+      "height": 80.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -5000.0
+      ]
+    },
+    {
+      "name": "obciazenie_dach_zach",
+      "role": "load",
+      "shape": "cylinder",
+      "center": [
+        -960.0,
+        -40.0,
+        1230.0
+      ],
+      "radius": 230.0,
+      "hole_radius": 0.0,
+      "height": 80.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -4166.7
+      ]
+    },
+    {
+      "name": "obciazenie_dach_wsch",
+      "role": "load",
+      "shape": "cylinder",
+      "center": [
+        950.0,
+        40.0,
+        1230.0
+      ],
+      "radius": 230.0,
+      "hole_radius": 0.0,
+      "height": 80.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -4166.7
+      ]
+    },
+    {
+      "name": "obciazenie_lawka_lewa",
+      "role": "load",
+      "shape": "cylinder",
+      "center": [
+        -620.0,
+        540.0,
+        -1010.0
+      ],
+      "radius": 180.0,
+      "hole_radius": 0.0,
+      "height": 80.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -2500.0
+      ]
+    },
+    {
+      "name": "obciazenie_lawka_prawa",
+      "role": "load",
+      "shape": "cylinder",
+      "center": [
+        640.0,
+        500.0,
+        -1010.0
+      ],
+      "radius": 180.0,
+      "hole_radius": 0.0,
+      "height": 80.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -2500.0
+      ]
+    }
+  ],
+  "strokes": [
+    {
+      "name": "pien_polnocny",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          1480.0,
+          -1460.0
+        ],
+        [
+          30.0,
+          1340.0,
+          -600.0
+        ],
+        [
+          -20.0,
+          1080.0,
+          320.0
+        ],
+        [
+          0.0,
+          720.0,
+          1130.0
+        ]
+      ],
+      "radius_start": 175.0,
+      "radius_end": 95.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": "ribbed_monocoque"
+    },
+    {
+      "name": "pien_zachodni",
+      "kind": "spine",
+      "points": [
+        [
+          -1400.0,
+          -820.0,
+          -1460.0
+        ],
+        [
+          -1260.0,
+          -620.0,
+          -520.0
+        ],
+        [
+          -980.0,
+          -320.0,
+          380.0
+        ],
+        [
+          -560.0,
+          -80.0,
+          1130.0
+        ]
+      ],
+      "radius_start": 155.0,
+      "radius_end": 88.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": "ribbed_monocoque"
+    },
+    {
+      "name": "pien_wschodni",
+      "kind": "spine",
+      "points": [
+        [
+          1420.0,
+          -680.0,
+          -1460.0
+        ],
+        [
+          1260.0,
+          -500.0,
+          -520.0
+        ],
+        [
+          940.0,
+          -240.0,
+          400.0
+        ],
+        [
+          540.0,
+          -20.0,
+          1140.0
+        ]
+      ],
+      "radius_start": 155.0,
+      "radius_end": 88.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": "ribbed_monocoque"
+    },
+    {
+      "name": "rozgalezienie_pd_zach",
+      "kind": "spine",
+      "points": [
+        [
+          -980.0,
+          -320.0,
+          380.0
+        ],
+        [
+          -1040.0,
+          -760.0,
+          880.0
+        ],
+        [
+          -960.0,
+          -1440.0,
+          1210.0
+        ]
+      ],
+      "radius_start": 88.0,
+      "radius_end": 52.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "rozgalezienie_pd_wsch",
+      "kind": "spine",
+      "points": [
+        [
+          940.0,
+          -240.0,
+          400.0
+        ],
+        [
+          1000.0,
+          -720.0,
+          880.0
+        ],
+        [
+          960.0,
+          -1420.0,
+          1210.0
+        ]
+      ],
+      "radius_start": 88.0,
+      "radius_end": 52.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "luk_korony_pn_zach",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          720.0,
+          1130.0
+        ],
+        [
+          -380.0,
+          460.0,
+          1260.0
+        ],
+        [
+          -560.0,
+          -80.0,
+          1130.0
+        ]
+      ],
+      "radius_start": 92.0,
+      "radius_end": 84.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "luk_korony_pn_wsch",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          720.0,
+          1130.0
+        ],
+        [
+          390.0,
+          450.0,
+          1260.0
+        ],
+        [
+          540.0,
+          -20.0,
+          1140.0
+        ]
+      ],
+      "radius_start": 92.0,
+      "radius_end": 84.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "luk_korony_pd",
+      "kind": "spine",
+      "points": [
+        [
+          -560.0,
+          -80.0,
+          1130.0
+        ],
+        [
+          0.0,
+          -340.0,
+          1260.0
+        ],
+        [
+          540.0,
+          -20.0,
+          1140.0
+        ]
+      ],
+      "radius_start": 84.0,
+      "radius_end": 84.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "zebro_dachu_pn_1",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          720.0,
+          1130.0
+        ],
+        [
+          80.0,
+          1200.0,
+          1300.0
+        ],
+        [
+          160.0,
+          1720.0,
+          1210.0
+        ]
+      ],
+      "radius_start": 92.0,
+      "radius_end": 52.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "zebro_dachu_pn_2",
+      "kind": "spine",
+      "points": [
+        [
+          -260.0,
+          580.0,
+          1200.0
+        ],
+        [
+          -820.0,
+          1080.0,
+          1320.0
+        ],
+        [
+          -1320.0,
+          1440.0,
+          1220.0
+        ]
+      ],
+      "radius_start": 84.0,
+      "radius_end": 50.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "zebro_dachu_pn_3",
+      "kind": "spine",
+      "points": [
+        [
+          280.0,
+          560.0,
+          1200.0
+        ],
+        [
+          840.0,
+          1040.0,
+          1320.0
+        ],
+        [
+          1340.0,
+          1400.0,
+          1210.0
+        ]
+      ],
+      "radius_start": 84.0,
+      "radius_end": 50.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "zebro_dachu_zach",
+      "kind": "spine",
+      "points": [
+        [
+          -560.0,
+          -80.0,
+          1130.0
+        ],
+        [
+          -1140.0,
+          -60.0,
+          1280.0
+        ],
+        [
+          -1680.0,
+          100.0,
+          1200.0
+        ]
+      ],
+      "radius_start": 88.0,
+      "radius_end": 50.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "zebro_dachu_wsch",
+      "kind": "spine",
+      "points": [
+        [
+          540.0,
+          -20.0,
+          1140.0
+        ],
+        [
+          1120.0,
+          40.0,
+          1280.0
+        ],
+        [
+          1660.0,
+          160.0,
+          1200.0
+        ]
+      ],
+      "radius_start": 88.0,
+      "radius_end": 50.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "obrecz_okapu_pn",
+      "kind": "spine",
+      "points": [
+        [
+          -1680.0,
+          100.0,
+          1200.0
+        ],
+        [
+          -1320.0,
+          1440.0,
+          1220.0
+        ],
+        [
+          160.0,
+          1720.0,
+          1210.0
+        ],
+        [
+          1340.0,
+          1400.0,
+          1210.0
+        ],
+        [
+          1660.0,
+          160.0,
+          1200.0
+        ]
+      ],
+      "radius_start": 56.0,
+      "radius_end": 56.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "obrecz_okapu_pd",
+      "kind": "spine",
+      "points": [
+        [
+          -1680.0,
+          100.0,
+          1200.0
+        ],
+        [
+          -960.0,
+          -1440.0,
+          1210.0
+        ],
+        [
+          0.0,
+          -1580.0,
+          1260.0
+        ],
+        [
+          960.0,
+          -1420.0,
+          1210.0
+        ],
+        [
+          1660.0,
+          160.0,
+          1200.0
+        ]
+      ],
+      "radius_start": 56.0,
+      "radius_end": 56.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "plat_dachu_pn",
+      "kind": "plate",
+      "points": [
+        [
+          -1260.0,
+          1140.0,
+          1230.0
+        ],
+        [
+          0.0,
+          1360.0,
+          1265.0
+        ],
+        [
+          1260.0,
+          1120.0,
+          1230.0
+        ]
+      ],
+      "radius_start": 460.0,
+      "radius_end": 460.0,
+      "flatten_z": 0.135,
+      "flatten_y": 1.0,
+      "mode_hint": "ribbed_monocoque"
+    },
+    {
+      "name": "plat_dachu_zach",
+      "kind": "plate",
+      "points": [
+        [
+          -640.0,
+          -1240.0,
+          1245.0
+        ],
+        [
+          -1080.0,
+          -320.0,
+          1300.0
+        ],
+        [
+          -1160.0,
+          260.0,
+          1305.0
+        ],
+        [
+          -1020.0,
+          1240.0,
+          1235.0
+        ]
+      ],
+      "radius_start": 620.0,
+      "radius_end": 650.0,
+      "flatten_z": 0.105,
+      "flatten_y": 1.0,
+      "mode_hint": "ribbed_monocoque"
+    },
+    {
+      "name": "plat_dachu_wsch",
+      "kind": "plate",
+      "points": [
+        [
+          640.0,
+          -1220.0,
+          1245.0
+        ],
+        [
+          1060.0,
+          -280.0,
+          1300.0
+        ],
+        [
+          1140.0,
+          300.0,
+          1305.0
+        ],
+        [
+          1040.0,
+          1220.0,
+          1235.0
+        ]
+      ],
+      "radius_start": 620.0,
+      "radius_end": 650.0,
+      "flatten_z": 0.105,
+      "flatten_y": 1.0,
+      "mode_hint": "ribbed_monocoque"
+    },
+    {
+      "name": "lawka_lewa",
+      "kind": "plate",
+      "points": [
+        [
+          -1000.0,
+          -140.0,
+          -1040.0
+        ],
+        [
+          -740.0,
+          520.0,
+          -1040.0
+        ],
+        [
+          0.0,
+          880.0,
+          -1040.0
+        ]
+      ],
+      "radius_start": 225.0,
+      "radius_end": 245.0,
+      "flatten_z": 0.16,
+      "flatten_y": 1.0,
+      "mode_hint": "ribbed_monocoque"
+    },
+    {
+      "name": "lawka_prawa",
+      "kind": "plate",
+      "points": [
+        [
+          0.0,
+          880.0,
+          -1040.0
+        ],
+        [
+          740.0,
+          520.0,
+          -1040.0
+        ],
+        [
+          1000.0,
+          -140.0,
+          -1040.0
+        ]
+      ],
+      "radius_start": 245.0,
+      "radius_end": 225.0,
+      "flatten_z": 0.16,
+      "flatten_y": 1.0,
+      "mode_hint": "ribbed_monocoque"
+    },
+    {
+      "name": "podpora_lawki_zach",
+      "kind": "spine",
+      "points": [
+        [
+          -800.0,
+          560.0,
+          -1470.0
+        ],
+        [
+          -760.0,
+          530.0,
+          -1100.0
+        ],
+        [
+          -1020.0,
+          -140.0,
+          -1110.0
+        ],
+        [
+          -1340.0,
+          -720.0,
+          -1120.0
+        ]
+      ],
+      "radius_start": 105.0,
+      "radius_end": 78.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": "ribbed_monocoque"
+    },
+    {
+      "name": "podpora_lawki_wsch",
+      "kind": "spine",
+      "points": [
+        [
+          820.0,
+          520.0,
+          -1470.0
+        ],
+        [
+          770.0,
+          510.0,
+          -1100.0
+        ],
+        [
+          1020.0,
+          -120.0,
+          -1110.0
+        ],
+        [
+          1340.0,
+          -600.0,
+          -1120.0
+        ]
+      ],
+      "radius_start": 105.0,
+      "radius_end": 78.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": "ribbed_monocoque"
+    },
+    {
+      "name": "oparcie_lukowe",
+      "kind": "spine",
+      "points": [
+        [
+          -960.0,
+          -120.0,
+          -1035.0
+        ],
+        [
+          -940.0,
+          140.0,
+          -770.0
+        ],
+        [
+          -780.0,
+          620.0,
+          -730.0
+        ],
+        [
+          0.0,
+          1020.0,
+          -710.0
+        ],
+        [
+          780.0,
+          600.0,
+          -730.0
+        ],
+        [
+          940.0,
+          140.0,
+          -770.0
+        ],
+        [
+          960.0,
+          -100.0,
+          -1035.0
+        ]
+      ],
+      "radius_start": 62.0,
+      "radius_end": 62.0,
+      "flatten_z": 1.0,
+      "flatten_y": 0.85,
+      "mode_hint": "ribbed_monocoque"
+    },
+    {
+      "name": "oparcie_zebro_l",
+      "kind": "spine",
+      "points": [
+        [
+          -720.0,
+          560.0,
+          -1050.0
+        ],
+        [
+          -760.0,
+          600.0,
+          -890.0
+        ],
+        [
+          -780.0,
+          620.0,
+          -735.0
+        ]
+      ],
+      "radius_start": 58.0,
+      "radius_end": 48.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": "ribbed_monocoque"
+    },
+    {
+      "name": "oparcie_zebro_p",
+      "kind": "spine",
+      "points": [
+        [
+          720.0,
+          550.0,
+          -1050.0
+        ],
+        [
+          760.0,
+          585.0,
+          -890.0
+        ],
+        [
+          780.0,
+          600.0,
+          -735.0
+        ]
+      ],
+      "radius_start": 58.0,
+      "radius_end": 48.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": "ribbed_monocoque"
+    },
+    {
+      "name": "plat_dachu_centrum",
+      "kind": "plate",
+      "points": [
+        [
+          0.0,
+          -1420.0,
+          1245.0
+        ],
+        [
+          0.0,
+          -560.0,
+          1345.0
+        ],
+        [
+          0.0,
+          180.0,
+          1390.0
+        ],
+        [
+          0.0,
+          920.0,
+          1350.0
+        ],
+        [
+          0.0,
+          1560.0,
+          1235.0
+        ]
+      ],
+      "radius_start": 960.0,
+      "radius_end": 960.0,
+      "flatten_z": 0.068,
+      "flatten_y": 1.0,
+      "mode_hint": "ribbed_monocoque"
+    },
+    {
+      "name": "plat_dachu_pd",
+      "kind": "plate",
+      "points": [
+        [
+          -860.0,
+          -1120.0,
+          1235.0
+        ],
+        [
+          0.0,
+          -1240.0,
+          1270.0
+        ],
+        [
+          860.0,
+          -1100.0,
+          1235.0
+        ]
+      ],
+      "radius_start": 390.0,
+      "radius_end": 390.0,
+      "flatten_z": 0.15,
+      "flatten_y": 1.0,
+      "mode_hint": "ribbed_monocoque"
+    },
+    {
+      "name": "wspornik_lawki_pn",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          880.0,
+          -1080.0
+        ],
+        [
+          10.0,
+          1150.0,
+          -980.0
+        ],
+        [
+          20.0,
+          1380.0,
+          -860.0
+        ]
+      ],
+      "radius_start": 82.0,
+      "radius_end": 95.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": "ribbed_monocoque"
+    },
+    {
+      "name": "bionic_arch_zach",
+      "kind": "spine",
+      "points": [
+        [
+          -980.0,
+          -320.0,
+          380.0
+        ],
+        [
+          -680.0,
+          380.0,
+          920.0
+        ],
+        [
+          0.0,
+          720.0,
+          1130.0
+        ]
+      ],
+      "radius_start": 78.0,
+      "radius_end": 66.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "bionic_arch_wsch",
+      "kind": "spine",
+      "points": [
+        [
+          940.0,
+          -240.0,
+          400.0
+        ],
+        [
+          660.0,
+          400.0,
+          920.0
+        ],
+        [
+          0.0,
+          720.0,
+          1130.0
+        ]
+      ],
+      "radius_start": 78.0,
+      "radius_end": 66.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "bionic_gusset_zach",
+      "kind": "spine",
+      "points": [
+        [
+          -780.0,
+          -200.0,
+          760.0
+        ],
+        [
+          -820.0,
+          80.0,
+          1080.0
+        ],
+        [
+          -560.0,
+          -80.0,
+          1150.0
+        ]
+      ],
+      "radius_start": 68.0,
+      "radius_end": 58.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": "ribbed_monocoque"
+    },
+    {
+      "name": "bionic_gusset_wsch",
+      "kind": "spine",
+      "points": [
+        [
+          760.0,
+          -140.0,
+          770.0
+        ],
+        [
+          800.0,
+          120.0,
+          1080.0
+        ],
+        [
+          540.0,
+          -20.0,
+          1150.0
+        ]
+      ],
+      "radius_start": 68.0,
+      "radius_end": 58.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": "ribbed_monocoque"
+    }
+  ],
+  "bionic": {
+    "archetype": "organic_sculpt",
+    "construction_mode": "auto_supreme",
+    "construction_modes_mix": [],
+    "spatial_freedom": 0.2,
+    "bionic_flair": 1.0,
+    "bio_pattern": "auto_supreme",
+    "bio_patterns_mix": [],
+    "volume_fraction": 0.16,
+    "cortical_shell_mm": 5.0,
+    "trabecular_scale_mm": 18.0,
+    "trabecular_porosity": 0.42,
+    "organic_blend_radius": 68.0,
+    "smoothing_iterations": 7,
+    "simp_iterations": 30,
+    "hardware_profile": "local_rtx3060",
+    "mesh_quality": "standard",
+    "exact_cad_booleans": true,
+    "flat_base_cut": true,
+    "hollow_wall_mm": 0.0,
+    "nozzle_mm": 0.4,
+    "min_wall_mm": null,
+    "printer_profile": "creality_k1",
+    "printer_bed_mm": [
+      220.0,
+      220.0,
+      250.0
+    ],
+    "design_scope": "conceptual",
+    "print_structure_mode": "auto",
+    "wall_perimeters": null,
+    "enclosed_infill_shell": true,
+    "drain_holes_enabled": false,
+    "drain_hole_diameter_mm": 3.5,
+    "num_drain_holes": 2,
+    "wolff_field_align": true,
+    "murray_vascular_channels": false,
+    "vascular_root_mm": 4.0,
+    "formwork": {
+      "enabled": false,
+      "mode": "stay_in_place",
+      "fill_material": "epoxy_resin",
+      "reinforcement": "chopped_carbon_fiber",
+      "reinforcement_pct": 10.0,
+      "wall_mm": 2.4,
+      "auto_wall_thickness": true,
+      "dimension_reference": "outer",
+      "pour_axis": "+z",
+      "pour_port_mm": 14.0,
+      "add_pour_funnel": true,
+      "vent_hole_mm": 4.0,
+      "num_vents": 2,
+      "internal_ties": false,
+      "inner_grip": true,
+      "rebar_channels": false,
+      "rebar_diameter_mm": 6.0,
+      "mold_style": "contoured",
+      "mold_wall_mm": 8.0,
+      "parting_clearance_mm": 0.25,
+      "use_composite_in_fem": true,
+      "applicator_preset": "custom"
+    }
+  },
+  "material": "reinforced_concrete",
+  "print_material": "reinforced_concrete",
+  "loads": {
+    "gravity_g": 1.0,
+    "gravity_dir": [
+      0.0,
+      0.0,
+      -1.0
+    ],
+    "dynamic_factor": 1.0,
+    "snow_kpa": 1.6,
+    "wind_kpa": 0.8,
+    "wind_dir_deg": 0.0,
+    "load_combination": "simultaneous",
+    "primary_load_mode": "custom",
+    "primary_load_dir": [
+      0.0,
+      0.0,
+      -1.0
+    ],
+    "model_scale": 1.0,
+    "include_self_weight": true,
+    "self_weight_factor": 1.0,
+    "live_load_mass_kg": null,
+    "gravity_scales_live_load": true
+  },
+  "optimizer": {
+    "method": "auto_supreme",
+    "methods_mix": [],
+    "max_iterations": 30,
+    "penal": 3.0,
+    "filter_radius_mm": null,
+    "rib_side": "outside",
+    "target_safety_factor": 2.0,
+    "stress_limit_mpa": null,
+    "perturbation_strength": 0.15,
+    "perturbation_warmup_ratio": 0.35,
+    "spatial_dropout_rate": 0.1,
+    "random_seed": 42,
+    "genetic_enabled": false,
+    "ga_population_size": 6,
+    "ga_generations": 3,
+    "ga_mutation_rate": 0.25
+  },
+  "ai_reasoning": null
+}

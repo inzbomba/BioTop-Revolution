@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "biotopo"
 version = "1.0.0"
-description = "BioTopo Studio - AI & Biomimetic Topology Optimization Environment"
+description = "BioTop Studio - AI & Biomimetic Topology Optimization Environment"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -47,6 +47,7 @@ py-modules = ["main"]
 include = ["biotopo*"]
 
 [tool.setuptools.package-data]
+"biotopo" = ["presets/*.json"]
 "biotopo.web" = [
     "static/*",
     "static/*/*",

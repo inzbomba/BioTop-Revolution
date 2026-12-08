@@ -1,6 +1,6 @@
 # AI Assistants & Data Exchange Guide — BIOTOP (`biotopo.ai_exchange.v1`)
 
-**BIOTOP (BioTopo Studio)** provides a standardized, bidirectional data exchange protocol for external AI assistants and agents — including **OpenClaw**, **Antigravity IDE**, **Claude Desktop / Claude Code**, **Cursor / Windsurf**, browser chats (**ChatGPT**, **SuperGrok**, **Claude Web**), and custom automation pipelines (**n8n**, **Make**, CLI scripts).
+**BIOTOP (BioTop Studio)** provides a standardized, bidirectional data exchange protocol for external AI assistants and agents — including **OpenClaw**, **Antigravity IDE**, **Claude Desktop / Claude Code**, **Cursor / Windsurf**, browser chats (**ChatGPT**, **SuperGrok**, **Claude Web**), and custom automation pipelines (**n8n**, **Make**, CLI scripts).
 
 ---
 
@@ -19,7 +19,7 @@
 
 ## 1. Architecture of the `biotopo.ai_exchange.v1` Protocol
 
-Any AI assistant can connect to a running BioTopo Studio server (`http://127.0.0.1:8080`) through four equivalent interfaces:
+Any AI assistant can connect to a running BioTop Studio server (`http://127.0.0.1:8080`) through four equivalent interfaces:
 
 1. **HTTP REST (`biotopo.ai_exchange.v1`):** standardized JSON bundle combining project state, full `BionicSpec`, 3D FEM and DfAM metrics, validation report, STL/STEP/PLY/ZIP download links, optional `base64` 4-view PNG preview, and uploaded references.
 2. **Remote CLI (`./biotop_cli.sh exchange ...`):** shell-agent friendly interface (ideal for **OpenClaw** or bash scripts) with `--json` output.
@@ -39,6 +39,11 @@ The backend reports honest runtime execution status for each AI provider via:
 - By default, the server listens locally on `http://127.0.0.1:8080` (`./run_studio.sh`).
 - To connect an external agent from another machine, start the server with `--host 0.0.0.0 --port 8080` and set `BIOTOPO_API_KEY` (which requires `X-API-Key` or `Authorization: Bearer <key>` on all `/api/*` endpoints except `/api/health`).
 - On the remote agent side, set `BIOTOPO_STUDIO_URL=http://<server-host>:8080` and `BIOTOPO_API_KEY=<key>`.
+
+### Project Soul & `design_scope` Modes (`conceptual` vs `print_3d`)
+> Full manifesto: [`PROJECT_SOUL_EN.md`](PROJECT_SOUL_EN.md) (`/api/docs/soul?lang=en`)
+- **`conceptual` — Prelude to future technologies (zero manufacturing constraints):** never enforce printer bed, nozzle, overhang, CNC, casting, or formwork limitations. Instead of needless monoliths, favor **internal structures** (bone-like trabeculae, TPMS, avian septa, or continuous FGM fields) or a **hollow shell / tube** (matter only on the surface). If the user explicitly requests a solid material (concrete, reinforced concrete, metal), still ignore fabrication hurdles such as *"how to build the formwork"*.
+- **`print_3d` — The only mode obeying today's production realities:** enforces printer bed (`printer_bed_mm`), nozzle (`nozzle_mm`), 3D EDT wall audit, overhangs, drain holes, and real casting formwork (`Formwork`).
 
 ### Bionic Controls & 3D EDT Wall Audit in Validator and Critic
 - **`bionic.bionic_flair`** (`0.0..1.0`, default `0.55`): controls `OrganicStroke` sculptural expressiveness and AI architectural imagination.
@@ -100,7 +105,7 @@ Alternatively (or alongside the skill), attach the **MCP (`stdio`)** server from
 
 **Antigravity IDE** communicates with BIOTOP via the native MCP server (`biotopo-studio`, 17 tools).
 
-### Flow from BioTopo Studio UI → Antigravity:
+### Flow from BioTop Studio UI → Antigravity:
 1. In **✨ AI Designer**, choose **Antigravity IDE MCP** (`antigravity_mcp`), describe the part, and click the action button — Studio writes the task to `workspace/ai_inbox/active_task.json` and `active_task.md`.
 2. The Antigravity agent fetches the task via `biotopo_get_pending_task()` (or `biotopo_export_exchange_bundle()`), inspects attached photos/video frames via `read_file`, and iterates in a loop:
    - `biotopo_validate_spec` → `biotopo_apply_spec(stop_at_stage=1)` / `biotopo_patch_spec` → `biotopo_run_stage(4, split_for_bed=..., split_style="bio_wave_2d", seam_clearance_mm=0.20, stress_guided=True)` → `biotopo_render_preview()` (visual inspection of 4-view PNG via `read_file`).

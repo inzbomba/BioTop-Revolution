@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to **BIOTOP / BioTopo Studio** (*Stwarzarka / Stwarzanie Organiczne*) are documented in this file.
+All notable changes to **BIOTOP / BioTop Studio** (*Stwarzarka / Stwarzanie Organiczne*) are documented in this file.
 
 ## [v1.0.0] — Initial Public Release
 
@@ -8,6 +8,8 @@ All notable changes to **BIOTOP / BioTopo Studio** (*Stwarzarka / Stwarzanie Org
 - **Dual Conceptual / 3D Print Mode (`design_scope` & `print_structure_mode`):**
   - Clean separation between **Zero-Bias Conceptual Mode** (`design_scope = "conceptual"`, unrestricted physics without printer bed/nozzle clamping) and **DfAM 3D Print / Formwork Mode** (`design_scope = "print_3d"`).
   - Five manufacturing strategies: `auto`, `solid_slicer`, `bionic_infill`, `hollow_shell`, and `formwork_fill`.
+- **9 Internal Core Architectures (`internal_core_mode`) & Project Soul:**
+  - Dedicated interior synthesis across 9 bio-inspired structures (`trabecular_bone`, `tpms_minimal`, `cellular_spinodoid`, `avian_pneumatic`, `hollow_shell`, `micro_truss`, `fgm_field`, `fractal_vascular`, `monolithic_solid`), paired with **Core Efficiency (Bone Index)**, **Technology Gap** notices, **🦴 X-Ray (RTG)**, and animated **🔬 CT Scan** interior inspection.
 - **Hex8 FEM + Asymmetric Tension/Compression & Buckling/Modal Awareness:**
   - Stress-constrained 3D Hex8 topology optimization with asymmetric compressive strength ratio, first eigenfrequency (`first_eigenfreq_hz`), and buckling load factor estimation.
 - **SGLD + Memetic Genetic Algorithm / Pareto / MAP-Elites:**
@@ -23,6 +25,8 @@ All notable changes to **BIOTOP / BioTopo Studio** (*Stwarzarka / Stwarzanie Org
   - Frame-by-frame optimization timeline (`growth_frames` / `serialize_growth_frames_json`) plus `.biotop.field.npz` volumetric tensor field export (`xphys_3d`, `vm_3d`, `principal_dirs_3d`, `principal_sigmas_3d`).
 - **Bioluminescent Studio UI, Cinema Showcase Mode & 1-Click WebM Recorder:**
   - 3-point ACES Filmic studio lighting, HUD overlay (`Tryb Kino`), and automated 360° turntable recording (`biotop_showcase.webm`) directly in the browser.
+- **Lightweight 3D Render Studio (`render_studio.js`):**
+  - Procedural Z-up Studio IBL (`PMREMGenerator`), `PCFSoftShadowMap` real-time soft shadows on a scale-adaptive shadow-catcher ground plane, 15 material-aware `MeshPhysicalMaterial` PBR profiles, 4 curated lighting presets (`BioLab`, `Studio`, `Clay`, `Dramatic`), smooth camera transitions, and 1-click **Studio PNG** snapshot export.
 
 ### Formwork, DfAM & Reality Bridge
 - **Formwork & Casting Engine (`formwork.py` & `formwork_materials.py`):**
@@ -34,4 +38,5 @@ All notable changes to **BIOTOP / BioTopo Studio** (*Stwarzarka / Stwarzanie Org
 
 ### External Interfaces, AI & Licensing
 - **API, SDK, CLI & MCP:** FastAPI REST/OpenAPI (`/docs`, `/redoc`), Python SDK (`BiotopoClient`), remote CLI (`biotop_cli.sh`), MCP server (`biotopo-studio`), OpenClaw bidirectional `biotopo.ai_exchange.v1` integration, and FreeCAD / Blender bridges.
+- **Cross-Platform 1-Step Launcher & Auto Hardware Profile:** Unified local offline bootstrapper (`start.py`, `start_windows.bat`, `start_mac_linux.sh`, Docker Compose) with automatic `auto` RAM/CPU hardware profile detection and bilingual `PL | EN` Web UI.
 - **Dual-License:** Free for noncommercial/academic/educational/hobbyist use under **PolyForm Noncommercial License 1.0.0**; commercial use requires a separate written license via `QuantumIdea.pl` / `QuantumIdea.tech`.

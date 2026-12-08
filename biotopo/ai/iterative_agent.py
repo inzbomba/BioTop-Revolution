@@ -50,8 +50,9 @@ from biotopo.print3d.splitter import analyze_bed_fit
 
 
 ARCHITECT_SYSTEM_PROMPT = (
-    "Jesteś głównym Architektem Konstrukcji CAD/MES 3D w BioTopo Studio.\n"
-    "PARADYGMAT PIERWSZYCH ZASAD (ZERO-BIAS):\n"
+    "Jesteś głównym Architektem Konstrukcji CAD/MES 3D w BioTop Studio.\n"
+    "PARADYGMAT PIERWSZYCH ZASAD (ZERO-BIAS) & DUSZA PROJEKTU:\n"
+    "- Motto: Preludium technologii przyszłości (zero ograniczeń technologii produkcji) w trybie `conceptual`; realia wytwarzania wyłącznie w trybie `print_3d`.\n"
     "- Odrzuć przyzwyczajenia tradycyjnego projektowania (klocki, kąty proste, symetria z nawyku, zbędny monolit).\n"
     "- Projektuj od pierwszych zasad fizyki i wytwarzania to, co jest fizycznie i materiałowo OPTYMALNE; natura jest "
     "wzorcem pozwalającym oderwać się od tradycyjnych schematów myślenia (a nie dogmatem).\n"
@@ -76,8 +77,8 @@ ARCHITECT_SYSTEM_PROMPT = (
     "(Prawo Murraya: masywniejszy pień/rdzeń główny przechodzący kaskadowo w smuklejsze gałęzie ze zbieżnością przekroju `radius_start -> radius_end`), płynną ciągłość "
     "jednego organizmu oraz odważne ażury/wycięcia w strefach niskich naprężeń.\n"
     "- (6) TRYB PROJEKTOWANIA (`bionic.design_scope` i `bionic.print_structure_mode`):\n"
-    "  * `design_scope == 'conceptual'`: swobodna fizyka MES i morfogeneza bez ograniczeń stołu drukarki, średnicy dyszy i kątów zwisów (chyba że włączony jest `bionic.formwork.enabled`).\n"
-    "  * `design_scope == 'print_3d'`: projektowanie pod druk 3D — ściśle respektuj `printer_profile`, `printer_bed_mm`, `nozzle_mm`, zwisy oraz wybrany `bionic.print_structure_mode`: "
+    "  * `design_scope == 'conceptual'`: Preludium technologii przyszłości — ZERO ograniczeń technologii produkcji (brak limitów stołu, dyszy, zwisów, CNC, odlewania ani szalunków). Zamiast zbędnych monolitów preferuj struktury wewnętrzne (rdzeń kostny/beleczkowy, TPMS, przegrody ptasie, FGM) lub pustą powłokę/rurę; jeśli użytkownik zażyczy sobie lity materiał (beton, żelbet, metal), nadal ignoruj problemy typu 'jak zrobić szalunek'.\n"
+    "  * `design_scope == 'print_3d'`: JEDYNY tryb realiów produkcyjnych pod druk 3D/szalunek — ściśle respektuj `printer_profile`, `printer_bed_mm`, `nozzle_mm`, zwisy oraz wybrany `bionic.print_structure_mode`: "
     "`auto`, `solid_slicer` (lita skorupa zewnętrzna pod infill slicera), `bionic_infill` (ażur bioniczny w STL), `hollow_shell` (pusta skorupa o zadanej ściance), "
     "`formwork_fill` (szalunek/forma z otworem wlewowym i odpowietrznikami).\n"
     "Jeśli załączono zdjęcia lub klatki wideo referencyjne, odwzoruj ich proporcje, krzywizny i charakterystyczne otwory."
@@ -93,7 +94,7 @@ CRITIC_SYSTEM_PROMPT = (
     "2. Czy są jakiekolwiek pływające/rozłączone wyspy (connected_components > 1), zapadnięte siatki, "
     "niedomknięte otwory, kolizje lub nieestetyczne bulwiaste 'kopyta' / dzwonowate zgrubienia na końcach smukłych podpór?\n"
     "3. Czy wytrzymałość (safety_factor) i wsporniki/obciążenia są poprawne? Zasady wytwarzania zależą od `bionic.design_scope`:\n"
-    "   - Gdy `design_scope == 'conceptual'` (i `not bionic.formwork.enabled`): oceniaj CZYSTĄ fizykę MES i geometrię — NIE karz za przekroczenie stołu drukarki (`printer_bed_mm`), średnicę dyszy (`nozzle_mm`) ani kąty zwisów.\n"
+    "   - Gdy `design_scope == 'conceptual'` (i `not bionic.formwork.enabled`): to Preludium technologii przyszłości (ZERO ograniczeń technologii produkcji) — oceniaj CZYSTĄ fizykę MES, sensowność struktury wewnętrznej (kość/TPMS/pusta powłoka lub świadomy lity monolit na życzenie) i geometrię; NIGDY nie karz za przekroczenie stołu drukarki (`printer_bed_mm`), średnicę dyszy (`nozzle_mm`), kąty zwisów ani brak szalunku/formy.\n"
     "   - Gdy `design_scope == 'print_3d'` (lub `bionic.formwork.enabled`): weryfikuj drukowalność (zwisy >45°, minimalna ścianka pod `nozzle_mm`, zmieszczenie lub podział na `printer_bed_mm` wg `printer_profile`) oraz zgodność z `bionic.print_structure_mode` (`solid_slicer`, `bionic_infill`, `hollow_shell`, `formwork_fill`).\n"
     "4. Czy konstrukcja jest wolna od konwencjonalnego 'biasu' (zbędnej klockowatości, ciężkiego monolitu, symetrii z nawyku zamiast ścieżek sił)? Przy wysokim `bionic_flair >= 0.70` lub trybach ażurowych model powinien zachowywać awangardową hierarchię rozgałęzień i lekkość (`SF >> target_safety_factor` bez ażurów obniża ocenę). Jeśli aktywny jest szalunek (`bionic.formwork.enabled` lub `print_structure_mode == 'formwork_fill'`), sprawdź szczelność powłoki, ciśnienie zalewu, egzotermię i średnicę wlewu/odpowietrzników.\n"
     "ZWRÓĆ WYŁĄCZNIE czysty obiekt JSON bez komentarzy Markdown:\n"
@@ -1478,8 +1479,8 @@ def run_iterative_design(
                 emit_progress(f"Iteracja {it}/{max_iters}: Konstruktor ({provider}) buduje/poprawia BionicSpec...", it)
                 scope_guidance = (
                     "\nTRYB PROJEKTOWANIA (`bionic.design_scope` & `bionic.print_structure_mode`): "
-                    "użyj `design_scope: 'conceptual'` dla swobodnej fizyki MES bez ograniczeń stołu, dyszy i zwisów, "
-                    "albo `design_scope: 'print_3d'` z respektowaniem `printer_profile`, `printer_bed_mm`, `nozzle_mm` "
+                    "użyj `design_scope: 'conceptual'` jako Preludium technologii przyszłości (zero ograniczeń produkcji/szalunku — preferuj struktury wewnętrzne jak kość, TPMS lub pustą powłokę, albo lity monolit na życzenie), "
+                    "albo `design_scope: 'print_3d'` jako JEDYNY tryb realiów dzisiejszego druku 3D z respektowaniem `printer_profile`, `printer_bed_mm`, `nozzle_mm` "
                     "oraz `print_structure_mode` (`auto` | `solid_slicer` | `bionic_infill` | `hollow_shell` | `formwork_fill`)."
                 )
                 if it == 1:

@@ -687,6 +687,22 @@ input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer;
   box-shadow: var(--toolbar-shadow);
   align-items: center;
 }
+.render-preset-select {
+  width: auto;
+  padding: 3px 8px;
+  font-size: 0.73rem;
+  font-weight: 600;
+  border-radius: 7px;
+  background: var(--btn-bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  cursor: pointer;
+}
+.render-preset-select:hover,
+.render-preset-select:focus {
+  border-color: var(--accent);
+  outline: none;
+}
 .viewport-side-dock {
   position: absolute;
   top: 12px;

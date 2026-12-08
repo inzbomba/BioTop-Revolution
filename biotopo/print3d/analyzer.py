@@ -335,9 +335,88 @@ def analyze_3d_printability(
     else:
         supports_needed = "Zalecane podpory drzewiaste (Organic Tree Supports)"
 
+    fits_on_bed = bool(fitting_full)
+    effective_core_mode = str(
+        meta.get("effective_core_mode")
+        or getattr(spec.bionic, "internal_core_mode", "auto")
+        or "auto"
+    )
+    drain_enabled = bool(getattr(spec.bionic, "drain_holes_enabled", False))
+    gap_items_pl: List[str] = []
+    gap_items_en: List[str] = []
+
+    if float(measured_min_wall) < float(min_wall_target_mm) * 0.98:
+        gap_items_pl.append(
+            f"Min. grubość {measured_min_wall:.2f} mm < {min_wall_target_mm:.2f} mm dla dyszy Ø{nozzle_mm:.2f} mm — w Druku 3D pogrubiamy ściankę lub przechodzimy na wypełnienie slicera."
+        )
+        gap_items_en.append(
+            f"Min wall/strut {measured_min_wall:.2f} mm < {min_wall_target_mm:.2f} mm for Ø{nozzle_mm:.2f} mm nozzle — 3D print mode thickens walls or delegates infill to the slicer."
+        )
+    if trapped_pockets > 0:
+        gap_items_pl.append(
+            f"Wykryto {trapped_pockets} zamkniętych komór ({trapped_vol_cm3:.1f} cm³) — w SLA/SLS wymagają otworów drenażowych lub otwartego ażuru."
+        )
+        gap_items_en.append(
+            f"Detected {trapped_pockets} closed interior cavities ({trapped_vol_cm3:.1f} cm³) — SLA/SLS printing requires drain holes or open lattice."
+        )
+    if float(min_overhang_pct) > 25.0:
+        gap_items_pl.append(
+            f"Zwisy >45° stanowią {min_overhang_pct:.1f}% powierzchni — druk 3D wymaga podpór lub reorientacji."
+        )
+        gap_items_en.append(
+            f"Overhangs >45° cover {min_overhang_pct:.1f}% of surface — 3D printing needs tree supports or reorientation."
+        )
+    if not fits_on_bed:
+        gap_items_pl.append(
+            f"Gabaryt ({ext[0]:.0f}×{ext[1]:.0f}×{ext[2]:.0f} mm) przekracza stół ({bed_x:.0f}×{bed_y:.0f}×{bed_z:.0f} mm) — w Druku 3D wymagany podział bioniczny."
+        )
+        gap_items_en.append(
+            f"Part size ({ext[0]:.0f}×{ext[1]:.0f}×{ext[2]:.0f} mm) exceeds bed ({bed_x:.0f}×{bed_y:.0f}×{bed_z:.0f} mm) — requires bionic bed splitting."
+        )
+    if effective_core_mode == "fgm_field" and not gap_items_pl:
+        gap_items_pl.append(
+            "Ciągły gradient FGM w pełnej rozdzielczości to preludium stwarzarek wielomateriałowych — w druku FDM przybliżamy go zmienną grubością beleczek."
+        )
+        gap_items_en.append(
+            "Full-resolution FGM gradient targets future multi-material fabricators — FDM approximates it via graded strut thickness."
+        )
+    if effective_core_mode in ("avian_pneumatic", "fractal_vascular") and not drain_enabled and trapped_pockets == 0 and len(gap_items_pl) < 4:
+        gap_items_pl.append(
+            "Wewnętrzne przegrody / kanały naczyniowe są optymalne dla FDM (bez podpór wewnętrznych) lub wymagają drenażu w żywicy/proszku."
+        )
+        gap_items_en.append(
+            "Internal septa / vascular channels suit FDM (closed internal cavities) or require drain holes in resin/powder."
+        )
+
+    has_gap = bool(
+        float(measured_min_wall) < float(min_wall_target_mm) * 0.98
+        or trapped_pockets > 0
+        or float(min_overhang_pct) > 25.0
+        or not fits_on_bed
+        or (effective_core_mode in ("fgm_field", "avian_pneumatic", "fractal_vascular") and not drain_enabled)
+    )
+    if not gap_items_pl:
+        gap_items_pl.append("Geometria mieści się w obecnych realiach wybranej drukarki 3D.")
+        gap_items_en.append("Geometry already fits today's constraints of the selected 3D printer.")
+
+    tech_gap = {
+        "has_gap": has_gap,
+        "active_core_mode": effective_core_mode,
+        "measured_min_wall_mm": round(float(measured_min_wall), 2),
+        "target_print_wall_mm": round(float(min_wall_target_mm), 2),
+        "nozzle_mm": float(nozzle_mm),
+        "trapped_pocket_count": int(trapped_pockets),
+        "overhang_z_pct": round(float(min_overhang_pct), 1),
+        "fits_on_bed": fits_on_bed,
+        "items_pl": gap_items_pl[:4],
+        "items_en": gap_items_en[:4],
+    }
+
     return {
         "design_scope": design_scope,
         "print_structure_mode": print_structure_mode,
+        "internal_core_mode": str(getattr(spec.bionic, "internal_core_mode", "auto") or "auto"),
+        "effective_core_mode": effective_core_mode,
         "dfam_enforced": dfam_enforced,
         "is_watertight": bool(mesh.is_watertight),
         "volume_cm3": round(vol_cm3, 2),
@@ -371,4 +450,5 @@ def analyze_3d_printability(
         "trapped_void_volume_cm3": round(trapped_vol_cm3, 4),
         "void_percolating": void_percolating,
         "drain_ok": drain_ok,
+        "tech_gap": tech_gap,
     }

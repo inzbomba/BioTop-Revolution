@@ -588,7 +588,7 @@ def _generate_hero_banner(
     draw.text((64, 88), "BIOTOP — Stwarzarka / Creating Instead of 3D Printing", fill=TEXT_MAIN, font=font_h1)
     draw.text(
         (64, 152),
-        "Dual-Scale Hex8 FEM  •  SGLD + Pareto MAP-Elites  •  Wolff 3D Streamlines  •  Murray Vascular  •  Formwork & Reality Bridge",
+        "Dual-Scale Hex8 FEM  •  9 Internal Cores & X-Ray/CT  •  Wolff 3D & SGLD  •  PBR Render Studio  •  Formwork & Reality Bridge",
         fill=TEXT_MUTED,
         font=font_sub,
     )
@@ -664,8 +664,8 @@ def _generate_hero_banner(
 
     # 4 Breakthrough Highlights Strip
     highlights = [
-        ("01", "Evo-Pareto & SGLD", "NSGA-II + MAP-Elites + Cosine SGLD break local-minimum symmetry", EMERALD),
-        ("02", "Wolff 3D & Timeline", "RK2 principal stress trajectories + live morphogenesis playback", AMBER),
+        ("01", "9 Bio-Cores & SGLD", "Bone/TPMS/Avian cores, X-Ray/CT + NSGA-II/MAP-Elites", EMERALD),
+        ("02", "Wolff 3D & Render Studio", "RK2 stress lines, IBL soft shadows, 4 presets, PNG & WebM", AMBER),
         ("03", "Murray Vascular Trees", "Bifurcating channels (r0³ = r1³ + r2³) + multi-material recipes", CYAN),
         ("04", "Formwork & Reality Bridge", "14 pourable fills + 65×28 mm 3-in-1 printer calibration coupon", EMERALD),
     ]

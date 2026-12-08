@@ -1,5 +1,5 @@
 /**
- * Bilingual (PL/EN) Quick Tooltips Engine for BioTopo Studio.
+ * Bilingual (PL/EN) Quick Tooltips Engine for BioTop Studio.
  * - Renders in a fixed body-level layer so scrollable sidebars never clip tooltips.
  * - Reads window.currentLang dynamically at display time.
  * - Migrates native [title] attributes to avoid duplicate browser popups.
@@ -86,8 +86,8 @@ export const TOOLTIP_CATALOG = [
     selector: '#btnShutdownServer',
     title: ['Zamknij serwer BIOTOP', 'Shut Down BIOTOP Server'],
     desc: [
-      'Bezpiecznie zapisuje stan i zatrzymuje lokalny serwer BioTopo Studio.',
-      'Safely persists state and stops the local BioTopo Studio server process.',
+      'Bezpiecznie zapisuje stan i zatrzymuje lokalny serwer BioTop Studio.',
+      'Safely persists state and stops the local BioTop Studio server process.',
     ],
   },
 
@@ -146,18 +146,34 @@ export const TOOLTIP_CATALOG = [
   },
   {
     selector: '#btnScopeConceptual',
-    title: ['Tryb Koncepcyjny (Pure Physics)', 'Conceptual Mode (Pure Physics)'],
+    title: ['Tryb Koncepcyjny (Preludium Technologii Przyszłości)', 'Conceptual Mode (Prelude to Future Tech)'],
     desc: [
-      'Projektuje na bazie czystej fizyki MES i morfogenezy bez ograniczeń stołu drukarki, dyszy czy zwisów.',
-      'Designs with pure FEM physics and morphogenesis without printer bed, nozzle, or overhang limits.',
+      'Zero ograniczeń technologii produkcji: bez limitów stołu, dyszy, zwisów czy szalunków. Tworzy struktury wewnętrzne (kość, TPMS), pustą powłokę lub swobodny monolit bez problemu szalunku.',
+      'Zero manufacturing constraints: no bed, nozzle, overhang, or formwork limits. Creates internal structures (bone, TPMS), hollow shells, or formwork-free solid monoliths.',
     ],
   },
   {
     selector: '#btnScopePrint3d',
-    title: ['Tryb Druk 3D / Szalunek', '3D Print / Formwork Mode'],
+    title: ['Tryb Druk 3D / Szalunek (Realia Produkcji)', '3D Print / Formwork Mode (Production Reality)'],
     desc: [
-      'Aktywuje kontrolę wymiarów stołu, audyt grubości ścianek, ażur STL, szalunek i dzielenie na części.',
-      'Activates build-plate checks, wall-thickness audit, STL infill, formwork, and bed splitting.',
+      'Jedyny tryb trzymający się dzisiejszych metod wytwarzania: kontrola wymiarów stołu, audyt grubości ścianek, ażur STL, realny szalunek i dzielenie na części.',
+      'The only mode adhering to today’s manufacturing realities: build-plate checks, wall-thickness audit, STL infill, real formwork, and bed splitting.',
+    ],
+  },
+  {
+    selector: '#conceptualModeInfo',
+    title: ['Preludium Technologii Przyszłości', 'Prelude to Future Technologies'],
+    desc: [
+      'Odrzucamy tu ograniczenia dzisiejszego druku, CNC i szalunków, badając struktury wewnętrzne (kość, TPMS), pustą powłokę (jak rura) lub lity monolit bez barier wykonawczych.',
+      'Rejects today’s printing, CNC, and formwork limits to explore bone-like interiors, hollow surface-only shells, or unconstrained solid monoliths.',
+    ],
+  },
+  {
+    selector: '#conceptualReportCard',
+    title: ['Diagnostyka Formy Koncepcyjnej', 'Conceptual Form Diagnostics'],
+    desc: [
+      'Weryfikuje czystą fizykę MES i strukturę wewnętrzną bez kar za zwisy, dyszę czy wykonalność szalunku.',
+      'Verifies pure FEM physics and internal structure without penalties for overhangs, nozzle width, or formwork feasibility.',
     ],
   },
 
@@ -739,6 +755,54 @@ export const TOOLTIP_CATALOG = [
     desc: [
       'Pokazuje topologię trójkątów wygenerowanej siatki STL oraz gęstość podziału powierzchni.',
       'Reveals the underlying triangle tessellation and local mesh resolution of the STL.',
+    ],
+  },
+  {
+    selector: '#btnModeXray',
+    title: ['Podgląd RTG (X-Ray)', 'X-Ray Translucent View'],
+    desc: [
+      'Prześwietla zewnętrzną warstwę korową, odsłaniając wewnętrzne beleczki kostne, przegrody ptasie, TPMS i kanały.',
+      'Renders a translucent cortex so trabecular bone struts, avian septa, TPMS, and channels inside are visible.',
+    ],
+  },
+  {
+    selector: '#btnCtScan',
+    title: ['Animowany Skan CT', 'Animated CT Slice Scan'],
+    desc: [
+      'Płynnie przesuwa płaszczyznę przekroju przez całą bryłę jak tomograf komputerowy.',
+      'Smoothly sweeps the section plane across the entire part like a CT scanner.',
+    ],
+  },
+  {
+    selector: '#conceptualCoreSelect',
+    title: ['Struktura wnętrza (Tryb Koncepcyjny)', 'Internal Core Architecture (Conceptual)'],
+    desc: [
+      'Wybiera budowę wnętrza w preludium technologii przyszłości: rdzeń kostny, TPMS, przegrody ptasie, pustą powłokę/rurę, FGM lub lity monolit bez szalunku.',
+      'Selects internal architecture under zero manufacturing limits: bone core, TPMS, avian septa, hollow shell/tube, FGM, or formwork-free monolith.',
+    ],
+  },
+  {
+    selector: '#printInfillCoreSelect',
+    title: ['Struktura wypełnienia STL (Druk 3D)', 'STL Infill Architecture (3D Print)'],
+    desc: [
+      'Wypala wybraną strukturę bioniczno-fizyczną bezpośrednio w STL pod dyszę drukarki, zamiast generycznej kratki ze slicera.',
+      'Bakes the chosen bionic-physical core directly into the STL under nozzle rules instead of generic slicer infill.',
+    ],
+  },
+  {
+    selector: '#coreEfficiencyBox',
+    title: ['Efektywność Rdzenia (Indeks Kości)', 'Core Efficiency (Bone Index)'],
+    desc: [
+      'Porównuje masę oraz sztywność zginania aktualnej struktury wewnętrznej względem pełnego litego monolitu.',
+      'Compares mass saving and retained bending stiffness of the current core against a full solid monolith.',
+    ],
+  },
+  {
+    selector: '#techGapBanner',
+    title: ['Luka Technologiczna (Koncepcja → Dziś)', 'Technology Gap (Concept → Today)'],
+    desc: [
+      'Wskazuje, co w idealnym modelu koncepcyjnym wymaga adaptacji pod dzisiejszą drukarkę 3D (grubość dyszy, drenaż, zwisy, stół).',
+      'Explains which features of the ideal conceptual form require adaptation for today’s 3D printer (nozzle, drainage, overhangs, bed).',
     ],
   },
   {

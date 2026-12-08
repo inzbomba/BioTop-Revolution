@@ -1,4 +1,4 @@
-# BIOTOP — BioTopo Studio (Organic Creation / Creating Instead of 3D Printing)
+# BIOTOP — BioTop Studio (Organic Creation / Creating Instead of 3D Printing)
 
 ![BIOTOP Hero Showcase](docs/showcase/03_biotop_hero_banner.png)
 
@@ -6,7 +6,7 @@
 >
 > **`v1.0.0`** | **`Python 3.10+`** | **`Hex8 MES · SGLD · Memetic GA/MAP-Elites`** | **`Wolff 3D · Murray SDF · Formwork · Reality Bridge`** | **Dual-License: [`PolyForm NC 1.0.0 / Commercial`](LICENSE)**
 >
-> 🌐 **[QuantumIdea.pl](https://quantumidea.pl)** · **[QuantumIdea.tech](https://quantumidea.tech)** · 📋 **[Changelog](CHANGELOG.md)** · 🤝 **[Contributing](CONTRIBUTING.md)** · 🔒 **[Security](SECURITY.md)**
+> 🌐 **[QuantumIdea.pl](https://quantumidea.pl)** · **[QuantumIdea.tech](https://quantumidea.tech)** · ✨ **[Project Soul](docs/PROJECT_SOUL_EN.md)** · 📋 **[Changelog](CHANGELOG.md)** · 🤝 **[Contributing](CONTRIBUTING.md)** · 🔒 **[Security](SECURITY.md)**
 
 Bionic 3D engineering environment combining dual-scale **Hex8 FEM** topology optimization, stress-driven **SKO** morphogenesis, **Formwork** casting/mold synthesis, **DfAM** 3D-print preparation, a bioluminescent 3D Web UI (with automatic `PL | EN` localization), multi-agent AI integration, and external interfaces (**HTTP REST/OpenAPI**, **Python SDK**, **Remote CLI**, **MCP**).
 
@@ -19,12 +19,14 @@ Bionic 3D engineering environment combining dual-scale **Hex8 FEM** topology opt
 | ![BIOTOP Morphogenesis Growth](docs/showcase/01_morphogenesis_growth.gif) | ![BIOTOP Wolff Streamlines Turntable](docs/showcase/02_wolff_turntable.gif) |
 | *Iterative load-bearing evolution with captured `growth_frames`* | *Principal tension (amber) and compression (cyan) trajectories* |
 
+> **🎬 3D Render Studio, Cinema Mode & `.webm` Capture:** The built-in viewport features a lightweight **3D Render Studio** (procedural Z-up IBL, real-time `Shadows`, 15 material-aware PBR profiles, 4 lighting presets: `BioLab`, `Studio`, `Clay`, `Dramatic`, live **🦴 X-Ray** & animated **🔬 CT Scan** interior inspection), **Cinema Mode** with engineering telemetry HUD, and 1-click **📸 Studio PNG** snapshot plus 360° **`biotop_showcase.webm`** turntable capture.
+
 ---
 
 ## 4 Breakthrough Pillars (*Organic Creation*)
 
-1. **Zero-Bias Conceptual Mode vs 3D Print / Formwork (`design_scope` & `print_structure_mode`) + Asymmetric FEM:**
-   - Strictly separates unconstrained physical morphogenesis (`conceptual` — no printer bed or nozzle restrictions) from hard DfAM manufacturing audits (`print_3d`), with tension/compression asymmetry, eigenfrequency, and buckling analysis.
+1. **Zero-Bias Conceptual Mode, 9 Internal Core Architectures (`internal_core_mode`) & Asymmetric FEM:**
+   - **Conceptual Mode (`conceptual`)** is a *prelude to future technologies (zero manufacturing constraints)* — optimizing pure physics across **9 internal core architectures** (trabecular bone, TPMS minimal, cellular spinodoid, pneumatic avian septa, hollow shell/tube, micro-truss, FGM field, fractal vascular, monolithic solid) with **Core Efficiency (Bone Index)**, **Technology Gap** notices, and **🦴 X-Ray / 🔬 CT Scan** viewport inspection. **3D Print Mode (`print_3d`)** is the only mode enforcing real-world printer bed, nozzle, overhang, and formwork constraints, alongside tension/compression asymmetry, eigenfrequency, and buckling analysis.
 2. **SGLD + Memetic Genetic Algorithm (`GA`) / Pareto / MAP-Elites:**
    - Escapes local minima using exploratory **SGLD** perturbations (**Cosine Annealing**, **Spatial Dropout**, reproducible **Seed**) and evolves diverse solution families across a Pareto front and MAP-Elites archive.
 3. **3D Wolff Stress Streamlines, Growth Timeline & Murray Vascular Channels:**
@@ -100,6 +102,7 @@ curl -fsS -X POST http://127.0.0.1:8080/api/pipeline/run \
 
 ## Documentation & Examples (EN / PL)
 
+- ✨ **Project Soul (PL / EN):** [English (`PROJECT_SOUL_EN.md`)](docs/PROJECT_SOUL_EN.md) · [Polski (`DUSZA_PROJEKTU.md`)](docs/DUSZA_PROJEKTU.md)
 - 📖 **User Guide:** [English (`USER_GUIDE_EN.md`)](docs/USER_GUIDE_EN.md) · [Polski (`INSTRUKCJA_UZYTKOWNIKA.md`)](docs/INSTRUKCJA_UZYTKOWNIKA.md)
 - 🔌 **API Client & MCP Guide:** [English (`API_CLIENT_GUIDE_EN.md`)](docs/API_CLIENT_GUIDE_EN.md) · [Polski (`INSTRUKCJA_KLIENTA_API.md`)](docs/INSTRUKCJA_KLIENTA_API.md)
 - 🤖 **AI Assistants & OpenClaw (`biotopo.ai_exchange.v1`):** [English (`AI_ASSISTANTS_GUIDE_EN.md`)](docs/AI_ASSISTANTS_GUIDE_EN.md) · [Polski (`INSTRUKCJA_ASYSTENTOW_AI.md`)](docs/INSTRUKCJA_ASYSTENTOW_AI.md)
@@ -118,6 +121,6 @@ PYTHONPATH=. .venv/bin/pytest tests/ -v
 
 ## License
 
-**BIOTOP / BioTopo Studio** is dual-licensed — see [`LICENSE`](LICENSE):
+**BIOTOP / BioTop Studio** is dual-licensed — see [`LICENSE`](LICENSE):
 - **Noncommercial use:** free for noncommercial, academic, scientific, educational, and hobbyist use under **PolyForm Noncommercial License 1.0.0**.
 - **Commercial use:** requires a separate written commercial license from the author ([QuantumIdea.pl](https://quantumidea.pl) / [QuantumIdea.tech](https://quantumidea.tech)).

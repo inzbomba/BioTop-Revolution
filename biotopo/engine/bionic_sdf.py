@@ -1148,6 +1148,67 @@ def _open_schwarz_d_sdf(
     return ((np.abs(d) - iso_d) * (eff_scale / 4.2)).astype(np.float32)
 
 
+def _open_neovius_sdf(
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    scale_mm: float,
+    voxel_mm: float,
+    max_dim_mm: float,
+    half_wall_mm: float | np.ndarray,
+    porosity: float = 0.5,
+    rho_fem: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Open-through Neovius TPMS lattice SDF in signed mm (stiffer multi-axial surface)."""
+    eff_scale = _nyquist_safe_scale(float(scale_mm) * 1.15, voxel_mm, max_dim_mm, min_periods_vox=4.8)
+    k = (2.0 * np.pi) / eff_scale
+    cx, cy, cz = np.cos(k * X), np.cos(k * Y), np.cos(k * Z)
+    f = 3.0 * (cx + cy + cz) + 4.0 * cx * cy * cz
+    hw_safe = np.clip(half_wall_mm, max(float(voxel_mm) * 1.15, 0.95), eff_scale * 0.22)
+    por_factor = float(np.clip(1.22 - 0.52 * float(porosity), 0.70, 1.25))
+    hw_eff = hw_safe * por_factor
+    if rho_fem is not None:
+        hw_eff = hw_eff * np.clip(0.75 + 0.55 * rho_fem, 0.68, 1.32)
+    grad_n = max(3.8 * k, 1e-4)
+    return (np.abs(f) / grad_n - hw_eff).astype(np.float32)
+
+
+def _avian_pneumatic_core_sdf(
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    scale_mm: float,
+    voxel_mm: float,
+    max_dim_mm: float,
+    wall_t_mm: float,
+    extents: Tuple[float, float, float],
+) -> np.ndarray:
+    """Avian / bamboo pneumatic core SDF: periodic slanted anti-buckling septa + cross ribs."""
+    ex, ey, ez = float(extents[0]), float(extents[1]), float(extents[2])
+    if ex >= ey and ex >= ez:
+        s_coord, u_coord, v_coord = X, Y, Z
+        long_dim = ex
+    elif ey >= ex and ey >= ez:
+        s_coord, u_coord, v_coord = Y, X, Z
+        long_dim = ey
+    else:
+        s_coord, u_coord, v_coord = Z, X, Y
+        long_dim = ez
+
+    pitch = max(float(scale_mm) * 1.85, float(voxel_mm) * 8.0, min(max(long_dim * 0.14, 10.0), 32.0))
+    septa_half = max(float(voxel_mm) * 1.05, float(wall_t_mm) * 0.42)
+    k_s = (2.0 * np.pi) / pitch
+    phase_s = (s_coord + 0.18 * u_coord - 0.12 * v_coord) * k_s
+    septa_d = np.abs(np.sin(phase_s)) * (pitch / (2.0 * np.pi)) - septa_half
+
+    rib_pitch = pitch * 2.15
+    k_r = (2.0 * np.pi) / rib_pitch
+    rib_half = max(float(voxel_mm) * 1.0, septa_half * 0.88)
+    rib_u = np.abs(np.sin((u_coord + 0.35 * s_coord) * k_r)) * (rib_pitch / (2.0 * np.pi)) - rib_half
+    rib_v = np.abs(np.sin((v_coord - 0.35 * s_coord) * k_r)) * (rib_pitch / (2.0 * np.pi)) - rib_half
+    return np.minimum(septa_d, np.minimum(rib_u, rib_v)).astype(np.float32)
+
+
 def _open_spinodoid_sdf(
     X: np.ndarray,
     Y: np.ndarray,
@@ -1222,7 +1283,13 @@ def _octet_truss_sdf(
     strut_r_mm: float | np.ndarray,
 ) -> np.ndarray:
     """Analytic 3D XYZ + all 6 FCC/Octet diagonals spaceframe strut SDF in signed mm."""
-    eff_scale = _nyquist_safe_scale(float(scale_mm) * 1.2, voxel_mm, max_dim_mm, min_periods_vox=5.0)
+    sr_ref = float(np.median(strut_r_mm)) if isinstance(strut_r_mm, np.ndarray) else float(strut_r_mm)
+    eff_scale = _nyquist_safe_scale(
+        max(float(scale_mm) * 1.75, sr_ref * 8.0),
+        voxel_mm,
+        max_dim_mm,
+        min_periods_vox=7.5,
+    )
     k = (2.0 * np.pi) / eff_scale
     u, v, w = k * X, k * Y, k * Z
     su, sv, sw = np.sin(u), np.sin(v), np.sin(w)
@@ -1242,7 +1309,8 @@ def _octet_truss_sdf(
         ),
     )
     d_mm = np.minimum(d_xyz, d_diag) * (eff_scale / (2.0 * np.pi))
-    return (d_mm - strut_r_mm).astype(np.float32)
+    sr_safe = np.clip(strut_r_mm, max(float(voxel_mm) * 0.95, 0.9), eff_scale * 0.145)
+    return (d_mm - sr_safe).astype(np.float32)
 
 
 def _voronoi_strut_sdf(
@@ -1354,6 +1422,10 @@ def _select_single_openwork_lattice_sdf(
         return _open_schwarz_p_sdf(X, Y, Z, scale_mm, voxel_mm, max_dim, strut_r_mm, porosity=porosity, rho_fem=rho_fem)
     if pattern == "schwarz_d":
         return _open_schwarz_d_sdf(X, Y, Z, scale_mm, voxel_mm, max_dim, strut_r_mm, porosity=porosity, rho_fem=rho_fem)
+    if pattern == "neovius":
+        return _open_neovius_sdf(X, Y, Z, scale_mm, voxel_mm, max_dim, strut_r_mm, porosity=porosity, rho_fem=rho_fem)
+    if pattern == "octet_truss":
+        return _octet_truss_sdf(X, Y, Z, scale_mm, voxel_mm, max_dim, strut_r_mm)
     if pattern == "spinodoid":
         return _open_spinodoid_sdf(
             X, Y, Z, scale_mm, voxel_mm, max_dim, strut_r_mm, porosity=porosity, rho_fem=rho_fem,
@@ -4038,6 +4110,231 @@ def finalize_ground_contact_mesh_report(
     }
 
 
+def _map_pattern_to_core_mode(pattern: str) -> str:
+    """Map legacy bio_pattern identifiers to the 9 canonical internal core architectures."""
+    p = str(pattern or "solid").lower().strip()
+    if p in ("gyroid", "schwarz_p", "schwarz_d", "neovius"):
+        return "tpms_minimal"
+    if p in ("spinodoid", "voronoi_truss"):
+        return "cellular_spinodoid"
+    if p in ("bamboo_nodes",):
+        return "avian_pneumatic"
+    if p in ("auxetic", "octet_truss"):
+        return "micro_truss"
+    if p in ("trabecular_bone", "bouligand_helicoid", "auto_supreme", "hybrid_mix"):
+        return "trabecular_bone"
+    if p == "solid":
+        return "monolithic_solid"
+    return "trabecular_bone"
+
+
+def _compute_core_efficiency(
+    core_mode: str,
+    solid_env_voxels: int,
+    final_solid_voxels: int,
+    shell_t_mm: float,
+    extents: Tuple[float, float, float],
+    design_scope: str,
+    wolff_aligned: bool,
+) -> Dict[str, Any]:
+    """Estimate mass reduction vs monolith, retained bending stiffness (Gibson-Ashby + cortex inertia), and Bone Index."""
+    env_vox = max(1, int(solid_env_voxels))
+    fin_vox = max(1, int(final_solid_voxels))
+    rel_mass = float(np.clip(fin_vox / env_vox, 0.08, 1.0))
+    mass_saving_pct = round(max(0.0, (1.0 - rel_mass) * 100.0), 1)
+
+    if core_mode == "monolithic_solid" or mass_saving_pct < 0.5:
+        retained_stiffness_pct = 100.0
+    else:
+        mean_half = max(float(min(extents)) * 0.5, shell_t_mm * 1.1, 4.0)
+        t_rel = float(np.clip(shell_t_mm / mean_half, 0.12, 0.88))
+        skin_contrib = 1.0 - (1.0 - t_rel) ** 4
+        core_rho = float(np.clip((rel_mass - 0.35 * t_rel) / max(1.0 - 0.35 * t_rel, 0.15), 0.0, 0.95))
+        eff_exp_bonus = {
+            "trabecular_bone": 1.10,
+            "tpms_minimal": 1.04,
+            "cellular_spinodoid": 1.02,
+            "avian_pneumatic": 1.14,
+            "hollow_shell": 0.96,
+            "micro_truss": 1.12,
+            "fgm_field": 1.16,
+            "fractal_vascular": 1.08,
+        }.get(core_mode, 1.0)
+        core_contrib = ((1.0 - t_rel) ** 4) * (core_rho ** 1.45) * eff_exp_bonus
+        raw_stiff = float(np.clip((skin_contrib + core_contrib) * (1.04 if wolff_aligned else 1.0), 0.42, 0.995))
+        retained_stiffness_pct = round(raw_stiff * 100.0, 1)
+
+    mass_frac_pct = max(10.0, 100.0 - mass_saving_pct)
+    bone_index = round(retained_stiffness_pct / mass_frac_pct, 2)
+    return {
+        "core_mode": core_mode,
+        "mass_saving_vs_monolith_pct": mass_saving_pct,
+        "retained_bending_stiffness_pct": retained_stiffness_pct,
+        "bone_efficiency_index": bone_index,
+        "wolff_aligned": bool(wolff_aligned),
+        "conceptual_unconstrained": bool(design_scope == "conceptual"),
+        "fgm_ready": bool(core_mode == "fgm_field"),
+    }
+
+
+def _apply_internal_core_architecture(
+    work_spec: BionicSpec,
+    sdf: np.ndarray,
+    xs: np.ndarray,
+    ys: np.ndarray,
+    zs: np.ndarray,
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    voxel_mm: float,
+    extents: Tuple[float, float, float],
+    core_mode: str,
+    enforce_print_limits: bool,
+    eff_wall_mm: float,
+    orig_bio_pattern: str,
+    orig_patterns_mix: List[str],
+    orig_porosity: float,
+    rho_fem: Optional[np.ndarray],
+    vm_highres: Optional[np.ndarray],
+    principal_dir_field: Optional[np.ndarray],
+) -> Tuple[np.ndarray, List[Tuple[Tuple[float, float, float], str]], Dict[str, Any], Optional[Dict[str, Any]]]:
+    """Synthesize internal core architecture inside outer envelope SDF and return (new_sdf, drain_pts, core_efficiency, vascular_report)."""
+    dx = float(xs[1] - xs[0])
+    dy = float(ys[1] - ys[0])
+    dz = float(zs[1] - zs[0])
+    exact_sdf = compute_exact_euclidean_sdf(sdf, dx, dy, dz)
+    solid_env_voxels = max(1, int(np.count_nonzero(exact_sdf < 0.0)))
+    design_scope = str(getattr(work_spec.bionic, "design_scope", "conceptual") or "conceptual")
+    wolff_aligned = bool(getattr(work_spec.bionic, "wolff_field_align", True))
+
+    if core_mode == "monolithic_solid":
+        eff = _compute_core_efficiency("monolithic_solid", solid_env_voxels, solid_env_voxels, eff_wall_mm, extents, design_scope, wolff_aligned)
+        return sdf, [], eff, None
+
+    if enforce_print_limits:
+        shell_t = max(float(voxel_mm) * 1.45, float(eff_wall_mm))
+        strut_r = max(float(voxel_mm) * 1.15, float(work_spec.bionic.nozzle_mm) * 1.25, shell_t * 0.45)
+    else:
+        base_wall = float(eff_wall_mm) * (0.85 if core_mode in ("avian_pneumatic", "hollow_shell") else 1.0)
+        shell_t = max(float(voxel_mm) * 1.20, base_wall)
+        strut_r = max(float(voxel_mm) * 1.05, shell_t * 0.36)
+
+    if core_mode == "hollow_shell":
+        hollow_sdf, hollow_ctx = apply_universal_hollow_shell_sdf(
+            work_spec, sdf, xs, ys, zs, voxel_mm, shell_t
+        )
+        final_vox = max(1, int(np.count_nonzero(hollow_sdf < 0.0)))
+        eff = _compute_core_efficiency(
+            "hollow_shell",
+            solid_env_voxels,
+            final_vox,
+            float(hollow_ctx.get("effective_wall_mm", shell_t)),
+            extents,
+            design_scope,
+            wolff_aligned,
+        )
+        return hollow_sdf, list(hollow_ctx.get("drain_pts", [])), eff, None
+
+    core_centers = [z.center for z in work_spec.zones[:4]] or [(0.0, 0.0, 0.0)]
+    load_dir = _extract_primary_load_dir(work_spec)
+    infill_scale = max(
+        float(getattr(work_spec.bionic, "trabecular_scale_mm", 7.5)),
+        float(voxel_mm) * 5.0,
+        6.5,
+    )
+    porosity = max(0.35, float(orig_porosity))
+    active_mask = exact_sdf < (-shell_t * 0.35)
+
+    vm_norm = None
+    if vm_highres is not None and vm_highres.shape == exact_sdf.shape:
+        vm_pos = vm_highres[exact_sdf < 0.0]
+        vm_scale = float(np.percentile(vm_pos, 92)) if vm_pos.size > 16 else float(np.max(vm_highres))
+        if vm_scale > 1e-6:
+            vm_norm = np.clip(vm_highres / vm_scale, 0.0, 1.2).astype(np.float32)
+
+    if core_mode == "fgm_field" and vm_norm is not None:
+        shell_field = shell_t * (0.85 + 1.10 * np.clip(vm_norm, 0.0, 1.0))
+        skin_sdf = np.maximum(exact_sdf, -(exact_sdf + shell_field)).astype(np.float32)
+        strut_field = strut_r * (0.72 + 0.90 * np.clip(vm_norm, 0.0, 1.0))
+    else:
+        skin_sdf = np.maximum(exact_sdf, -(exact_sdf + shell_t)).astype(np.float32)
+        strut_field = strut_r
+
+    vasc_report: Optional[Dict[str, Any]] = None
+    if core_mode == "trabecular_bone":
+        core_lattice = _select_openwork_lattice_sdf(
+            "trabecular_bone", X, Y, Z, infill_scale, voxel_mm, max(extents), strut_field,
+            active_mask=active_mask, porosity=porosity, rho_fem=rho_fem, centers=core_centers,
+            load_dir=load_dir, patterns_mix=[], vm_highres=vm_highres, principal_dir_field=principal_dir_field,
+        )
+    elif core_mode == "tpms_minimal":
+        tpms_pat = orig_bio_pattern if orig_bio_pattern in ("gyroid", "schwarz_p", "schwarz_d", "neovius") else "gyroid"
+        core_lattice = _select_openwork_lattice_sdf(
+            tpms_pat, X, Y, Z, infill_scale, voxel_mm, max(extents), strut_field,
+            active_mask=active_mask, porosity=porosity, rho_fem=rho_fem, centers=core_centers,
+            load_dir=load_dir, patterns_mix=orig_patterns_mix if len(orig_patterns_mix) >= 2 else [],
+            vm_highres=vm_highres, principal_dir_field=principal_dir_field,
+        )
+    elif core_mode == "cellular_spinodoid":
+        cell_pat = "voronoi_truss" if orig_bio_pattern == "voronoi_truss" else "spinodoid"
+        core_lattice = _select_openwork_lattice_sdf(
+            cell_pat, X, Y, Z, infill_scale, voxel_mm, max(extents), strut_field,
+            active_mask=active_mask, porosity=porosity, rho_fem=rho_fem, centers=core_centers,
+            load_dir=load_dir, patterns_mix=[], vm_highres=vm_highres, principal_dir_field=principal_dir_field,
+        )
+    elif core_mode == "avian_pneumatic":
+        core_lattice = _avian_pneumatic_core_sdf(
+            X, Y, Z, infill_scale, voxel_mm, max(extents), float(shell_t), extents
+        )
+    elif core_mode == "micro_truss":
+        truss_pat = "auxetic" if orig_bio_pattern == "auxetic" else "octet_truss"
+        core_lattice = _select_single_openwork_lattice_sdf(
+            truss_pat, X, Y, Z, infill_scale, voxel_mm, max(extents), strut_field,
+            active_mask=active_mask, porosity=porosity, rho_fem=rho_fem, centers=core_centers,
+            load_dir=load_dir, principal_dir_field=principal_dir_field,
+        )
+    elif core_mode == "fgm_field":
+        fgm_pat = orig_bio_pattern if orig_bio_pattern not in ("solid", "auto_supreme", "hybrid_mix") else "trabecular_bone"
+        core_lattice = _select_openwork_lattice_sdf(
+            fgm_pat, X, Y, Z, infill_scale, voxel_mm, max(extents), strut_field,
+            active_mask=active_mask, porosity=porosity, rho_fem=rho_fem, centers=core_centers,
+            load_dir=load_dir, patterns_mix=[], vm_highres=vm_highres, principal_dir_field=principal_dir_field,
+        )
+    elif core_mode == "fractal_vascular":
+        core_lattice = _select_openwork_lattice_sdf(
+            "trabecular_bone", X, Y, Z, infill_scale, voxel_mm, max(extents), strut_field,
+            active_mask=active_mask, porosity=porosity, rho_fem=rho_fem, centers=core_centers,
+            load_dir=load_dir, patterns_mix=[], vm_highres=vm_highres, principal_dir_field=principal_dir_field,
+        )
+        if not bool(getattr(work_spec.bionic, "murray_vascular_channels", False)):
+            from biotopo.engine.vascular import build_murray_vascular_sdf
+
+            vasc_env_sdf, vasc_report = build_murray_vascular_sdf(work_spec, X, Y, Z, sdf, voxel_mm)
+            # Keep vascular tunnel void open inside the trabecular core while guarding outer skin
+            tunnel_void = np.where(exact_sdf < -shell_t * 0.6, vasc_env_sdf, -10.0).astype(np.float32)
+            core_lattice = np.maximum(core_lattice, tunnel_void).astype(np.float32)
+    else:
+        fallback_pat = orig_bio_pattern if orig_bio_pattern != "solid" else "gyroid"
+        core_lattice = _select_openwork_lattice_sdf(
+            fallback_pat, X, Y, Z, infill_scale, voxel_mm, max(extents), strut_field,
+            active_mask=active_mask, porosity=porosity, rho_fem=rho_fem, centers=core_centers,
+            load_dir=load_dir, patterns_mix=orig_patterns_mix, vm_highres=vm_highres, principal_dir_field=principal_dir_field,
+        )
+
+    core_in = np.maximum(exact_sdf, core_lattice).astype(np.float32)
+    out_sdf = np.minimum(skin_sdf, core_in).astype(np.float32)
+    for bz in work_spec.zones:
+        if bz.role in ("anchor", "load", "ground_contact"):
+            bz_sdf = zone_sdf(X, Y, Z, bz, use_hole=False)
+            out_sdf = np.minimum(out_sdf, np.maximum(exact_sdf, bz_sdf)).astype(np.float32)
+
+    cav_mask = (exact_sdf + shell_t) < 0.0
+    drain_pts = collect_cavity_drain_points(cav_mask, -(exact_sdf + shell_t), X, Y, Z, max_points=6)
+    final_vox = max(1, int(np.count_nonzero(out_sdf < 0.0)))
+    eff = _compute_core_efficiency(core_mode, solid_env_voxels, final_vox, shell_t, extents, design_scope, wolff_aligned)
+    return out_sdf, drain_pts, eff, vasc_report
+
+
 def generate_bionic_mesh(
     spec: BionicSpec,
     output_dir: Path,
@@ -4053,6 +4350,8 @@ def generate_bionic_mesh(
     work_spec = spec.model_copy(deep=True)
     design_scope = str(getattr(work_spec.bionic, "design_scope", "conceptual") or "conceptual")
     print_mode = str(getattr(work_spec.bionic, "print_structure_mode", "auto") or "auto")
+    orig_core_mode = str(getattr(work_spec.bionic, "internal_core_mode", "auto") or "auto")
+    orig_construction_mode = str(work_spec.bionic.construction_mode)
     orig_infill_pattern = str(work_spec.bionic.bio_pattern)
     orig_infill_mix = list(getattr(work_spec.bionic, "bio_patterns_mix", []) or [])
     orig_porosity = float(getattr(work_spec.bionic, "trabecular_porosity", 0.42))
@@ -4068,6 +4367,24 @@ def generate_bionic_mesh(
         eff_print_wall_mm = float(work_spec.bionic.cortical_shell_mm)
     else:
         eff_print_wall_mm = max(1.2, float(work_spec.bionic.nozzle_mm) * 3.0)
+
+    if design_scope == "conceptual" and orig_core_mode != "auto" and not bool(getattr(work_spec.bionic.formwork, "enabled", False)):
+        if orig_core_mode == "monolithic_solid":
+            work_spec.bionic.construction_mode = "solid_shell"
+            work_spec.bionic.construction_modes_mix = []
+            work_spec.bionic.bio_pattern = "solid"
+            work_spec.bionic.bio_patterns_mix = []
+            work_spec.bionic.trabecular_porosity = 0.0
+            work_spec.bionic.hollow_wall_mm = 0.0
+            work_spec.bionic.formwork.enabled = False
+        elif orig_construction_mode == "solid_shell":
+            work_spec.bionic.construction_mode = "solid_shell"
+            work_spec.bionic.construction_modes_mix = []
+            work_spec.bionic.bio_pattern = "solid"
+            work_spec.bionic.bio_patterns_mix = []
+            work_spec.bionic.trabecular_porosity = 0.0
+            work_spec.bionic.hollow_wall_mm = 0.0
+            work_spec.bionic.formwork.enabled = False
 
     if design_scope == "print_3d" and print_mode != "auto":
         if print_mode == "solid_slicer":
@@ -4098,6 +4415,17 @@ def generate_bionic_mesh(
             else:
                 if work_spec.bionic.construction_mode == "solid_shell":
                     work_spec.bionic.construction_mode = "openwork_lattice"
+                if orig_core_mode != "auto":
+                    open_map = {
+                        "trabecular_bone": "trabecular_bone",
+                        "tpms_minimal": orig_infill_pattern if orig_infill_pattern in ("gyroid", "schwarz_p", "schwarz_d") else "gyroid",
+                        "cellular_spinodoid": "voronoi_truss" if orig_infill_pattern == "voronoi_truss" else "spinodoid",
+                        "avian_pneumatic": "bamboo_nodes",
+                        "micro_truss": "auxetic" if orig_infill_pattern == "auxetic" else "voronoi_truss",
+                        "fgm_field": "trabecular_bone",
+                        "fractal_vascular": "trabecular_bone",
+                    }
+                    work_spec.bionic.bio_pattern = open_map.get(orig_core_mode, work_spec.bionic.bio_pattern)
                 if work_spec.bionic.bio_pattern == "solid":
                     work_spec.bionic.bio_pattern = "voronoi_truss"
                 work_spec.bionic.cortical_shell_mm = max(
@@ -4182,59 +4510,89 @@ def generate_bionic_mesh(
     fw_ctx: Optional[Dict[str, Any]] = None
     exact_sdf_for_mold: Optional[np.ndarray] = None
     drain_pts_for_brep: List[Tuple[Tuple[float, float, float], str]] = []
+    effective_core_mode = orig_core_mode
+    core_efficiency: Optional[Dict[str, Any]] = None
+    pre_core_solid_voxels = max(1, int(np.count_nonzero(sdf < 0.0)))
+
     if fw_cfg is not None and fw_cfg.enabled:
+        effective_core_mode = "monolithic_solid"
         if fw_cfg.mode in ("stay_in_place", "peel_away"):
             sdf, fw_ctx = apply_formwork_shell_sdf(work_spec, sdf, xs, ys, zs, voxel_mm)
         elif fw_cfg.mode == "removable_mold":
             exact_sdf_for_mold = compute_exact_euclidean_sdf(sdf, dx, dy, dz)
     elif design_scope == "print_3d" and print_mode == "hollow_shell":
+        effective_core_mode = "hollow_shell"
         sdf, hollow_ctx = apply_universal_hollow_shell_sdf(
             work_spec, sdf, xs, ys, zs, voxel_mm, eff_print_wall_mm
         )
         drain_pts_for_brep = list(hollow_ctx.get("drain_pts", []))
+        post_hollow_voxels = max(1, int(np.count_nonzero(sdf < 0.0)))
+        core_efficiency = _compute_core_efficiency(
+            "hollow_shell",
+            pre_core_solid_voxels,
+            post_hollow_voxels,
+            float(hollow_ctx.get("effective_wall_mm", eff_print_wall_mm)),
+            extents,
+            design_scope,
+            bool(getattr(work_spec.bionic, "wolff_field_align", True)),
+        )
     elif design_scope == "print_3d" and print_mode == "bionic_infill" and orig_enclosed_infill:
-        exact_sdf = compute_exact_euclidean_sdf(sdf, dx, dy, dz)
-        shell_t = max(float(voxel_mm) * 1.45, eff_print_wall_mm)
-        skin_sdf = np.maximum(exact_sdf, -(exact_sdf + shell_t)).astype(np.float32)
-        infill_pat = orig_infill_pattern if orig_infill_pattern != "solid" else "gyroid"
-        infill_scale = max(
-            float(getattr(work_spec.bionic, "trabecular_scale_mm", 7.5)),
-            float(voxel_mm) * 5.0,
-            6.5,
+        effective_core_mode = (
+            orig_core_mode
+            if orig_core_mode != "auto"
+            else _map_pattern_to_core_mode(orig_infill_pattern if orig_infill_pattern != "solid" else "gyroid")
         )
-        strut_r = max(
-            float(voxel_mm) * 1.15,
-            float(work_spec.bionic.nozzle_mm) * 1.25,
-            shell_t * 0.45,
-        )
-        core_centers = [z.center for z in work_spec.zones[:4]] or [(0.0, 0.0, 0.0)]
-        core_lattice = _select_openwork_lattice_sdf(
-            infill_pat,
-            X,
-            Y,
-            Z,
-            infill_scale,
-            voxel_mm,
-            max(extents),
-            strut_r,
-            active_mask=(exact_sdf < -shell_t * 0.35),
-            porosity=max(0.35, orig_porosity),
+        sdf, drain_pts_for_brep, core_efficiency, core_vasc_report = _apply_internal_core_architecture(
+            work_spec, sdf, xs, ys, zs, X, Y, Z, voxel_mm, extents,
+            core_mode=effective_core_mode,
+            enforce_print_limits=True,
+            eff_wall_mm=eff_print_wall_mm,
+            orig_bio_pattern=orig_infill_pattern,
+            orig_patterns_mix=orig_infill_mix,
+            orig_porosity=orig_porosity,
             rho_fem=rho_fem,
-            centers=core_centers,
-            patterns_mix=orig_infill_mix,
             vm_highres=vm_highres,
             principal_dir_field=principal_dir_field,
         )
-        core_in = np.maximum(exact_sdf, core_lattice).astype(np.float32)
-        sdf = np.minimum(skin_sdf, core_in).astype(np.float32)
-        # Keep solid sleeves/bosses around anchor/load/ground_contact zones
-        for bz in work_spec.zones:
-            if bz.role in ("anchor", "load", "ground_contact"):
-                bz_sdf = zone_sdf(X, Y, Z, bz, use_hole=False)
-                sdf = np.minimum(sdf, np.maximum(exact_sdf, bz_sdf)).astype(np.float32)
-        cav_mask = (exact_sdf + shell_t) < 0.0
-        drain_pts_for_brep = collect_cavity_drain_points(
-            cav_mask, -(exact_sdf + shell_t), X, Y, Z, max_points=6
+        if core_vasc_report is not None and vascular_report is None:
+            vascular_report = core_vasc_report
+    elif design_scope == "conceptual" and orig_core_mode != "auto":
+        effective_core_mode = orig_core_mode
+        sdf, _concept_drain_pts, core_efficiency, core_vasc_report = _apply_internal_core_architecture(
+            work_spec, sdf, xs, ys, zs, X, Y, Z, voxel_mm, extents,
+            core_mode=effective_core_mode,
+            enforce_print_limits=False,
+            eff_wall_mm=eff_print_wall_mm,
+            orig_bio_pattern=orig_infill_pattern,
+            orig_patterns_mix=orig_infill_mix,
+            orig_porosity=orig_porosity,
+            rho_fem=rho_fem,
+            vm_highres=vm_highres,
+            principal_dir_field=principal_dir_field,
+        )
+        if core_vasc_report is not None and vascular_report is None:
+            vascular_report = core_vasc_report
+
+    if core_efficiency is None:
+        if print_mode == "solid_slicer":
+            effective_core_mode = "monolithic_solid"
+        elif effective_core_mode == "auto":
+            if float(getattr(work_spec.bionic, "hollow_wall_mm", 0.0)) > 0.05:
+                effective_core_mode = "hollow_shell"
+            elif orig_infill_pattern != "solid" and orig_porosity >= 0.05:
+                effective_core_mode = _map_pattern_to_core_mode(orig_infill_pattern)
+            else:
+                effective_core_mode = "monolithic_solid"
+        env_vox_est = max(pre_core_solid_voxels, int(np.count_nonzero(envelope_sdf < 0.0)))
+        fin_vox_now = max(1, int(np.count_nonzero(sdf < 0.0)))
+        core_efficiency = _compute_core_efficiency(
+            effective_core_mode,
+            env_vox_est,
+            fin_vox_now,
+            eff_print_wall_mm,
+            extents,
+            design_scope,
+            bool(getattr(work_spec.bionic, "wolff_field_align", True)),
         )
 
     # Free heavy coordinate & intermediate SDF arrays before Marching Cubes
@@ -4503,6 +4861,9 @@ def generate_bionic_mesh(
     solver_meta = {
         "design_scope": design_scope,
         "print_structure_mode": print_mode,
+        "internal_core_mode": orig_core_mode,
+        "effective_core_mode": effective_core_mode,
+        "core_efficiency": core_efficiency,
         "drain_holes_cut": int(drain_holes_cut),
         "grid_resolution": [nx, ny, nz],
         "voxel_size_mm": round(voxel_mm, 2),

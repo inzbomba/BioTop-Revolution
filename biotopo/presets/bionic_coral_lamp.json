@@ -1,0 +1,954 @@
+{
+  "project_name": "Lampa_Koralowa_Voronoi",
+  "description": "Ażurowa bioniczna lampa stołowa 3D (140×140×195 mm, PLA): 3 skrętne korzenie przyporowe łączące się w talię oraz dwukierunkowa spiralna korona ażurowa z 16 przeplatających się żeber bez wypełnienia w środku — gotowa pod żarówkę LED.",
+  "bounding_box_mm": [
+    140.0,
+    140.0,
+    195.0
+  ],
+  "zones": [
+    {
+      "name": "stopa_korzeniowa_1",
+      "role": "ground_contact",
+      "shape": "cylinder",
+      "center": [
+        44.0,
+        0.0,
+        -90.0
+      ],
+      "radius": 10.5,
+      "hole_radius": 0.0,
+      "height": 7.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    },
+    {
+      "name": "stopa_korzeniowa_2",
+      "role": "ground_contact",
+      "shape": "cylinder",
+      "center": [
+        -22.0,
+        38.11,
+        -90.0
+      ],
+      "radius": 10.5,
+      "hole_radius": 0.0,
+      "height": 7.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    },
+    {
+      "name": "stopa_korzeniowa_3",
+      "role": "ground_contact",
+      "shape": "cylinder",
+      "center": [
+        -22.0,
+        -38.11,
+        -90.0
+      ],
+      "radius": 10.5,
+      "hole_radius": 0.0,
+      "height": 7.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        0.0,
+        0.0,
+        -100.0
+      ]
+    },
+    {
+      "name": "obciazenie_korony",
+      "role": "load",
+      "shape": "cylinder",
+      "center": [
+        0.0,
+        0.0,
+        86.0
+      ],
+      "radius": 24.0,
+      "hole_radius": 18.0,
+      "height": 6.0,
+      "axis": "z",
+      "rounded_mm": 0.0,
+      "force_vector": [
+        15.0,
+        0.0,
+        -45.0
+      ]
+    }
+  ],
+  "strokes": [
+    {
+      "name": "pierscien_podstawy",
+      "kind": "ring",
+      "points": [
+        [
+          0.0,
+          0.0,
+          -90.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "radius_start": 44.0,
+      "radius_end": 5.2,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "pierscien_talii",
+      "kind": "ring",
+      "points": [
+        [
+          0.0,
+          0.0,
+          -24.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "radius_start": 17.0,
+      "radius_end": 4.2,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "pierscien_rownika_klosza",
+      "kind": "ring",
+      "points": [
+        [
+          0.0,
+          0.0,
+          32.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "radius_start": 56.0,
+      "radius_end": 3.4,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "korona_gorna",
+      "kind": "ring",
+      "points": [
+        [
+          0.0,
+          0.0,
+          86.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "radius_start": 24.0,
+      "radius_end": 4.2,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "korzen_skretny_1",
+      "kind": "spine",
+      "points": [
+        [
+          44.0,
+          0.0,
+          -90.0
+        ],
+        [
+          31.01,
+          11.29,
+          -68.0
+        ],
+        [
+          16.09,
+          13.5,
+          -46.0
+        ],
+        [
+          9.51,
+          14.09,
+          -24.0
+        ]
+      ],
+      "radius_start": 6.0,
+      "radius_end": 4.2,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "korzen_skretny_2",
+      "kind": "spine",
+      "points": [
+        [
+          -22.0,
+          38.11,
+          -90.0
+        ],
+        [
+          -25.28,
+          21.21,
+          -68.0
+        ],
+        [
+          -19.73,
+          7.18,
+          -46.0
+        ],
+        [
+          -16.96,
+          1.19,
+          -24.0
+        ]
+      ],
+      "radius_start": 6.0,
+      "radius_end": 4.2,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "korzen_skretny_3",
+      "kind": "spine",
+      "points": [
+        [
+          -22.0,
+          -38.11,
+          -90.0
+        ],
+        [
+          -5.73,
+          -32.5,
+          -68.0
+        ],
+        [
+          3.65,
+          -20.68,
+          -46.0
+        ],
+        [
+          7.45,
+          -15.28,
+          -24.0
+        ]
+      ],
+      "radius_start": 6.0,
+      "radius_end": 4.2,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "spirala_cw_1",
+      "kind": "spine",
+      "points": [
+        [
+          17.0,
+          0.0,
+          -24.0
+        ],
+        [
+          36.14,
+          11.74,
+          2.0
+        ],
+        [
+          45.3,
+          32.92,
+          32.0
+        ],
+        [
+          27.63,
+          38.02,
+          62.0
+        ],
+        [
+          7.42,
+          22.83,
+          86.0
+        ]
+      ],
+      "radius_start": 3.5,
+      "radius_end": 3.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "spirala_ccw_1",
+      "kind": "spine",
+      "points": [
+        [
+          17.0,
+          0.0,
+          -24.0
+        ],
+        [
+          36.14,
+          -11.74,
+          2.0
+        ],
+        [
+          45.3,
+          -32.92,
+          32.0
+        ],
+        [
+          27.63,
+          -38.02,
+          62.0
+        ],
+        [
+          7.42,
+          -22.83,
+          86.0
+        ]
+      ],
+      "radius_start": 3.5,
+      "radius_end": 3.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "spirala_cw_2",
+      "kind": "spine",
+      "points": [
+        [
+          12.02,
+          12.02,
+          -24.0
+        ],
+        [
+          17.25,
+          33.86,
+          2.0
+        ],
+        [
+          8.76,
+          55.31,
+          32.0
+        ],
+        [
+          -7.35,
+          46.42,
+          62.0
+        ],
+        [
+          -10.9,
+          21.38,
+          86.0
+        ]
+      ],
+      "radius_start": 3.5,
+      "radius_end": 3.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "spirala_ccw_2",
+      "kind": "spine",
+      "points": [
+        [
+          12.02,
+          12.02,
+          -24.0
+        ],
+        [
+          33.86,
+          17.25,
+          2.0
+        ],
+        [
+          55.31,
+          8.76,
+          32.0
+        ],
+        [
+          46.42,
+          -7.35,
+          62.0
+        ],
+        [
+          21.38,
+          -10.9,
+          86.0
+        ]
+      ],
+      "radius_start": 3.5,
+      "radius_end": 3.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "spirala_cw_3",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          17.0,
+          -24.0
+        ],
+        [
+          -11.74,
+          36.14,
+          2.0
+        ],
+        [
+          -32.92,
+          45.3,
+          32.0
+        ],
+        [
+          -38.02,
+          27.63,
+          62.0
+        ],
+        [
+          -22.83,
+          7.42,
+          86.0
+        ]
+      ],
+      "radius_start": 3.5,
+      "radius_end": 3.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "spirala_ccw_3",
+      "kind": "spine",
+      "points": [
+        [
+          0.0,
+          17.0,
+          -24.0
+        ],
+        [
+          11.74,
+          36.14,
+          2.0
+        ],
+        [
+          32.92,
+          45.3,
+          32.0
+        ],
+        [
+          38.02,
+          27.63,
+          62.0
+        ],
+        [
+          22.83,
+          7.42,
+          86.0
+        ]
+      ],
+      "radius_start": 3.5,
+      "radius_end": 3.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "spirala_cw_4",
+      "kind": "spine",
+      "points": [
+        [
+          -12.02,
+          12.02,
+          -24.0
+        ],
+        [
+          -33.86,
+          17.25,
+          2.0
+        ],
+        [
+          -55.31,
+          8.76,
+          32.0
+        ],
+        [
+          -46.42,
+          -7.35,
+          62.0
+        ],
+        [
+          -21.38,
+          -10.9,
+          86.0
+        ]
+      ],
+      "radius_start": 3.5,
+      "radius_end": 3.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "spirala_ccw_4",
+      "kind": "spine",
+      "points": [
+        [
+          -12.02,
+          12.02,
+          -24.0
+        ],
+        [
+          -17.25,
+          33.86,
+          2.0
+        ],
+        [
+          -8.76,
+          55.31,
+          32.0
+        ],
+        [
+          7.35,
+          46.42,
+          62.0
+        ],
+        [
+          10.9,
+          21.38,
+          86.0
+        ]
+      ],
+      "radius_start": 3.5,
+      "radius_end": 3.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "spirala_cw_5",
+      "kind": "spine",
+      "points": [
+        [
+          -17.0,
+          0.0,
+          -24.0
+        ],
+        [
+          -36.14,
+          -11.74,
+          2.0
+        ],
+        [
+          -45.3,
+          -32.92,
+          32.0
+        ],
+        [
+          -27.63,
+          -38.02,
+          62.0
+        ],
+        [
+          -7.42,
+          -22.83,
+          86.0
+        ]
+      ],
+      "radius_start": 3.5,
+      "radius_end": 3.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "spirala_ccw_5",
+      "kind": "spine",
+      "points": [
+        [
+          -17.0,
+          0.0,
+          -24.0
+        ],
+        [
+          -36.14,
+          11.74,
+          2.0
+        ],
+        [
+          -45.3,
+          32.92,
+          32.0
+        ],
+        [
+          -27.63,
+          38.02,
+          62.0
+        ],
+        [
+          -7.42,
+          22.83,
+          86.0
+        ]
+      ],
+      "radius_start": 3.5,
+      "radius_end": 3.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "spirala_cw_6",
+      "kind": "spine",
+      "points": [
+        [
+          -12.02,
+          -12.02,
+          -24.0
+        ],
+        [
+          -17.25,
+          -33.86,
+          2.0
+        ],
+        [
+          -8.76,
+          -55.31,
+          32.0
+        ],
+        [
+          7.35,
+          -46.42,
+          62.0
+        ],
+        [
+          10.9,
+          -21.38,
+          86.0
+        ]
+      ],
+      "radius_start": 3.5,
+      "radius_end": 3.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "spirala_ccw_6",
+      "kind": "spine",
+      "points": [
+        [
+          -12.02,
+          -12.02,
+          -24.0
+        ],
+        [
+          -33.86,
+          -17.25,
+          2.0
+        ],
+        [
+          -55.31,
+          -8.76,
+          32.0
+        ],
+        [
+          -46.42,
+          7.35,
+          62.0
+        ],
+        [
+          -21.38,
+          10.9,
+          86.0
+        ]
+      ],
+      "radius_start": 3.5,
+      "radius_end": 3.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "spirala_cw_7",
+      "kind": "spine",
+      "points": [
+        [
+          -0.0,
+          -17.0,
+          -24.0
+        ],
+        [
+          11.74,
+          -36.14,
+          2.0
+        ],
+        [
+          32.92,
+          -45.3,
+          32.0
+        ],
+        [
+          38.02,
+          -27.63,
+          62.0
+        ],
+        [
+          22.83,
+          -7.42,
+          86.0
+        ]
+      ],
+      "radius_start": 3.5,
+      "radius_end": 3.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "spirala_ccw_7",
+      "kind": "spine",
+      "points": [
+        [
+          -0.0,
+          -17.0,
+          -24.0
+        ],
+        [
+          -11.74,
+          -36.14,
+          2.0
+        ],
+        [
+          -32.92,
+          -45.3,
+          32.0
+        ],
+        [
+          -38.02,
+          -27.63,
+          62.0
+        ],
+        [
+          -22.83,
+          -7.42,
+          86.0
+        ]
+      ],
+      "radius_start": 3.5,
+      "radius_end": 3.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "spirala_cw_8",
+      "kind": "spine",
+      "points": [
+        [
+          12.02,
+          -12.02,
+          -24.0
+        ],
+        [
+          33.86,
+          -17.25,
+          2.0
+        ],
+        [
+          55.31,
+          -8.76,
+          32.0
+        ],
+        [
+          46.42,
+          7.35,
+          62.0
+        ],
+        [
+          21.38,
+          10.9,
+          86.0
+        ]
+      ],
+      "radius_start": 3.5,
+      "radius_end": 3.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    },
+    {
+      "name": "spirala_ccw_8",
+      "kind": "spine",
+      "points": [
+        [
+          12.02,
+          -12.02,
+          -24.0
+        ],
+        [
+          17.25,
+          -33.86,
+          2.0
+        ],
+        [
+          8.76,
+          -55.31,
+          32.0
+        ],
+        [
+          -7.35,
+          -46.42,
+          62.0
+        ],
+        [
+          -10.9,
+          -21.38,
+          86.0
+        ]
+      ],
+      "radius_start": 3.5,
+      "radius_end": 3.0,
+      "flatten_z": 1.0,
+      "flatten_y": 1.0,
+      "mode_hint": null
+    }
+  ],
+  "bionic": {
+    "archetype": "organic_sculpt",
+    "construction_mode": "solid_shell",
+    "construction_modes_mix": [],
+    "spatial_freedom": 0.0,
+    "bionic_flair": 0.6,
+    "bio_pattern": "voronoi_truss",
+    "bio_patterns_mix": [],
+    "volume_fraction": 0.24,
+    "cortical_shell_mm": 1.8,
+    "trabecular_scale_mm": 10.0,
+    "trabecular_porosity": 0.42,
+    "organic_blend_radius": 3.5,
+    "smoothing_iterations": 5,
+    "simp_iterations": 24,
+    "hardware_profile": "local_rtx3060",
+    "mesh_quality": "standard",
+    "exact_cad_booleans": true,
+    "flat_base_cut": true,
+    "hollow_wall_mm": 0.0,
+    "nozzle_mm": 0.4,
+    "min_wall_mm": null,
+    "printer_profile": "creality_k1",
+    "printer_bed_mm": [
+      220.0,
+      220.0,
+      250.0
+    ],
+    "design_scope": "conceptual",
+    "print_structure_mode": "auto",
+    "wall_perimeters": null,
+    "enclosed_infill_shell": true,
+    "drain_holes_enabled": false,
+    "drain_hole_diameter_mm": 3.5,
+    "num_drain_holes": 2,
+    "wolff_field_align": true,
+    "murray_vascular_channels": false,
+    "vascular_root_mm": 4.0,
+    "formwork": {
+      "enabled": false,
+      "mode": "stay_in_place",
+      "fill_material": "epoxy_resin",
+      "reinforcement": "chopped_carbon_fiber",
+      "reinforcement_pct": 10.0,
+      "wall_mm": 2.4,
+      "auto_wall_thickness": true,
+      "dimension_reference": "outer",
+      "pour_axis": "+z",
+      "pour_port_mm": 14.0,
+      "add_pour_funnel": true,
+      "vent_hole_mm": 4.0,
+      "num_vents": 2,
+      "internal_ties": false,
+      "inner_grip": true,
+      "rebar_channels": false,
+      "rebar_diameter_mm": 6.0,
+      "mold_style": "contoured",
+      "mold_wall_mm": 8.0,
+      "parting_clearance_mm": 0.25,
+      "use_composite_in_fem": true,
+      "applicator_preset": "custom"
+    }
+  },
+  "material": "pla",
+  "print_material": "pla",
+  "loads": {
+    "gravity_g": 1.0,
+    "gravity_dir": [
+      0.0,
+      0.0,
+      -1.0
+    ],
+    "dynamic_factor": 1.2,
+    "snow_kpa": 0.0,
+    "wind_kpa": 0.0,
+    "wind_dir_deg": 0.0,
+    "load_combination": "simultaneous",
+    "primary_load_mode": "auto",
+    "primary_load_dir": [
+      0.0,
+      0.0,
+      -1.0
+    ],
+    "model_scale": 1.0,
+    "include_self_weight": true,
+    "self_weight_factor": 1.0,
+    "live_load_mass_kg": null,
+    "gravity_scales_live_load": true
+  },
+  "optimizer": {
+    "method": "sko_tree",
+    "methods_mix": [],
+    "max_iterations": 30,
+    "penal": 3.0,
+    "filter_radius_mm": null,
+    "rib_side": "outside",
+    "target_safety_factor": 2.0,
+    "stress_limit_mpa": null,
+    "perturbation_strength": 0.15,
+    "perturbation_warmup_ratio": 0.35,
+    "spatial_dropout_rate": 0.1,
+    "random_seed": 42,
+    "genetic_enabled": false,
+    "ga_population_size": 6,
+    "ga_generations": 3,
+    "ga_mutation_rate": 0.25
+  },
+  "ai_reasoning": "Trzy skrętne korzenie Murraya zbiegają się w talii, a 16 przeciwbieżnych spiralnych żeber tworzy otwarty, lekki klosz koralowy przepuszczający światło bez konieczności stosowania podpór przy druku 3D."
+}

@@ -1,6 +1,6 @@
 # API Client & External Interfaces Guide — BIOTOP
 
-**BIOTOP (BioTopo Studio)** exposes a complete suite of programmatic interfaces allowing external tools (Python scripts, Node.js/TypeScript apps, CI/CD pipelines, Bash scripts, CAD environments such as FreeCAD and Blender, and MCP agents) to control the first-principles **Zero-Bias** design engine (using nature as a pattern to break free from traditional CAD habits), 3D FEM solver, SKO morphogenesis, casting **Formwork** shell/mold generator, and 3D print preparation pipeline.
+**BIOTOP (BioTop Studio)** exposes a complete suite of programmatic interfaces allowing external tools (Python scripts, Node.js/TypeScript apps, CI/CD pipelines, Bash scripts, CAD environments such as FreeCAD and Blender, and MCP agents) to control the first-principles **Zero-Bias** design engine (using nature as a pattern to break free from traditional CAD habits), 3D FEM solver, SKO morphogenesis, casting **Formwork** shell/mold generator, and 3D print preparation pipeline.
 
 ---
 
@@ -485,7 +485,7 @@ node examples/api_client_node.mjs
 
 ### FreeCAD and Blender
 - **FreeCAD:** When Studio starts, it automatically installs `~/.local/share/FreeCAD/Macro/BioTopo_Studio.FCMacro` which fetches the current STL via `GET /api/state`. Externally, you can also download B-Rep interfaces via `GET /api/download/step` or `POST /api/open_freecad?launch_gui=false`.
-- **Blender 4.2:** The bridge in [`biotopo/bridges/blender_bridge.py`](../biotopo/bridges/blender_bridge.py) builds a `.blend` scene (`GET /api/download/blend`) and embeds a *BioTopo AI* panel that syncs meshes via `GET /api/state`.
+- **Blender 4.2:** The bridge in [`biotopo/bridges/blender_bridge.py`](../biotopo/bridges/blender_bridge.py) builds a `.blend` scene (`GET /api/download/blend`) and embeds a *BioTop AI* panel that syncs meshes via `GET /api/state`.
 
 ---
 

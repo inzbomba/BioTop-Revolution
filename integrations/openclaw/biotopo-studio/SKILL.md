@@ -1,17 +1,17 @@
 ---
 name: biotopo-studio
-description: Design, inspect, validate, optimize (Hex8 FEM), and export 3D printable bionic models, brackets, enclosures, furniture, and domes via BioTopo Studio (BIOTOP) using the AI Exchange protocol (`biotopo.ai_exchange.v1`), CLI, REST API, or MCP.
+description: Design, inspect, validate, optimize (Hex8 FEM), and export 3D printable bionic models, brackets, enclosures, furniture, and domes via BioTop Studio (BIOTOP) using the AI Exchange protocol (`biotopo.ai_exchange.v1`), CLI, REST API, or MCP.
 metadata:
-  author: "BIOTOP / BioTopo Studio"
+  author: "BIOTOP / BioTop Studio"
   version: "1.1.0"
   protocol: "biotopo.ai_exchange.v1"
   requires:
     bins: ["python3", "curl"]
 ---
 
-# BioTopo Studio (`biotopo-studio`) — Skill dla OpenClaw
+# BioTop Studio (`biotopo-studio`) — Skill dla OpenClaw
 
-Ten skill uczy asystenta **OpenClaw** dwukierunkowej wymiany danych z działającym serwerem **BioTopo Studio (`http://127.0.0.1:8080`)**:
+Ten skill uczy asystenta **OpenClaw** dwukierunkowej wymiany danych z działającym serwerem **BioTop Studio (`http://127.0.0.1:8080`)**:
 - pobierania aktualnego stanu projektu, metryk MES/DfAM, schematu i podglądu 4-rzutowego PNG (`biotopo.ai_exchange.v1`),
 - odbierania zleceń ze współdzielonej skrzynki zadań (`workspace/ai_inbox/active_task.json`),
 - walidacji i nakładania pełnych specyfikacji `BionicSpec` lub chirurgicznych patchy JSON,
@@ -45,7 +45,8 @@ Ten skill uczy asystenta **OpenClaw** dwukierunkowej wymiany danych z działają
 - Każda współrzędna w `zones[].center` oraz `strokes[].points[]` musi mieścić się w:
   - `x ∈ [-bx/2, bx/2]`, `y ∈ [-by/2, by/2]`, `z ∈ [-bz/2, bz/2]`.
 - Dobieraj najpierw **charakter bioniczny** (`bionic.bio_pattern`, 14 wzorców w tym `auto_supreme`, `hybrid_mix`, `trabecular_bone`, `plant_venation`, `gyroid`, `schwarz_p`, `bouligand_helicoid`, `euplectella_glass` itp.), **formę konstrukcyjną** (`bionic.construction_mode`, 12 trybów: `auto_supreme | hybrid_mix | solid_shell | openwork_lattice | skeletal_truss | exoskeleton_ribs | double_skin | hyper_spatial | graded_cellular | geodesic_diagrid | ribbed_monocoque | tension_membrane`), `bionic.spatial_freedom` (`0.0..1.0`), `bionic.bionic_flair` (`0.0..1.0`, domyślnie `0.55`) oraz opcjonalne `OrganicStroke.mode_hint` per krzywa.
-- Uwzględniaj **`bionic.nozzle_mm`** (`0.15..2.0`, domyślnie `0.4`) — walidator i Krytyk sprawdzają audyt ścianek 3D EDT (`print_report.wall_audit`).
+- **Dusza Projektu (`bionic.design_scope`):** w trybie `conceptual` (domyślnym) obowiązuje zasada **Preludium technologii przyszłości (zero ograniczeń technologii produkcji)** — preferuj struktury wewnętrzne na wzór kości, TPMS lub pustą powłokę/rurę (a przy litym materiale jak beton/żelbet/metal ignoruj kwestię szalunku). Wyłącznie tryb `print_3d` wymusza dzisiejsze realia druku 3D i szalunków (`nozzle_mm`, `printer_bed_mm`, zwisy).
+- Uwzględniaj **`bionic.nozzle_mm`** (`0.15..2.0`, domyślnie `0.4`) w trybie `print_3d` — walidator i Krytyk sprawdzają audyt ścianek 3D EDT (`print_report.wall_audit`).
 - Zawsze wykonaj pre-flight `validate_only: true` zanim uruchomisz długie obliczenia MES (`stop_at_stage: 4`).
 
 ---
@@ -61,7 +62,7 @@ Lub przez REST API (z osadzonym PNG w `base64`, idealnym do podglądu w czacie O
 curl -fsS "http://127.0.0.1:8080/api/ai/exchange/bundle?include_spec=true&render_preview=true&include_preview_base64=true&include_schema_summary=true"
 ```
 
-### B. Odbierz zadanie ze skrzynki UI (jeśli użytkownik wysłał zlecenie z BioTopo Studio)
+### B. Odbierz zadanie ze skrzynki UI (jeśli użytkownik wysłał zlecenie z BioTop Studio)
 ```bash
 ./biotop_cli.sh exchange task-get --claim --assistant openclaw --json
 ```

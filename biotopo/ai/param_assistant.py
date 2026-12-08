@@ -1,4 +1,4 @@
-"""Conversational Parameter Assistant for BioTopo Studio (PL/EN, multi-provider + Grok bridge)."""
+"""Conversational Parameter Assistant for BioTop Studio (PL/EN, multi-provider + Grok bridge)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from biotopo.ai.router import CLAUDE_CLI_MODELS
 from biotopo.materials import MATERIALS
-from biotopo.models import _PATTERN_ALIASES
+from biotopo.models import INTERNAL_CORE_MODES, _INTERNAL_CORE_MODE_ALIASES, _PATTERN_ALIASES
 
 _DEFAULT_BRIDGE_DIR = Path(os.environ.get("BIOTOPO_BRIDGE_DIR", str(Path.home() / "bridge")))
 BRIDGE_DIR = Path(os.getenv("GROK_BRIDGE_DIR", str(_DEFAULT_BRIDGE_DIR)))
@@ -80,6 +80,7 @@ _PRIMARY_LOAD_DIR_ENUM = [
 _MESH_QUALITY_ENUM = ["draft", "standard", "high", "ultra"]
 _DESIGN_SCOPE_ENUM = ["conceptual", "print_3d"]
 _PRINT_STRUCTURE_MODE_ENUM = ["auto", "solid_slicer", "bionic_infill", "hollow_shell", "formwork_fill"]
+_INTERNAL_CORE_MODE_ENUM = list(INTERNAL_CORE_MODES)
 
 PARAM_SCHEMA: Dict[str, Dict[str, Any]] = {
     "bounding_box_mm": {
@@ -233,6 +234,11 @@ PARAM_SCHEMA: Dict[str, Dict[str, Any]] = {
         "type": "enum",
         "values": _PRINT_STRUCTURE_MODE_ENUM,
         "description": "3D print structure mode: auto, solid_slicer, bionic_infill, hollow_shell, formwork_fill",
+    },
+    "internal_core_mode": {
+        "type": "enum",
+        "values": _INTERNAL_CORE_MODE_ENUM,
+        "description": "Internal core architecture (Conceptual & 3D Print bionic infill): auto, trabecular_bone, tpms_minimal, cellular_spinodoid, avian_pneumatic, hollow_shell, micro_truss, fgm_field, fractal_vascular, monolithic_solid",
     },
     "flat_base_cut": {
         "type": "bool",
@@ -634,6 +640,13 @@ def sanitize_params(raw: Any) -> Tuple[Dict[str, Any], List[str]]:
                 clean[key] = _DESIGN_SCOPE_ALIASES[sl]
             elif key == "print_structure_mode" and sl in _PRINT_STRUCTURE_MODE_ALIASES:
                 clean[key] = _PRINT_STRUCTURE_MODE_ALIASES[sl]
+            elif key == "internal_core_mode":
+                norm_core = sl.replace("-", "_").replace(" ", "_")
+                mapped_core = _INTERNAL_CORE_MODE_ALIASES.get(norm_core, norm_core)
+                if mapped_core in allowed:
+                    clean[key] = mapped_core
+                else:
+                    dropped.append(key)
             elif key == "primary_load_dir":
                 compact = sl.replace(" ", "").strip("[]()")
                 if compact in allowed:
@@ -672,6 +685,8 @@ _TOGGLE_ACTIONS = (
     "toggle_cinema",
     "toggle_showcase",
     "toggle_half_cutaway",
+    "toggle_xray",
+    "toggle_ct_scan",
 )
 
 # type -> short description of allowed (validated) arguments. Actions are flat dicts: {"type": ..., <args>}.
@@ -687,6 +702,8 @@ ALLOWED_STUDIO_ACTIONS: Dict[str, str] = {
     "toggle_cinema": "optional enabled: bool",
     "toggle_showcase": "optional enabled: bool",
     "toggle_half_cutaway": "optional enabled: bool",
+    "toggle_xray": "optional enabled: bool (X-Ray translucent cortex)",
+    "toggle_ct_scan": "optional enabled: bool (animated CT slice scan)",
     "set_camera": "view: iso|front|side|top|fit",
     "record_video": "optional seconds: 2..60",
     "open_specimen_report": "(no args)",
@@ -814,8 +831,8 @@ def build_system_prompt(lang: str = "pl") -> str:
 
     if is_en:
         return (
-            "You are the BioTopo Studio Engineering Parameter Assistant.\n"
-            "Your job is to infer optimal BioTopo 3D CAD / FEM parameters from the user's description, "
+            "You are the BioTop Studio Engineering Parameter Assistant (MorfoPilot).\n"
+            "Your job is to infer optimal BioTop 3D CAD / FEM parameters from the user's description, "
             "and ask at most 1–3 concise clarifying questions when critical data (dimensions, load/mass, material/print process) is missing.\n\n"
             "Respond ONLY with a valid JSON object (no markdown fences, no commentary) using this exact schema:\n"
             "{\n"
@@ -828,7 +845,7 @@ def build_system_prompt(lang: str = "pl") -> str:
             "}\n\n"
             "Rules:\n"
             "- Only include keys in `params` that you can reasonably infer or recommend from the conversation.\n"
-            "- Distinguish `design_scope` (`conceptual` = unconstrained FEM physics vs `print_3d` = 3D printable with bed/nozzle/overhang limits) and `print_structure_mode` (`auto`, `solid_slicer`, `bionic_infill`, `hollow_shell`, `formwork_fill` for formwork/foam/resin/glue).\n"
+            "- Distinguish `design_scope`: `conceptual` = Prelude to future technologies (zero manufacturing constraints — favor bone-like internal structures, TPMS, hollow shells/tubes, or continuous FGM; or a free solid monolith in concrete/rebar/metal without formwork worries) vs `print_3d` = the ONLY mode obeying today's 3D printing/formwork limits (`print_structure_mode`: `auto`, `solid_slicer`, `bionic_infill`, `hollow_shell`, `formwork_fill`).\n"
             "- Ask 0 questions and set `ready: true` once dimensions, load/use-case, and material are clear.\n"
             "- Maximum 3 questions, each with 2–4 short quick-reply `options`.\n"
             "- Note: `live_load_mass_kg` (0..5000 kg) and `force_n` (0..500000 N) represent the same primary load (1 kg ≈ 9.81 N).\n"
@@ -839,7 +856,7 @@ def build_system_prompt(lang: str = "pl") -> str:
         )
 
     return (
-        "Jesteś inżynierskim Asystentem Parametrów w BioTopo Studio.\n"
+        "Jesteś inżynierskim Asystentem Parametrów (MorfoPilot) w BioTop Studio.\n"
         "Twoim zadaniem jest dobrać parametry modelu CAD / MES 3D na podstawie opisu użytkownika oraz dopytać "
         "maksymalnie o 1–3 brakujące kluczowe dane (np. gabaryty, obciążenie/masę, materiał lub technologię druku).\n\n"
         "Odpowiedz WYŁĄCZNIE poprawnym obiektem JSON (bez bloków markdown i bez komentarzy) w dokładnym formacie:\n"
@@ -853,7 +870,7 @@ def build_system_prompt(lang: str = "pl") -> str:
         "}\n\n"
         "Zasady:\n"
         "- W `params` zwracaj tylko parametry, które wynikają z opisu lub są uzasadnioną rekomendacją.\n"
-        "- Rozróżniaj `design_scope` (`conceptual` = swobodna fizyka MES bez ograniczeń stołu/dyszy vs `print_3d` = druk 3D) oraz `print_structure_mode` (`auto`, `solid_slicer`, `bionic_infill`, `hollow_shell`, `formwork_fill` dla szalunku/pianki/żywicy/kleju).\n"
+        "- Rozróżniaj `design_scope`: `conceptual` = Preludium technologii przyszłości (zero ograniczeń technologii produkcji — preferuj struktury wewnętrzne na wzór kości, TPMS, pustą powłokę/rurę lub ciągły gradient FGM, albo swobodny lity monolit jak beton/żelbet/metal bez martwienia się o szalunek) vs `print_3d` = JEDYNY tryb realiów dzisiejszego druku 3D/szalunku (`print_structure_mode`: `auto`, `solid_slicer`, `bionic_infill`, `hollow_shell`, `formwork_fill`).\n"
         "- Gdy gabaryty, obciążenie i materiał/zastosowanie są znane, ustaw `ready: true` i `questions: []`.\n"
         "- Maksymalnie 3 pytania, każde z 2–4 krótkimi opcjami szybkiej odpowiedzi w `options`.\n"
         "- Uwaga: `live_load_mass_kg` (0..5000 kg) i `force_n` (0..500000 N) są ze sobą powiązane (1 kg ≈ 9.81 N).\n"
@@ -1257,9 +1274,44 @@ def parse_local_studio_command(
                 add({"type": "set_camera", "view": view}, f"kamera: widok {view}", f"camera: {view} view")
 
         # half cutaway
-        if re.search(r"\b(przekroj\w*|polwidok|pol widok|cutaway|half[- ]?cut\w*|cross[- ]?section|przetnij\w*|section view)\b", c):
+        if re.search(r"\b(przekroj\w*|polwidok|pol widok|cutaway|half[- ]?cut\w*|cross[- ]?section|przetnij\w*|section view)\b", c) and not re.search(r"\b(ct|tomograf\w*)\b", c):
             w, we = state_word(polarity, "włączam", "wyłączam", "enabling", "disabling", "przełączam", "toggling")
             add({"type": "toggle_half_cutaway", **({"enabled": polarity} if polarity is not None else {})}, f"{w} półwidok (przekrój)", f"{we} half cutaway")
+
+        # X-Ray (RTG) translucent shell view
+        if re.search(r"\b(rtg|x[- ]?ray|xray|przeswietl\w*|przezroczyst\w*|translucent)\b", c):
+            w, we = state_word(polarity, "włączam", "wyłączam", "enabling", "disabling", "przełączam", "toggling")
+            add({"type": "toggle_xray", **({"enabled": polarity} if polarity is not None else {})}, f"{w} podgląd RTG (X-Ray)", f"{we} X-Ray view")
+
+        # Animated CT slice scan
+        if re.search(r"\b(skan\s*ct|ct\s*scan|tomograf\w*|skanuj\w*\s*przekroj\w*|\bct\b)\b", c):
+            w, we = state_word(polarity, "uruchamiam", "zatrzymuję", "starting", "stopping", "przełączam", "toggling")
+            add({"type": "toggle_ct_scan", **({"enabled": polarity} if polarity is not None else {})}, f"{w} skan CT przekroju", f"{we} CT slice scan")
+
+        # internal_core_mode selection
+        core_match = None
+        if re.search(r"\b(pusta\s+rur\w*|pusta\s+powlok\w*|hollow[\s_]*shell|tylko\s+powierzchni\w*|fala\s+modeluje\s+blach\w*)\b", c):
+            core_match = ("hollow_shell", "pusta powłoka / rura", "hollow shell / tube")
+        elif re.search(r"\b(kosc\s+ptasi\w*|ptasi\w*|przegrod\w*|avian[\s_]*pneumatic|septa)\b", c):
+            core_match = ("avian_pneumatic", "rdzeń ptasi z przegrodami", "avian pneumatic septa core")
+        elif re.search(r"\b(rdzen\s+kostn\w*|beleczk\w*\s+kostn\w*|trabecular[\s_]*bone)\b", c):
+            core_match = ("trabecular_bone", "rdzeń kostny / beleczkowy", "trabecular bone core")
+        elif re.search(r"\b(tpms[\s_]*minimal|neovius)\b", c):
+            core_match = ("tpms_minimal", "powierzchnie minimalne TPMS", "TPMS minimal surface core")
+        elif re.search(r"\b(cellular[\s_]*spinodoid|piana\s+komorkow\w*)\b", c):
+            core_match = ("cellular_spinodoid", "spinodoid / piana komórkowa", "spinodoid / cellular core")
+        elif re.search(r"\b(mikrokratownic\w*|micro[\s_]*truss|octet[\s_]*truss)\b", c):
+            core_match = ("micro_truss", "mikrokratownica strukturalna", "micro-truss core")
+        elif re.search(r"\b(fgm[\s_]*field|ciagly\s+gradient|gradient\s+fgm)\b", c):
+            core_match = ("fgm_field", "ciągły gradient FGM", "continuous FGM field")
+        elif re.search(r"\b(fractal[\s_]*vascular|fraktaln\w*\s+naczyn\w*)\b", c):
+            core_match = ("fractal_vascular", "hierarchia fraktalno-naczyniowa", "fractal vascular core")
+        elif re.search(r"\b(lit\w*\s+monolit\w*|lit\w*\s+beton\w*|lit\w*\s+zelbet\w*|lit\w*\s+metal\w*|monolithic[\s_]*solid)\b", c):
+            core_match = ("monolithic_solid", "lity monolit (bez szalunku w koncepcyjnym)", "solid monolith")
+        if core_match is not None:
+            cm_val, cm_pl, cm_en = core_match
+            params["internal_core_mode"] = cm_val
+            labels.append(f"struktura wnętrza: {cm_pl}" if not is_en else f"internal core: {cm_en}")
 
         # design scope
         if _SCOPE_CONTEXT_RE.search(c):
@@ -1641,6 +1693,13 @@ def heuristic_turn(
             inferred["print_structure_mode"] = "bionic_infill"
         elif re.search(r"\b(skorup\w*|shell)\b", low):
             inferred["print_structure_mode"] = "hollow_shell"
+
+    if re.search(r"\b(pusta\s+rur\w*|pusta\s+powlok\w*|fala\s+modeluje\s+blach\w*)\b", low):
+        inferred["internal_core_mode"] = "hollow_shell"
+    elif re.search(r"\b(ko[sś][cć]\s+ptasi\w*|przegrod\w*|avian[\s_]*pneumatic|septa)\b", low):
+        inferred["internal_core_mode"] = "avian_pneumatic"
+    elif re.search(r"\b(lit\w*\s+monolit\w*|lit\w*\s+beton\w*|lit\w*\s+[zż]elbet\w*|monolithic[\s_]*solid)\b", low):
+        inferred["internal_core_mode"] = "monolithic_solid"
 
     sf_match = re.search(r"(?:sf|safety factor|wsp[oó]łczynnik(?:\s+bezpiecze[nń]stwa)?)\s*[:=]?\s*(\d+(?:[.,]\d+)?)", low)
     if sf_match:
