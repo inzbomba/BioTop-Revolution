@@ -36,7 +36,8 @@
 1. **Uniwersalny starter (Windows / macOS / Linux / Docker):**
    ```bash
    # Windows:
-   start_windows.bat
+   install_windows.bat   # pierwsze uruchomienie (auto-Python 3.12 + .venv + skrót)
+   start_windows.bat     # codzienne uruchamianie
 
    # macOS / Linux:
    ./start_mac_linux.sh

@@ -129,3 +129,107 @@ def test_bilingual_start_doctor_webui_and_readme_en() -> None:
     index_html = (REPO_ROOT / "biotopo" / "web" / "static" / "index.html").read_text(encoding="utf-8")
     assert 'id="aiIntegrationModal"' in index_html
     assert "openAiIntegrationModal()" in index_html
+
+
+def test_windows_installer_and_launcher_scripts() -> None:
+    install_bat = (REPO_ROOT / "install_windows.bat").read_text(encoding="utf-8")
+    assert "ExecutionPolicy Bypass" in install_bat
+    assert 'install_windows.ps1" %*' in install_bat
+    assert "chcp 65001" in install_bat
+
+    install_ps1 = (REPO_ROOT / "install_windows.ps1").read_text(encoding="utf-8")
+    assert "3.12" in install_ps1 and "3.11" in install_ps1 and "3.13" in install_ps1 and "3.10" in install_ps1
+    assert "--prefer-binary" in install_ps1
+    assert "WindowsApps" in install_ps1
+    assert "pythoncore-" in install_ps1
+    assert "WScript.Shell" in install_ps1
+    assert "BioTop Studio.lnk" in install_ps1
+    assert "winget" in install_ps1 and "py install 3.12" in install_ps1
+
+    start_bat = (REPO_ROOT / "start_windows.bat").read_text(encoding="utf-8")
+    assert ".venv\\Scripts\\python.exe" in start_bat
+    assert "(3.12 3.11 3.13 3.10)" in start_bat
+    assert "install_windows.ps1" in start_bat
+    assert "WindowsApps" in start_bat
+
+
+def test_start_py_windows_python_guard_and_reexec(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import start as start_mod
+
+    # 1. Windows + Python 3.15 without compatible Python -> clean exit code 1 with guidance
+    monkeypatch.setattr(start_mod.sys, "platform", "win32")
+    monkeypatch.setattr(start_mod.sys, "version_info", (3, 15, 3, "final", 0))
+    monkeypatch.setattr(start_mod.platform, "python_version", lambda: "3.15.3")
+    monkeypatch.setattr(start_mod, "_find_compatible_windows_python", lambda: None)
+    assert start_mod.main(["--lang", "pl"]) == 1
+    assert start_mod.main(["--lang", "en"]) == 1
+
+    # 2. Windows + Python 3.15 with compatible Python 3.12 found -> re-execs with 3.12
+    reexec_calls = []
+
+    def fake_run(cmd, check=False):
+        reexec_calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(start_mod, "_find_compatible_windows_python", lambda: "C:\\Python312\\python.exe")
+    monkeypatch.setattr(start_mod.subprocess, "run", fake_run)
+    assert start_mod.main(["--lang", "en", "--no-browser"]) == 0
+    assert reexec_calls and reexec_calls[0][0] == "C:\\Python312\\python.exe"
+    assert "--no-browser" in reexec_calls[0]
+
+    # 3. _ensure_venv on Windows detects incompatible .venv (e.g. 3.15) and rebuilds it
+    fake_root = tmp_path / "repo"
+    fake_venv_py = fake_root / ".venv" / "Scripts" / "python.exe"
+    fake_venv_py.parent.mkdir(parents=True)
+    fake_venv_py.write_text("", encoding="utf-8")
+    (fake_root / "requirements.txt").write_text("numpy\n", encoding="utf-8")
+
+    monkeypatch.setattr(start_mod, "ROOT_DIR", fake_root)
+    monkeypatch.setattr(start_mod, "_venv_python", lambda venv_dir: venv_dir / "Scripts" / "python.exe")
+    monkeypatch.setattr(start_mod, "_venv_python_version", lambda py_bin: (3, 15, 3))
+    monkeypatch.setattr(start_mod, "_has_core_deps", lambda py_bin: True)
+
+    venv_cmds = []
+
+    def fake_check_call(cmd):
+        venv_cmds.append(cmd)
+        if "-m" in cmd and "venv" in cmd:
+            fake_venv_py.parent.mkdir(parents=True, exist_ok=True)
+            fake_venv_py.write_text("", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(start_mod.subprocess, "check_call", fake_check_call)
+    py_res = start_mod._ensure_venv("en", reinstall=False)
+    assert py_res == fake_venv_py
+    assert any("venv" in c for c in venv_cmds)
+    assert any("--prefer-binary" in c for c in venv_cmds)
+
+
+def test_mac_linux_launcher_and_venv_failure_handling(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import start as start_mod
+
+    mac_linux_sh = (REPO_ROOT / "start_mac_linux.sh").read_text(encoding="utf-8")
+    assert "python3.12 python3.11 python3.13 python3.10" in mac_linux_sh
+    assert "/opt/homebrew/bin" in mac_linux_sh
+    assert "brew install python@3.12" in mac_linux_sh
+    assert "python3-venv" in mac_linux_sh
+
+    subprocess.run(["bash", "-n", str(REPO_ROOT / "start_mac_linux.sh")], check=True)
+
+    # _ensure_venv handles venv creation failure cleanly with distro/OS hints
+    fake_root = tmp_path / "repo_linux"
+    fake_root.mkdir(parents=True)
+    monkeypatch.setattr(start_mod, "ROOT_DIR", fake_root)
+    monkeypatch.setattr(start_mod, "_venv_python", lambda venv_dir: venv_dir / "bin" / "python")
+
+    def fail_venv(cmd):
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(start_mod.subprocess, "check_call", fail_venv)
+    with pytest.raises(SystemExit) as exc_info:
+        start_mod._ensure_venv("pl", reinstall=False)
+    assert exc_info.value.code == 1
+    out = capsys.readouterr().out
+    assert "python3-venv" in out and "brew install python@3.12" in out

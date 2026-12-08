@@ -16,7 +16,7 @@ import time
 import urllib.request
 import webbrowser
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 ROOT_DIR = Path(__file__).resolve().parent
 
@@ -54,6 +54,26 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "ai_hint_urls": "  • Web UI & Pomoc : {url}/  |  {url}/help?doc=ai  |  {url}/llms.txt",
         "ai_hint_file": "  • Plik instrukcji: {path}",
         "ai_hint_mcp": "  • Serwer MCP     : {py} -m biotopo.mcp_server",
+        "win_reexec_py": "[BioTopo INFO] Wykryto Python {cur} na Windows — przełączam automatycznie na kompatybilnego Pythona: {target}",
+        "win_py_too_new": (
+            "[BioTopo BŁĄD] Python {ver} na Windows nie ma jeszcze gotowych paczek binarnych (wheels) dla "
+            "`scikit-image`, `manifold3d` lub `pyamg`, więc `pip` próbuje kompilacji ze źródeł (wymaga C++/MSVC).\n"
+            "  • Najprostsze rozwiązanie: uruchom `install_windows.bat` (automatycznie doinstaluje Pythona 3.12 obok obecnego).\n"
+            "  • Albo zainstaluj ręcznie Pythona 3.12: `py install 3.12` / `winget install Python.Python.3.12`.\n"
+            "  • Zaawansowane (na własne ryzyko z zainstalowanym MSVC): `python start.py --allow-unsupported-python`"
+        ),
+        "rebuilding_incompat_venv": "[BioTopo INFO] Istniejące środowisko .venv używa niekompatybilnego Pythona ({ver}) — odtwarzam na Pythonie {cur}...",
+        "deps_install_failed": (
+            "[BioTopo BŁĄD] Instalacja zależności Pythona nie powiodła się (kod {code}).\n"
+            "  • Sprawdź połączenie z internetem / proxy oraz czy antywirus nie blokuje plików w `.venv`.\n"
+            "  • Na Windows zalecamy Pythona 3.12 (`install_windows.bat`), a na macOS: `brew install python@3.12` (potem `./start_mac_linux.sh --reinstall`)."
+        ),
+        "venv_create_failed": (
+            "[BioTopo BŁĄD] Nie udało się utworzyć środowiska wirtualnego `.venv` (kod {code}).\n"
+            "  • Ubuntu/Debian: `sudo apt update && sudo apt install -y python3-venv python{ver}-venv`\n"
+            "  • macOS        : `brew install python@3.12`\n"
+            "  • Windows      : uruchom `install_windows.bat`"
+        ),
     },
     "en": {
         "py_too_old": "[BioTopo ERROR] Python 3.10+ is required, found {ver}. Recommended: Python 3.11 or 3.12.",
@@ -88,6 +108,26 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "ai_hint_urls": "  • Web UI & Docs  : {url}/  |  {url}/help?doc=ai  |  {url}/llms.txt",
         "ai_hint_file": "  • Guide file     : {path}",
         "ai_hint_mcp": "  • MCP Server     : {py} -m biotopo.mcp_server",
+        "win_reexec_py": "[BioTopo NOTE] Detected Python {cur} on Windows — automatically switching to compatible Python: {target}",
+        "win_py_too_new": (
+            "[BioTopo ERROR] Python {ver} on Windows does not yet have prebuilt binary wheels for "
+            "`scikit-image`, `manifold3d`, or `pyamg`, so `pip` falls back to source builds (requiring C++/MSVC).\n"
+            "  • Easiest fix: run `install_windows.bat` (automatically installs Python 3.12 side-by-side).\n"
+            "  • Or install Python 3.12 manually: `py install 3.12` / `winget install Python.Python.3.12`.\n"
+            "  • Advanced (only if you have MSVC Build Tools): `python start.py --allow-unsupported-python`"
+        ),
+        "rebuilding_incompat_venv": "[BioTopo NOTE] Existing .venv uses incompatible Python ({ver}) — rebuilding with Python {cur}...",
+        "deps_install_failed": (
+            "[BioTopo ERROR] Python dependency installation failed (exit code {code}).\n"
+            "  • Check your internet/proxy connection and ensure antivirus is not locking `.venv`.\n"
+            "  • Python 3.12 is recommended: on Windows run `install_windows.bat`, on macOS run `brew install python@3.12` then `./start_mac_linux.sh --reinstall`."
+        ),
+        "venv_create_failed": (
+            "[BioTopo ERROR] Failed to create virtual environment `.venv` (exit code {code}).\n"
+            "  • Ubuntu/Debian: `sudo apt update && sudo apt install -y python3-venv python{ver}-venv`\n"
+            "  • macOS        : `brew install python@3.12`\n"
+            "  • Windows      : run `install_windows.bat`"
+        ),
     },
 }
 
@@ -132,6 +172,82 @@ def _check_python_version(lang: str) -> None:
         print(_msg(lang, "py_314_note", ver=platform.python_version()))
 
 
+def _venv_python_version(py_bin: Path) -> Optional[Tuple[int, int, int]]:
+    if not py_bin.is_file():
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                str(py_bin),
+                "-c",
+                "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}')",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        parts = [int(p) for p in proc.stdout.strip().split(".")[:3]]
+        if len(parts) >= 2:
+            return (parts[0], parts[1], parts[2] if len(parts) > 2 else 0)
+    except Exception:
+        return None
+    return None
+
+
+def _probe_compatible_python(cmd: List[str]) -> Optional[str]:
+    try:
+        proc = subprocess.run(
+            cmd + ["-c", "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}|{sys.executable}')"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode != 0 or "|" not in proc.stdout:
+            return None
+        ver_str, exe_path = proc.stdout.strip().splitlines()[0].split("|", 1)
+        maj, min_v = [int(p) for p in ver_str.strip().split(".")[:2]]
+        exe_clean = exe_path.strip()
+        if "WindowsApps" in exe_clean:
+            return None
+        if maj == 3 and 10 <= min_v <= 13 and Path(exe_clean).is_file():
+            return exe_clean
+    except Exception:
+        return None
+    return None
+
+
+def _find_compatible_windows_python() -> Optional[str]:
+    priority_tags = ("3.12", "3.11", "3.13", "3.10")
+    if shutil.which("py"):
+        for tag in priority_tags:
+            found = _probe_compatible_python(["py", f"-{tag}"])
+            if found:
+                return found
+
+    local_app = os.getenv("LOCALAPPDATA", "")
+    prog_files = os.getenv("ProgramFiles", "")
+    candidates: List[Path] = []
+    for compact, dotted in (("312", "3.12"), ("311", "3.11"), ("313", "3.13"), ("310", "3.10")):
+        if local_app:
+            candidates.append(Path(local_app) / "Programs" / "Python" / f"Python{compact}" / "python.exe")
+            candidates.append(Path(local_app) / "Python" / f"pythoncore-{dotted}-64" / "python.exe")
+            candidates.append(Path(local_app) / "Python" / f"pythoncore-{dotted}-arm64" / "python.exe")
+        if prog_files:
+            candidates.append(Path(prog_files) / f"Python{compact}" / "python.exe")
+        candidates.append(Path(f"C:/Python{compact}/python.exe"))
+
+    for cand in candidates:
+        if cand.is_file():
+            found = _probe_compatible_python([str(cand)])
+            if found:
+                return found
+    return None
+
+
 def _has_core_deps(py_bin: Path) -> bool:
     try:
         proc = subprocess.run(
@@ -154,19 +270,35 @@ def _ensure_venv(lang: str, reinstall: bool = False) -> Path:
     venv_dir = ROOT_DIR / ".venv"
     py_bin = _venv_python(venv_dir)
 
+    if not reinstall and sys.platform == "win32" and py_bin.is_file():
+        venv_ver = _venv_python_version(py_bin)
+        if venv_ver is None or venv_ver[:2] < (3, 10) or venv_ver[:2] >= (3, 14):
+            ver_label = ".".join(str(x) for x in venv_ver) if venv_ver else "unknown"
+            print(_msg(lang, "rebuilding_incompat_venv", ver=ver_label, cur=platform.python_version()))
+            reinstall = True
+
     if reinstall and venv_dir.exists():
         print(_msg(lang, "rebuilding_venv", venv=venv_dir))
         shutil.rmtree(venv_dir)
 
     if not py_bin.is_file():
         print(_msg(lang, "creating_venv", venv=venv_dir))
-        subprocess.check_call([sys.executable, "-m", "venv", str(venv_dir)])
+        try:
+            subprocess.check_call([sys.executable, "-m", "venv", str(venv_dir)])
+        except subprocess.CalledProcessError as exc:
+            py_mm = f"{sys.version_info[0]}.{sys.version_info[1]}"
+            print(_msg(lang, "venv_create_failed", code=exc.returncode, ver=py_mm))
+            raise SystemExit(1) from None
 
     if reinstall or not _has_core_deps(py_bin):
         req_file = ROOT_DIR / "requirements.txt"
         print(_msg(lang, "installing_deps"))
-        subprocess.check_call([str(py_bin), "-m", "pip", "install", "--upgrade", "pip"])
-        subprocess.check_call([str(py_bin), "-m", "pip", "install", "-r", str(req_file)])
+        try:
+            subprocess.check_call([str(py_bin), "-m", "pip", "install", "--upgrade", "pip"])
+            subprocess.check_call([str(py_bin), "-m", "pip", "install", "--prefer-binary", "-r", str(req_file)])
+        except subprocess.CalledProcessError as exc:
+            print(_msg(lang, "deps_install_failed", code=exc.returncode))
+            raise SystemExit(1) from None
 
     return py_bin
 
@@ -184,7 +316,13 @@ def _run_update(lang: str, py_bin: Path) -> None:
     req_file = ROOT_DIR / "requirements.txt"
     if req_file.is_file():
         print(_msg(lang, "refreshing_deps"))
-        subprocess.check_call([str(py_bin), "-m", "pip", "install", "--upgrade", "-r", str(req_file)])
+        try:
+            subprocess.check_call(
+                [str(py_bin), "-m", "pip", "install", "--upgrade", "--prefer-binary", "-r", str(req_file)]
+            )
+        except subprocess.CalledProcessError as exc:
+            print(_msg(lang, "deps_install_failed", code=exc.returncode))
+            raise SystemExit(1) from None
     print(_msg(lang, "update_done"))
 
 
@@ -253,9 +391,30 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--reinstall", action="store_true", help="Recreate .venv and reinstall dependencies")
     parser.add_argument("--update", action="store_true", help="Pull latest release (git pull --ff-only) & update deps")
     parser.add_argument("--doctor", action="store_true", help="Print hardware & environment diagnostics and exit")
+    parser.add_argument(
+        "--allow-unsupported-python",
+        action="store_true",
+        help="Allow Python 3.14+ on Windows (advanced; may require C++/MSVC build tools)",
+    )
     args = parser.parse_args(argv)
 
     lang = _detect_lang(args.lang)
+
+    if (
+        sys.platform == "win32"
+        and sys.version_info >= (3, 14)
+        and not args.doctor
+        and not args.allow_unsupported_python
+    ):
+        compat_py = _find_compatible_windows_python()
+        if compat_py and os.path.normcase(os.path.abspath(compat_py)) != os.path.normcase(os.path.abspath(sys.executable)):
+            print(_msg(lang, "win_reexec_py", cur=platform.python_version(), target=compat_py))
+            passthrough = argv if argv is not None else sys.argv[1:]
+            proc = subprocess.run([compat_py, str(Path(__file__).resolve()), *passthrough], check=False)
+            return int(proc.returncode)
+        print(_msg(lang, "win_py_too_new", ver=platform.python_version()))
+        return 1
+
     _check_python_version(lang)
 
     if args.doctor:

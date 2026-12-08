@@ -36,7 +36,8 @@
 1. **Cross-Platform Launcher (Windows / macOS / Linux / Docker):**
    ```bash
    # Windows:
-   start_windows.bat
+   install_windows.bat   # first-time setup (auto Python 3.12 + .venv + shortcut)
+   start_windows.bat     # daily launch
 
    # macOS / Linux:
    ./start_mac_linux.sh

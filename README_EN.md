@@ -42,10 +42,14 @@ Bionic 3D engineering environment combining dual-scale **Hex8 FEM** topology opt
 
 ### 1. Launch Web UI (1 Step)
 
-- **Windows:** double-click `start_windows.bat` or run in PowerShell/cmd:
-  ```bat
-  start_windows.bat
-  ```
+- **Windows (guided installer with auto Python 3.12 + Desktop shortcut):**
+  - First-time setup (recommended): double-click **`install_windows.bat`** — automatically detects or installs Python `3.10–3.13` (recommended `3.12` with prebuilt scientific wheels, side-by-side without touching Python 3.14/3.15), creates `.venv`, installs dependencies (`--prefer-binary`), and optionally creates a **`BioTop Studio`** Desktop shortcut.
+  - Daily launch: double-click **`start_windows.bat`** (or run in PowerShell/cmd):
+    ```bat
+    install_windows.bat
+    start_windows.bat
+    ```
+    *(If no compatible Python `3.10–3.13` is found, `start_windows.bat` automatically launches the guided installer.)*
 - **macOS / Linux:**
   ```bash
   ./start_mac_linux.sh

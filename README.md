@@ -78,10 +78,14 @@ BioTop Studio rozdziela swobodną optymalizację fizyczną od rygoru technologic
 
 ### 1. Uruchomienie Web UI (1 krok)
 
-- **Windows:** kliknij dwukrotnie `start_windows.bat` lub uruchom w PowerShell/cmd:
-  ```bat
-  start_windows.bat
-  ```
+- **Windows (instalator z automatycznym Pythonem 3.12 + skrót na Pulpicie):**
+  - Pierwsze uruchomienie (zalecane): kliknij dwukrotnie **`install_windows.bat`** — instalator automatycznie wykryje lub doinstaluje kompatybilnego Pythona `3.10–3.13` (zalecany `3.12` z gotowymi paczkami binarnymi, bez naruszania Pythona 3.14/3.15 w systemie), utworzy `.venv`, zainstaluje zależności i opcjonalnie doda skrót **`BioTop Studio`** na Pulpicie.
+  - Codzienne uruchamianie: kliknij dwukrotnie **`start_windows.bat`** (lub uruchom w PowerShell/cmd):
+    ```bat
+    install_windows.bat
+    start_windows.bat
+    ```
+    *(Jeśli w systemie brakuje Pythona `3.10–3.13`, `start_windows.bat` sam uruchomi kreator instalacji.)*
 - **macOS / Linux:**
   ```bash
   ./start_mac_linux.sh
