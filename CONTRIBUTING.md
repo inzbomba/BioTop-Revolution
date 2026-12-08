@@ -17,8 +17,8 @@ Thank you for your interest in contributing to **BIOTOP / BioTopo Studio** (*Cre
 ### 2. Konfiguracja środowiska lokalnego (`.venv`)
 
 ```bash
-git clone https://github.com/<OWNER>/biotopo-studio.git
-cd biotopo-studio
+git clone https://github.com/inzbomba/BioTop-Revolution.git
+cd BioTop-Revolution
 
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
@@ -74,8 +74,8 @@ Przesyłając Pull Request, potwierdzasz, że masz prawo przekazać swój wkład
 ### 2. Local Development Setup (`.venv`)
 
 ```bash
-git clone https://github.com/<OWNER>/biotopo-studio.git
-cd biotopo-studio
+git clone https://github.com/inzbomba/BioTop-Revolution.git
+cd BioTop-Revolution
 
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
