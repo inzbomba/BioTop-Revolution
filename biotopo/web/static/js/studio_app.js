@@ -7,8 +7,9 @@ import { createProjectManager } from './projects.js';
 import { createManufacturingController } from './manufacturing.js';
 import { createMorphoLabController } from './morpho_lab.js';
 import { createAiCopilotController } from './ai_copilot.js';
-import { initTooltips, toggleTooltips, refreshTooltipLanguage } from './tooltips.js';
+import { initTooltips, toggleTooltips, refreshTooltipLanguage } from './tooltips.js?v=20261209';
 import { createRenderStudio } from './render_studio.js';
+import { createPromptDirectorController } from './prompt_director.js?v=20261209';
 
 let scene, camera, renderer, controls, mainMesh, femPreviewMesh;
 let interfacesGroup, bedGroup, splitGroup, clipPlane, gridHelper, renderStudio;
@@ -204,7 +205,7 @@ const I18N_KEY_MAP = {
   dockShowcase: ['Obrót', 'Spin'],
   dockReport: ['Karta', 'Card'],
   dockCinema: ['Kino', 'Cinema'],
-  dockRecord: ['WebM', 'WebM'],
+  dockRecord: ['HD Wideo', 'HD Video'],
   dockSnapshot: ['PNG', 'PNG'],
   welcomeBannerText: [
     '✨ Nowe w BioTop Studio: Linie Wolffa 3D, Morfogeneza 0→100%, Tryb Kino, Nawigator Kamery i Szybkie Skróty.',
@@ -268,7 +269,8 @@ const I18N_KEY_MAP = {
     'Zero manufacturing constraints (no nozzle, bed, overhang, CNC, or formwork limits). We synthesize physically optimal bone-like internal structures, hollow surface-only shells, or solid monoliths (concrete, rebar, metal — without formwork worries). Only 3D Print mode obeys today’s production realities.'
   ],
   conceptSoulLink: ['✨ Dusza Projektu', '✨ Project Soul'],
-  conceptualCoreLbl: ['Struktura Wnętrza (Preludium Technologii Przyszłości):', 'Interior Architecture (Prelude to Future Technologies):'],
+  conceptualCoreLbl: ['Struktura Wewnętrzna (Architektura Rdzenia):', 'Internal Structure (Core Architecture):'],
+  conceptGoMorphCore: ['🧬 Struktura wewnętrzna (Morfologia)', '🧬 Internal Structure (Morphology)'],
   techGapTitle: ['🌉 Luka Technologiczna (Koncepcja → Dziś)', '🌉 Technology Gap (Concept → Today)'],
   printInfillCoreLbl: ['Struktura wypełnienia w STL (zamiast kratki slicera):', 'STL Infill Architecture (instead of slicer grid):'],
   coreEffModeLbl: ['Architektura wnętrza:', 'Interior architecture:'],
@@ -368,7 +370,7 @@ const I18N_KEY_MAP = {
   btnShowcase: ['🔄 Obrotówka', '🔄 Turntable'],
   btnSpecimenReport: ['📜 Karta Okazu', '📜 Specimen Card'],
   cinemaBtn: ['🎬 Tryb Kino', '🎬 Cinema Mode'],
-  recordVideoBtn: ['🎥 Nagraj .webm', '🎥 Record .webm'],
+  recordVideoBtn: ['🎥 Nagraj HD Wideo', '🎥 Record HD Video'],
   cinemaExitBtn: ['✕ Wyjdź (Esc)', '✕ Exit (Esc)'],
   growthScrubberLbl: ['Morfogeneza', 'Morphogenesis'],
   femEigenfreqLbl: ['Drgania własne f₁ [Hz]', 'Eigenfrequency f₁ [Hz]'],
@@ -424,9 +426,19 @@ const I18N_KEY_MAP = {
   aiIntCopyUrlBtn: ['📋 Kopiuj URL', '📋 Copy URL'],
   aiIntMcpLbl: ['4. Konfiguracja serwera MCP (biotopo-studio):', '4. MCP server configuration (biotopo-studio):'],
   aiIntCopyMcpBtn: ['📋 Kopiuj JSON MCP', '📋 Copy MCP JSON'],
+  aiBackdropBtn: ['✨ AI Tło', '✨ AI Backdrop'],
 };
 
 const I18N_TEXT_PAIRS = [
+  ['✨ Auto Tło', '✨ Auto Backdrop'],
+  ['🎄 Święta', '🎄 Christmas'],
+  ['🌿 Ogród', '🌿 Garden'],
+  ['🛋️ Pokój', '🛋️ Room'],
+  ['🔬 Laboratorium', '🔬 Lab'],
+  ['🏛️ Galeria', '🏛️ Gallery'],
+  ['🌑 Studio Ciemne', '🌑 Dark Studio'],
+  ['☀️ Studio Jasne', '☀️ Light Studio'],
+  ['🖼️ Własne / AI', '🖼️ Custom / AI'],
   ['Krok 1: Charakter Konstrukcji (AI + MES)', 'Step 1: Structural Character (AI + FEM)'],
   ['Charakter bioniczny (wzór natury):', 'Bionic character (nature pattern):'],
   ['Forma konstrukcyjna:', 'Structural form:'],
@@ -991,6 +1003,9 @@ window.setLanguage = (lang) => {
   if (typeof updateCinemaHud === 'function') {
     updateCinemaHud();
   }
+  if (typeof promptDirector !== 'undefined' && promptDirector) {
+    promptDirector.refreshLanguage();
+  }
 };
 
 function init3D() {
@@ -1012,11 +1027,33 @@ function init3D() {
   controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
 
-  renderStudio = createRenderStudio({ THREE, renderer, scene, camera, controls });
+  renderStudio = createRenderStudio({
+    THREE,
+    renderer,
+    scene,
+    camera,
+    controls,
+    onBackdropChange: ({ mode, customUrl }) => {
+      const bSel = document.getElementById('renderBackdropSelect');
+      if (bSel) bSel.value = mode || 'auto';
+      const layer = document.getElementById('viewportBackdropLayer');
+      if (layer) {
+        if (customUrl) {
+          layer.style.backgroundImage = `url("${customUrl}")`;
+          layer.style.display = 'block';
+        } else {
+          layer.style.backgroundImage = '';
+          layer.style.display = 'none';
+        }
+      }
+    },
+  });
   renderStudio.applyTheme(window.currentTheme || 'dark');
   const rsState = renderStudio.getState();
   const presetSel = document.getElementById('renderPresetSelect');
   if (presetSel) presetSel.value = rsState.preset;
+  const backdropSel = document.getElementById('renderBackdropSelect');
+  if (backdropSel) backdropSel.value = rsState.backdropMode || 'auto';
   const shadowBtn = document.getElementById('btnToggleShadows');
   if (shadowBtn) shadowBtn.classList.toggle('btn-active', Boolean(rsState.shadowsEnabled));
 
@@ -1734,6 +1771,91 @@ window.setRenderPreset = (presetId) => {
   }
 };
 
+function _currentBackdropContext() {
+  const spec = currentState?.spec || {};
+  const promptEl = document.getElementById('aiPrompt');
+  return {
+    projectName: spec.project_name || '',
+    description: spec.description || '',
+    prompt: promptEl ? promptEl.value || '' : '',
+    archetype: spec.bionic?.archetype || '',
+  };
+}
+
+window.setRenderBackdrop = (backdropId) => {
+  if (!renderStudio) return;
+  renderStudio.setBackdrop(backdropId, _currentBackdropContext());
+};
+
+window.onCustomBackdropFile = (ev) => {
+  const isEn = window.currentLang === 'en';
+  const file = ev?.target?.files?.[0];
+  if (!file || !renderStudio) return;
+  const reader = new FileReader();
+  reader.onload = async () => {
+    try {
+      await renderStudio.setCustomBackdropUrl(String(reader.result || ''));
+      showAgToast(isEn ? '🖼️ Custom backdrop applied.' : '🖼️ Zastosowano własne tło sceny.', 'ok', 3000);
+    } catch (_e) {
+      showAgToast(isEn ? '⚠️ Failed to load image backdrop.' : '⚠️ Nie udało się wczytać zdjęcia tła.', 'warn', 3500);
+    }
+  };
+  reader.readAsDataURL(file);
+  if (ev?.target) ev.target.value = '';
+};
+
+window.generateAiBackdrop = async () => {
+  const isEn = window.currentLang === 'en';
+  const btn = document.getElementById('btnGenerateAiBackdrop');
+  const ctx = _currentBackdropContext();
+  if (!ctx.prompt && !ctx.projectName) {
+    showAgToast(
+      isEn ? '⚠️ Enter a prompt or load a project first.' : '⚠️ Wpisz najpierw prompt lub otwórz projekt.',
+      'warn',
+      3500
+    );
+    return false;
+  }
+  if (btn) btn.disabled = true;
+  showAgToast(
+    isEn ? '✨ Generating AI backdrop for your scene...' : '✨ Generowanie fotorealistycznego tła AI...',
+    'ok',
+    8000
+  );
+  try {
+    const resp = await apiFetch('/api/render/generate-backdrop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: ctx.prompt,
+        project_name: ctx.projectName,
+        context_hint: `${ctx.description} ${ctx.archetype}`.trim(),
+        lang: window.currentLang || 'pl',
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.data_url) {
+      const msg = data.detail || (isEn ? 'AI backdrop generation failed.' : 'Nie udało się wygenerować tła AI.');
+      showAgToast(`⚠️ ${msg}`, 'warn', 5500);
+      return false;
+    }
+    if (renderStudio) {
+      await renderStudio.setCustomBackdropUrl(data.data_url);
+    }
+    showAgToast(
+      isEn ? `✅ AI backdrop ready (${data.provider || 'AI'})` : `✅ Wygenerowano tło AI (${data.provider || 'AI'})`,
+      'ok',
+      4000
+    );
+    return true;
+  } catch (err) {
+    showAgToast(`⚠️ ${err?.message || err}`, 'warn', 5000);
+    return false;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+
 window.toggleRenderShadows = () => {
   if (!renderStudio) return;
   const cur = Boolean(renderStudio.getState().shadowsEnabled);
@@ -1917,6 +2039,12 @@ window.onPrimaryLoadDirChange = () => {
   }
 };
 
+function notifyPromptDirectorControlsChanged() {
+  if (typeof promptDirector !== 'undefined' && promptDirector && typeof promptDirector.syncFromLiveControls === 'function') {
+    promptDirector.syncFromLiveControls();
+  }
+}
+
 window.onSafetySliderInput = () => {
   const sl = document.getElementById('rngSafetyFactor');
   const valEl = document.getElementById('valSafetyFactor');
@@ -1932,6 +2060,7 @@ window.onSafetySliderInput = () => {
       }
     }
   }
+  notifyPromptDirectorControlsChanged();
 };
 
 window.switchTab = (tabId, btnEl) => {
@@ -2414,6 +2543,7 @@ window.onSpatialFreedomInput = (source = 'bionic') => {
 
 window.onBionicFlairInput = (source = 'bionic') => {
   window.syncCharacterControls(source);
+  notifyPromptDirectorControlsChanged();
 };
 
 window.activateHyperSpatialMode = () => {
@@ -2427,6 +2557,7 @@ window.activateHyperSpatialMode = () => {
   const optSelect = document.getElementById('optMethod');
   window.updateHomogenHint(pat, 'hyper_spatial', optSelect?.value);
   updateConceptMorphSummary();
+  notifyPromptDirectorControlsChanged();
   window.scheduleRebuild(false);
 };
 
@@ -2580,6 +2711,7 @@ window.onMixCheckboxesChanged = (changedEl) => {
     optSelect.value = window._autoRecommendOptMethod(targetPat, mode);
   }
   window.updateHomogenHint(targetPat, mode, optSelect?.value);
+  notifyPromptDirectorControlsChanged();
   window.scheduleRebuild(false);
 };
 
@@ -2593,7 +2725,10 @@ window.clearBioMixCheckboxes = (triggerRebuild = true) => {
   const pat = bioPat?.value || 'trabecular_bone';
   const mode = document.getElementById('constructionMode')?.value || 'solid_shell';
   window.updateHomogenHint(pat, mode, document.getElementById('optMethod')?.value);
-  if (triggerRebuild) window.scheduleRebuild(false);
+  if (triggerRebuild) {
+    notifyPromptDirectorControlsChanged();
+    window.scheduleRebuild(false);
+  }
 };
 
 window.onModeMixCheckboxesChanged = (changedEl) => {
@@ -2690,6 +2825,7 @@ window.activateAutoSupremeStrategy = () => {
   if (optSelect) optSelect.value = 'auto_supreme';
   window.syncMixCheckboxesUI([], [], []);
   window.updateHomogenHint('auto_supreme', 'auto_supreme', 'auto_supreme');
+  notifyPromptDirectorControlsChanged();
   window.scheduleRebuild(false);
 };
 
@@ -2713,6 +2849,7 @@ window.onCharacterChanged = (source = 'bionic') => {
     optSelect.value = window._autoRecommendOptMethod(pat, mode);
   }
   window.updateHomogenHint(pat, mode, optSelect?.value);
+  notifyPromptDirectorControlsChanged();
   window.scheduleRebuild(false);
 };
 
@@ -3049,6 +3186,40 @@ function buildSpecFromControls(skipDimensionRescale = false) {
   spec.bionic.bionic_flair = (rawFlSpec !== undefined && rawFlSpec !== '' && Number.isFinite(parseFloat(rawFlSpec))) ? parseFloat(rawFlSpec) : 0.55;
   spec.bionic.bio_pattern = document.getElementById('bioPattern')?.value || 'trabecular_bone';
   spec.bionic.bio_patterns_mix = window.getSelectedBioPatternsMix ? window.getSelectedBioPatternsMix() : [];
+  {
+    const existingSw = (spec.bionic.strategy_weights && typeof spec.bionic.strategy_weights === 'object')
+      ? spec.bionic.strategy_weights
+      : {};
+    const posEntries = Object.entries(existingSw).filter(([, v]) => Number(v) > 0);
+    const normalizeEntries = (entries) => {
+      const sum = entries.reduce((acc, [, v]) => acc + Number(v || 0), 0) || 1;
+      const out = {};
+      for (const [k, v] of entries) {
+        out[k] = Math.round((Number(v) / sum) * 1000) / 1000;
+      }
+      return out;
+    };
+    const mix = spec.bionic.bio_patterns_mix;
+    if (spec.bionic.bio_pattern === 'hybrid_mix') {
+      if (mix.length > 0) {
+        if (posEntries.length === mix.length && mix.every(k => Number(existingSw[k]) > 0)) {
+          spec.bionic.strategy_weights = normalizeEntries(mix.map(k => [k, existingSw[k]]));
+        } else {
+          spec.bionic.strategy_weights = normalizeEntries(mix.map(k => [k, 1]));
+        }
+      }
+    } else if (spec.bionic.bio_pattern === 'auto_supreme') {
+      if (posEntries.length >= 2) {
+        spec.bionic.strategy_weights = normalizeEntries(posEntries);
+      } else if (mix.length >= 2) {
+        spec.bionic.strategy_weights = normalizeEntries(mix.map(k => [k, 1]));
+      } else {
+        spec.bionic.strategy_weights = {};
+      }
+    } else {
+      spec.bionic.strategy_weights = { [spec.bionic.bio_pattern]: 1.0 };
+    }
+  }
   spec.bionic.volume_fraction = parseFloat(document.getElementById('rngVf').value);
   spec.bionic.cortical_shell_mm = parseFloat(document.getElementById('rngCortical').value);
   spec.bionic.trabecular_porosity = parseFloat(document.getElementById('rngPorosity').value);
@@ -3246,7 +3417,10 @@ function updateConceptMorphSummary(spec = null) {
     : `<strong>${escapeHtml(modeLbl)}</strong> • ${escapeHtml(patLbl)} • MES: ${escapeHtml(optLbl)} • Ekspresja: ${flairPct}%<br/><span style="color:var(--muted);">Tryb: ${escapeHtml(scopeLbl)}${escapeHtml(coreSuffix)}</span>`;
 }
 
-window.refreshConceptMorphSummary = () => updateConceptMorphSummary(null);
+window.refreshConceptMorphSummary = () => {
+  updateConceptMorphSummary(null);
+  notifyPromptDirectorControlsChanged();
+};
 
 function syncMurrayVascularUI() {
   const chk = document.getElementById('chkMurrayVascular');
@@ -3463,6 +3637,16 @@ function applyStateToUI(data, refitCamera = false) {
     const agProv = currentAiStatus?.providers?.find(x => x.id === 'antigravity_mcp');
     if (agProv) window.updateProviderModelNote(agProv, document.getElementById('aiModelSelect')?.value || '');
   }
+  if (renderStudio && typeof renderStudio.syncContext === 'function') {
+    const promptEl = document.getElementById('aiPrompt');
+    renderStudio.syncContext({
+      projectName: spec.project_name || '',
+      description: spec.description || '',
+      prompt: promptEl ? promptEl.value || '' : '',
+      archetype: spec.bionic?.archetype || '',
+    });
+  }
+
   window.syncBackendActivity(data);
   if (data.active_ai_job && !window.activeJobId) {
     renderJobState(data.active_ai_job);
@@ -3966,6 +4150,9 @@ function applyStateToUI(data, refitCamera = false) {
   }
   if (typeof updateCinemaHud === 'function') {
     updateCinemaHud();
+  }
+  if (typeof promptDirector !== 'undefined' && promptDirector) {
+    promptDirector.syncFromState(data);
   }
 
   // Sync references from server
@@ -4762,11 +4949,7 @@ async function runAiJobLoop(jobParams) {
           setTimeout(pollJob, 1500);
         } else {
           hideLoading();
-          const warnEl = document.getElementById('aiWarningBanner');
-          if (warnEl) {
-            warnEl.style.display = 'block';
-            warnEl.innerText = `⚠️ Błąd połączenia z serwerem AI (HTTP ${res.status}). Przerwano odpytywanie po 5 próbach.`;
-          }
+          renderCompactWarningBanner(`Błąd połączenia z serwerem AI (HTTP ${res.status}). Przerwano odpytywanie po 5 próbach.`);
           const stepEl = document.getElementById('aiJobStep');
           if (stepEl) stepEl.innerText = 'Przerwano: błąd połączenia z serwerem';
           const pill = document.getElementById('aiJobStatusPill');
@@ -4808,11 +4991,7 @@ async function runAiJobLoop(jobParams) {
         setTimeout(pollJob, 1500);
       } else {
         hideLoading();
-        const warnEl = document.getElementById('aiWarningBanner');
-        if (warnEl) {
-          warnEl.style.display = 'block';
-          warnEl.innerText = `⚠️ Błąd sieci podczas zadania AI (${e.message || e}). Przerwano odpytywanie po 5 próbach.`;
-        }
+        renderCompactWarningBanner(`Błąd sieci podczas zadania AI (${e.message || e}). Przerwano odpytywanie po 5 próbach.`);
         const stepEl = document.getElementById('aiJobStep');
         if (stepEl) stepEl.innerText = 'Przerwano: usterka sieci';
         const pill = document.getElementById('aiJobStatusPill');
@@ -5142,6 +5321,31 @@ function buildAgStepperHtml(activeStep) {
     `</div>`;
 }
 
+function renderCompactWarningBanner(text) {
+  const warnEl = document.getElementById('aiWarningBanner');
+  if (!warnEl) return;
+  const clean = String(text || '').trim();
+  if (!clean) {
+    warnEl.style.display = 'none';
+    warnEl.innerHTML = '';
+    return;
+  }
+  const isLong = clean.length > 110;
+  const summary = isLong ? clean.slice(0, 108) + '…' : clean;
+  const isEn = window.currentLang === 'en';
+  const detailsHtml = isLong
+    ? `<details class="warn-details"><summary>${isEn ? 'Details' : 'Szczegóły'}</summary><pre>${escapeHtml(clean)}</pre></details>`
+    : '';
+  warnEl.style.display = 'flex';
+  warnEl.innerHTML = `
+    <div class="warn-banner-top">
+      <span class="warn-banner-summary">⚠️ ${escapeHtml(summary)}</span>
+      <button type="button" class="warn-dismiss-btn" title="${isEn ? 'Dismiss' : 'Zamknij'}" onclick="document.getElementById('aiWarningBanner').style.display='none'">✕</button>
+    </div>
+    ${detailsHtml}
+  `;
+}
+
 function renderAntigravityTaskUI(pt, fallbackWarn = null, activeOp = null, extra = {}) {
   const warnEl = document.getElementById('aiWarningBanner');
   const cardEl = document.getElementById('antigravityTaskCard');
@@ -5156,15 +5360,7 @@ function renderAntigravityTaskUI(pt, fallbackWarn = null, activeOp = null, extra
   const mcpPillHtml = formatMcpPillHtml(mcpStatus);
 
   // Keep #aiWarningBanner strictly for real warnings/errors
-  if (warnEl) {
-    if (fallbackWarn) {
-      warnEl.style.display = 'block';
-      warnEl.innerText = '⚠️ ' + fallbackWarn;
-    } else {
-      warnEl.style.display = 'none';
-      warnEl.innerText = '';
-    }
-  }
+  renderCompactWarningBanner(fallbackWarn || '');
 
   if (!cardEl) return;
 
@@ -5411,6 +5607,7 @@ window.onMaterialChanged = () => {
   if (currentState && currentState.materials && currentState.materials[mId]) {
     updateMaterialSpecBar(currentState.materials[mId]);
   }
+  notifyPromptDirectorControlsChanged();
   scheduleRebuild();
 };
 
@@ -5874,11 +6071,7 @@ window.openInBlender = async () => {
     const d = await res.json().catch(() => ({}));
     if (!res.ok || d.status === 'error' || d.status === 'unavailable' || d.gui?.status === 'error') {
       const msg = d.message || d.detail || d.gui?.message || d.gui?.error || 'Nie udało się uruchomić Blendera 4.2 (sprawdź czy aplikacja jest zainstalowana w systemie).';
-      const warnEl = document.getElementById('aiWarningBanner');
-      if (warnEl) {
-        warnEl.style.display = 'block';
-        warnEl.innerHTML = `⚠️ <strong>Blender:</strong> ${escapeHtml(msg)}`;
-      }
+      renderCompactWarningBanner(`Blender: ${msg}`);
       alert(`Blender: ${msg}`);
     }
   } catch (err) {
@@ -5895,11 +6088,7 @@ window.openInFreeCAD = async () => {
     const d = await res.json().catch(() => ({}));
     if (!res.ok || d.status === 'error' || d.status === 'unavailable' || d.gui?.status === 'error') {
       const msg = d.message || d.detail || d.gui?.message || d.gui?.error || 'Nie udało się uruchomić FreeCAD 1.1 (sprawdź czy pakiet freecad jest zainstalowany).';
-      const warnEl = document.getElementById('aiWarningBanner');
-      if (warnEl) {
-        warnEl.style.display = 'block';
-        warnEl.innerHTML = `⚠️ <strong>FreeCAD:</strong> ${escapeHtml(msg)}`;
-      }
+      renderCompactWarningBanner(`FreeCAD: ${msg}`);
       alert(`FreeCAD: ${msg}`);
     }
   } catch (err) {
@@ -6094,39 +6283,82 @@ window.recordShowcaseVideo = async () => {
   }
 
   const canvas = renderer?.domElement || document.getElementById('viewport3d');
-  if (!canvas || typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+  if (!canvas || typeof HTMLCanvasElement.prototype.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
     showAgToast(
       isEn
-        ? '⚠️ Browser does not support WebM canvas recording (MediaRecorder/captureStream).'
-        : '⚠️ Przeglądarka nie obsługuje nagrywania WebM z canvas (MediaRecorder/captureStream).',
+        ? '⚠️ Browser does not support HD canvas recording (MediaRecorder/captureStream).'
+        : '⚠️ Przeglądarka nie obsługuje nagrywania HD z canvas (MediaRecorder/captureStream).',
       'warn',
       4500
     );
     return false;
   }
 
-  const mimeCandidates = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+  const mimeCandidates = [
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm',
+  ];
   const mimeType = typeof MediaRecorder.isTypeSupported === 'function'
     ? (mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '')
     : '';
 
   const recBtn = document.getElementById('btnRecordVideo');
   const prevAutoRotate = Boolean(controls?.autoRotate);
-  const prevAutoRotateSpeed = Number.isFinite(controls?.autoRotateSpeed) ? controls.autoRotateSpeed : 2.0;
   const prevEnableDamping = controls ? controls.enableDamping : true;
+  const prevPixelRatio = renderer ? renderer.getPixelRatio() : 1;
+  const startPos = camera ? camera.position.clone() : null;
+  const startTarget = controls ? controls.target.clone() : new THREE.Vector3(0, 0, 0);
 
   let stream = null;
-  let stopTimer = null;
+  let rafId = 0;
   showcaseRecordingActive = true;
   if (recBtn) recBtn.classList.add('btn-active');
 
-  try {
-    stream = canvas.captureStream(30);
-    const recorder = mimeType
-      ? new MediaRecorder(stream, { mimeType })
-      : new MediaRecorder(stream);
-    const chunks = [];
+  const _triggerBlobDownload = (blob, filename) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
 
+  try {
+    // Ensure crisp supersampled WebGL rendering for HD video
+    if (renderer) {
+      renderer.setPixelRatio(Math.min(Math.max(window.devicePixelRatio || 1, 2), 2));
+      renderer.render(scene, camera);
+    }
+
+    const srcW = Math.max(640, canvas.width || 1280);
+    const srcH = Math.max(360, canvas.height || 720);
+    const scale = Math.min(1, 1920 / srcW, 1080 / srcH);
+    const outW = Math.max(640, Math.floor((srcW * scale) / 2) * 2);
+    const outH = Math.max(360, Math.floor((srcH * scale) / 2) * 2);
+
+    const compCanvas = document.createElement('canvas');
+    compCanvas.width = outW;
+    compCanvas.height = outH;
+    const compCtx = compCanvas.getContext('2d');
+    if (!compCtx) {
+      throw new Error('2D composite canvas unavailable');
+    }
+
+    stream = compCanvas.captureStream(60);
+    const recOpts = mimeType
+      ? { mimeType, videoBitsPerSecond: 14_000_000 }
+      : { videoBitsPerSecond: 14_000_000 };
+    let recorder;
+    try {
+      recorder = new MediaRecorder(stream, recOpts);
+    } catch (_optErr) {
+      recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    }
+
+    const chunks = [];
     recorder.ondataavailable = (ev) => {
       if (ev?.data && ev.data.size > 0) {
         chunks.push(ev.data);
@@ -6139,56 +6371,127 @@ window.recordShowcaseVideo = async () => {
     });
 
     if (controls) {
-      controls.autoRotate = true;
-      controls.autoRotateSpeed = 3.2;
-      controls.enableDamping = true;
+      controls.autoRotate = false;
+      controls.enableDamping = false;
     }
 
     showAgToast(
       isEn
-        ? '🎥 Recording 360° showcase (5.5s, .webm)...'
-        : '🎥 Nagrywanie pokazu 360° (5,5 s, .webm)...',
+        ? `🎥 Recording HD 360° showcase (${outW}×${outH}, 60fps, 14 Mbps)...`
+        : `🎥 Nagrywanie HD 360° (${outW}×${outH}, 60fps, 14 Mbps)...`,
       'ok',
-      6000
+      8500
     );
 
+    const durationMs = 7500;
+    const zAxis = new THREE.Vector3(0, 0, 1);
+    const startOffset = startPos ? startPos.clone().sub(startTarget) : new THREE.Vector3(160, -190, 125);
+    const themeNow = window.currentTheme || 'dark';
+
+    const drawCompositeFrame = (nowMs) => {
+      if (renderStudio && typeof renderStudio.tick === 'function') {
+        renderStudio.tick(nowMs);
+      }
+      if (renderer && scene && camera) {
+        renderer.render(scene, camera);
+      }
+      if (renderStudio && typeof renderStudio.drawBackdropTo2D === 'function') {
+        renderStudio.drawBackdropTo2D(compCtx, outW, outH, { theme: themeNow });
+      } else {
+        compCtx.fillStyle = themeNow === 'light' ? '#d4e0d8' : '#091216';
+        compCtx.fillRect(0, 0, outW, outH);
+      }
+      compCtx.drawImage(canvas, 0, 0, outW, outH);
+    };
+
+    drawCompositeFrame(performance.now());
     recorder.start(250);
+
     await new Promise((resolve) => {
-      stopTimer = setTimeout(() => {
-        if (recorder.state !== 'inactive') {
-          recorder.stop();
+      const startMs = performance.now();
+      const step = (now) => {
+        const t = Math.min(1, Math.max(0, (now - startMs) / durationMs));
+        if (camera && controls) {
+          const rotOffset = startOffset.clone().applyAxisAngle(zAxis, t * Math.PI * 2);
+          camera.position.copy(startTarget).add(rotOffset);
+          controls.target.copy(startTarget);
+          controls.update();
         }
-        resolve();
-      }, 5500);
+        drawCompositeFrame(now);
+        if (t < 1) {
+          rafId = requestAnimationFrame(step);
+        } else {
+          setTimeout(() => {
+            if (recorder.state !== 'inactive') {
+              recorder.stop();
+            }
+            resolve();
+          }, 120);
+        }
+      };
+      rafId = requestAnimationFrame(step);
     });
     await stoppedPromise;
 
-    const blob = new Blob(chunks, { type: mimeType || 'video/webm' });
-    if (blob.size > 0) {
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'biotop_showcase.webm';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    const webmBlob = new Blob(chunks, { type: mimeType || 'video/webm' });
+    if (webmBlob.size === 0) {
+      showAgToast(
+        isEn ? '⚠️ Recorded video was empty.' : '⚠️ Nagrane wideo było puste.',
+        'warn',
+        4000
+      );
+      return false;
+    }
+
+    const tools = currentState?.tools || {};
+    if (tools.ffmpeg_available) {
+      showAgToast(
+        isEn ? '🎬 Encoding universal H.264 .mp4 (HD)...' : '🎬 Konwersja do uniwersalnego .mp4 (H.264 HD)...',
+        'ok',
+        10000
+      );
+      try {
+        const fd = new FormData();
+        fd.append('file', webmBlob, 'biotop_showcase.webm');
+        const convResp = await apiFetch('/api/render/convert-mp4', {
+          method: 'POST',
+          body: fd,
+        });
+        if (convResp.ok) {
+          const mp4Blob = await convResp.blob();
+          if (mp4Blob && mp4Blob.size > 0) {
+            _triggerBlobDownload(mp4Blob, 'biotop_showcase.mp4');
+            showAgToast(
+              isEn ? '✅ Saved HD biotop_showcase.mp4' : '✅ Pobrano HD biotop_showcase.mp4',
+              'ok',
+              4500
+            );
+            return true;
+          }
+        }
+      } catch (_convErr) {
+        // Fall through to HD WebM download
+      }
+    }
+
+    _triggerBlobDownload(webmBlob, 'biotop_showcase.webm');
+    const hint = tools.ffmpeg_install_hint || 'sudo apt install ffmpeg';
+    if (!tools.ffmpeg_available) {
       showAgToast(
         isEn
-          ? '✅ Saved biotop_showcase.webm'
-          : '✅ Pobrano nagranie biotop_showcase.webm',
+          ? `✅ Saved HD biotop_showcase.webm. Tip: install ffmpeg (${hint}) for automatic .mp4 export!`
+          : `✅ Pobrano HD biotop_showcase.webm. Wskazówka: zainstaluj ffmpeg (${hint}), aby automatycznie zapisywać .mp4!`,
+        'ok',
+        7000
+      );
+    } else {
+      showAgToast(
+        isEn ? '✅ Saved HD biotop_showcase.webm' : '✅ Pobrano HD biotop_showcase.webm',
         'ok',
         4500
       );
-      return true;
     }
-
-    showAgToast(
-      isEn ? '⚠️ Recorded video was empty.' : '⚠️ Nagrane wideo było puste.',
-      'warn',
-      4000
-    );
-    return false;
+    return true;
   } catch (err) {
     showAgToast(
       `${isEn ? '⚠️ Recording failed' : '⚠️ Błąd nagrywania'}: ${err?.message || err}`,
@@ -6197,10 +6500,17 @@ window.recordShowcaseVideo = async () => {
     );
     return false;
   } finally {
-    if (stopTimer) clearTimeout(stopTimer);
+    if (rafId) cancelAnimationFrame(rafId);
+    if (camera && startPos && controls) {
+      camera.position.copy(startPos);
+      controls.target.copy(startTarget);
+      controls.update();
+    }
+    if (renderer) {
+      renderer.setPixelRatio(prevPixelRatio);
+    }
     if (controls) {
       controls.autoRotate = prevAutoRotate;
-      controls.autoRotateSpeed = prevAutoRotateSpeed;
       controls.enableDamping = prevEnableDamping;
     }
     if (stream && typeof stream.getTracks === 'function') {
@@ -8766,6 +9076,34 @@ window.copyAiIntegrationField = async (elId) => {
     showAgToast(isEn ? '📋 Copied to clipboard!' : '📋 Skopiowano do schowka!');
   }
 };
+
+window.getCurrentStudioSpec = () => currentState?.spec || null;
+window.getLiveStudioSpec = () => (currentState?.spec ? buildSpecFromControls() : null);
+const promptDirector = createPromptDirectorController({
+  apiFetch,
+  applyStateToUI,
+  showLoading,
+  hideLoading,
+  getActiveProvider: () => document.getElementById('aiProviderSelect')?.value || 'heuristic_bionic',
+  getActiveModel: () => (typeof getSelectedModelName === 'function' ? getSelectedModelName() : null),
+  getLang: () => window.currentLang || 'pl',
+  getSelectedRefIds: () => (Array.isArray(selectedRefIds) ? selectedRefIds : []),
+  uploadReferenceFile,
+  captureViewportPngDataUrl: () => {
+    try {
+      const c = document.getElementById('viewport3d');
+      if (renderer && scene && camera) renderer.render(scene, camera);
+      return c ? c.toDataURL('image/png') : null;
+    } catch (_e) {
+      return null;
+    }
+  },
+  showToast: (msg) => {
+    if (typeof showAgToast === 'function') showAgToast(msg);
+  },
+});
+window.openChatImageModal = (mode) => promptDirector.openChatImageModal(mode);
+window.closeChatImageModal = () => promptDirector.closeChatImageModal();
 
 window.toggleTooltips = toggleTooltips;
 window.applyTheme(window.currentTheme);

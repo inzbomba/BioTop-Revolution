@@ -18,9 +18,12 @@ from biotopo.bridges.freecad_bridge import FreeCADBridge
 from biotopo.engine.bionic_sdf import generate_bionic_mesh
 from biotopo.models import PRESETS
 from biotopo.print3d.analyzer import analyze_3d_printability
+from biotopo.release_info import bootstrap_runtime_env
 
 
 def main() -> None:
+    repo_dir = Path(__file__).resolve().parent
+    bootstrap_runtime_env(repo_dir)
     parser = argparse.ArgumentParser(description="BioTopo Studio - AI & Biomimetic Topology Optimization")
     parser.add_argument("--host", default="127.0.0.1", help="Web UI host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8080, help="Web UI port (default: 8080)")
@@ -30,7 +33,6 @@ def main() -> None:
     parser.add_argument("--export-cad", action="store_true", help="Also build FreeCAD .FCStd/.step and Blender .blend")
     args = parser.parse_args()
 
-    repo_dir = Path(__file__).resolve().parent
     env_ws = os.getenv("BIOTOPO_WORKSPACE_DIR", "").strip()
     workspace_dir = Path(env_ws).resolve() if env_ws else repo_dir
     out_dir = workspace_dir / "workspace" / "outputs"

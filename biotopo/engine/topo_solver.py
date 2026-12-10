@@ -1999,21 +1999,35 @@ def get_character_homogenization(spec: BionicSpec) -> Dict[str, Any]:
         "auto_supreme": (0.88, 1.05, 1.30, 0.96, 0.95, "auto_supreme"),
     }
     raw_mix = list(getattr(spec.bionic, "bio_patterns_mix", []) or [])
+    raw_weights = dict(getattr(spec.bionic, "strategy_weights", {}) or {})
     active_mix = [p for p in raw_mix if p in pat_table]
+    resolved_weights: Dict[str, float] = {}
     if pattern == "hybrid_mix" or (pattern != "auto_supreme" and len(active_mix) > 1):
         if len(active_mix) == 0:
-            active_mix = ["trabecular_bone", "plant_venation", "gyroid"]
+            active_mix = [k for k in raw_weights if k in pat_table] or ["trabecular_bone", "plant_venation", "gyroid"]
+        w_pairs = [(p, float(raw_weights.get(p, 0.0))) for p in active_mix]
+        w_sum = sum(w for _, w in w_pairs if w > 0.0)
+        if w_sum > 1e-6:
+            weights = [w / w_sum if w > 0.0 else 0.0 for _, w in w_pairs]
+            # Fallback if some patterns in active_mix had 0 weight
+            if sum(weights) <= 1e-6:
+                weights = [1.0 / len(active_mix)] * len(active_mix)
+        else:
+            weights = [1.0 / len(active_mix)] * len(active_mix)
+        resolved_weights = {p: round(w, 4) for p, w in zip(active_mix, weights)}
         rows = [pat_table[p] for p in active_mix]
-        e_pat = float(np.mean([r[0] for r in rows]))
-        k_pat = float(min(np.mean([r[1] for r in rows]), 1.18))
-        ax_boost = float(np.mean([r[2] for r in rows]))
-        lat_scale = float(np.mean([r[3] for r in rows]))
-        shear_pat = float(np.mean([r[4] for r in rows]))
+        e_pat = float(sum(w * r[0] for w, r in zip(weights, rows)))
+        k_pat = float(min(sum(w * r[1] for w, r in zip(weights, rows)), 1.18))
+        ax_boost = float(sum(w * r[2] for w, r in zip(weights, rows)))
+        lat_scale = float(sum(w * r[3] for w, r in zip(weights, rows)))
+        shear_pat = float(sum(w * r[4] for w, r in zip(weights, rows)))
         rec_opt = "auto_supreme" if len(active_mix) >= 3 else "stress_constrained"
         pattern_label = f"mix({'+'.join(active_mix[:3])})"
     else:
         e_pat, k_pat, ax_boost, lat_scale, shear_pat, rec_opt = pat_table.get(pattern, pat_table["trabecular_bone"])
         pattern_label = pattern
+        if pattern in pat_table:
+            resolved_weights = {pattern: 1.0}
 
     # Determine dominant load axis so bone / venation / bamboo orthotropy aligns with physics
     spec_eff = apply_effective_load_direction(spec)
@@ -2128,6 +2142,7 @@ def get_character_homogenization(spec: BionicSpec) -> Dict[str, Any]:
         "shear_scale": round(float(np.clip(shear_s, 0.45, 1.15)), 3),
         "recommended_optimizer": rec_opt,
         "structural_label": f"{mode_label}:{pattern_label}",
+        "strategy_weights": resolved_weights,
     }
     if fft_summary is not None:
         out["fft_homogenization"] = fft_summary

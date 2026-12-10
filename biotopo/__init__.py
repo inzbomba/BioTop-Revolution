@@ -8,7 +8,9 @@ from biotopo.client import (
     BiotopoTimeoutError,
 )
 
-__version__ = "1.0.0"
+from biotopo.release_info import read_pyproject_version
+
+__version__ = read_pyproject_version()
 
 __all__ = [
     "__version__",

@@ -775,10 +775,10 @@ export const TOOLTIP_CATALOG = [
   },
   {
     selector: '#conceptualCoreSelect',
-    title: ['Struktura wnętrza (Tryb Koncepcyjny)', 'Internal Core Architecture (Conceptual)'],
+    title: ['Struktura wewnętrzna (Morfologia)', 'Internal Structure (Morphology)'],
     desc: [
-      'Wybiera budowę wnętrza w preludium technologii przyszłości: rdzeń kostny, TPMS, przegrody ptasie, pustą powłokę/rurę, FGM lub lity monolit bez szalunku.',
-      'Selects internal architecture under zero manufacturing limits: bone core, TPMS, avian septa, hollow shell/tube, FGM, or formwork-free monolith.',
+      'Wybiera architekturę wnętrza (rdzeń kostny, TPMS, przegrody ptasie, pustą powłokę/rurę, FGM lub lity monolit) bezpośrednio w Morfologii — zarówno w trybie Koncepcyjnym, jak i w bionicznej strukturze wypełnienia Druku 3D.',
+      'Selects internal core architecture (bone core, TPMS, avian septa, hollow shell/tube, FGM, or solid monolith) directly in Morphology — both for Conceptual mode and 3D Print bionic infill.',
     ],
   },
   {
@@ -891,6 +891,80 @@ export const TOOLTIP_CATALOG = [
     desc: [
       'Przecina bryłę w osi X/Y/Z, pozwalając zajrzeć do wnętrza ażuru, kanałów naczyniowych i szalunku.',
       'Slices the model along X/Y/Z to inspect internal lattice, vascular channels, and formwork.',
+    ],
+  },
+  // Prompt-First Auto-Director, Web Chat Mode & Dockable Refinement Bar
+  {
+    selector: '#chkAutoDirectorMode',
+    title: ['Auto-Parametry (ze słowa)', 'Auto-Parameters (from prompt)'],
+    desc: [
+      'Automatycznie dobiera wszystkie parametry konstrukcyjne, wymiary, materiał oraz autofuzję strategii natury na podstawie samego głównego promptu.',
+      'Automatically infers all engineering parameters, size, material, and nature strategy autofusion from your main prompt alone.',
+    ],
+  },
+  {
+    selector: '#btnModeAutoApi, #btnModeWebChat',
+    title: ['Tryb pracy AI (Auto/API vs Czat Web)', 'AI Workflow Mode (Auto/API vs Web Chat)'],
+    desc: [
+      'Przełącza między automatycznym silnikiem lokalnym/API a pracą ręczną w zwykłym oknie czatu ChatGPT / Gemini / Grok bez kluczy API.',
+      'Switches between automatic local/API generation and manual copy-paste workflow in regular ChatGPT / Gemini / Grok web chats (zero API keys).',
+    ],
+  },
+  {
+    selector: '#btnToggleWizardMode',
+    title: ['Kreator 3-krokowy / Widok Ekspercki', '3-Step Wizard / Expert View'],
+    desc: [
+      'Przełącza między prowadzonym kreatorem 3 kroków (Słowo → Strategie & AI → Model & Poprawki) a zwartym widokiem roboczym.',
+      'Switches between the guided 3-step wizard (Prompt → Strategies & AI → Model & Refinements) and compact expert workspace.',
+    ],
+  },
+  {
+    selector: '#btnAutoGenerate, #btnPreviewAutoPlan',
+    title: ['Stwórz ze słowa / Decyzje AI', 'Create from Prompt / AI Decisions'],
+    desc: [
+      '„Decyzje AI” pokazuje proponowane strategie i parametry przed budową; „Stwórz z Auto-Parametrami” od razu generuje model 3D.',
+      '"AI Decisions" previews strategy fusion & parameters; "Create with Auto-Params" builds the 3D model immediately.',
+    ],
+    tip: ['Skrót w polu promptu: Ctrl+Enter.', 'Shortcut in prompt box: Ctrl+Enter.'],
+  },
+  {
+    selector: '#aiDecisionsCard, #strategyFusionBar',
+    title: ['Decyzje AI i Autofuzja Strategii', 'AI Decisions & Strategy Autofusion'],
+    desc: [
+      'Wizualizuje udział procentowy zasad natury i matematyki (np. Kość + Gyroid + Unerwienie) oraz pozwala nadpisać dowolny parametr bez psucia reszty auto.',
+      'Visualizes the weighted blend of nature and math strategies and lets you override any parameter without breaking remaining auto settings.',
+    ],
+  },
+  {
+    selector: '#webChatModePanel, #btnWebChatCopyPacket, #webChatUniversalInput',
+    title: ['Zintegrowany Tryb Zwykłego Czatu AI', 'Unified Web Chat Mode'],
+    desc: [
+      'Obsługuje nowe modele 3D (JSON), celowane poprawki v1→v2 oraz generowanie i import obrazów (Ctrl+V) bezpośrednio z ChatGPT, Gemini lub Grok.',
+      'Supports new 3D models (JSON), targeted v1→v2 refinements, and 2D image generation/import (Ctrl+V) via ChatGPT, Gemini, or Grok.',
+    ],
+  },
+  {
+    selector: '#refinementDockCard, #btnRefDockBottom, #btnRefDockSide, #btnRefDockFloat, #btnRefDockMin',
+    title: ['Prompt Poprawek (dokowany i pływający)', 'Refinement Bar (Dockable & Floating)'],
+    desc: [
+      'Celowane poprawki zachowują pełny kontekst modelu, parametrów i historii wersji v1→v2→v3. Możesz zadokować pasek na dole, w panelu bocznym, odpiąć jako okno lub zminimalizować.',
+      'Targeted refinements preserve full model, parameter, and v1→v2→v3 history context. Dock at the bottom, right sidebar, float/resize freely, or minimize.',
+    ],
+  },
+  {
+    selector: '#moreAiToolsDetails',
+    title: ['Więcej narzędzi AI', 'More AI Tools'],
+    desc: [
+      'Rozwija dodatkowe narzędzia eksperckie: Pełna pętla AI, Galeria Wariantów A/B/C, Krytyk 4-rzutowy, Eksport JSON oraz podłączenie agenta MCP.',
+      'Expands extra expert tools: Full AI Loop, A/B/C Variants Gallery, 4-View Critic, JSON Export, and MCP Agent connection.',
+    ],
+  },
+  {
+    selector: '#btnToggleStepperBar',
+    title: ['Pasek etapów 1–4', '4-Stage Stepper Bar'],
+    desc: [
+      'Pokazuje lub chowa górny pasek kroków inżynierskich (1. Koncept → 2. Fizyka → 3. Siatka → 4. Druk), zwalniając miejsce na scenę 3D.',
+      'Shows or hides the top engineering stepper bar (1. Layout → 2. FEM → 3. Mesh → 4. Print) to give the 3D viewport more vertical space.',
     ],
   },
 ];

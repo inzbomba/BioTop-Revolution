@@ -233,3 +233,49 @@ def test_mac_linux_launcher_and_venv_failure_handling(
     assert exc_info.value.code == 1
     out = capsys.readouterr().out
     assert "python3-venv" in out and "brew install python@3.12" in out
+
+
+def test_app_icons_and_gui_installer_assets() -> None:
+    icon_dir = REPO_ROOT / "assets" / "icons"
+    for name in ("biotop.ico", "biotop.png", "biotop.icns", "biotop.svg"):
+        p = icon_dir / name
+        assert p.is_file() and p.stat().st_size > 100, f"Missing or empty icon: {p}"
+
+    install_ps1 = (REPO_ROOT / "install_windows.ps1").read_text(encoding="utf-8")
+    assert "System.Windows.Forms" in install_ps1
+    assert "biotop.ico" in install_ps1
+    assert "IconLocation" in install_ps1
+
+    mac_linux_sh = (REPO_ROOT / "start_mac_linux.sh").read_text(encoding="utf-8")
+    assert "--install-desktop" in mac_linux_sh
+    assert "biotop.icns" in mac_linux_sh and "biotop.svg" in mac_linux_sh
+    assert "BioTop Studio.app" in mac_linux_sh and "biotop-studio.desktop" in mac_linux_sh
+
+
+def test_render_video_mp4_and_ai_backdrop_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
+    import biotopo.web.app as app_mod
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    with TestClient(app) as client:
+        h = client.get("/api/health").json()
+        tools = h.get("tools", {})
+        assert "ffmpeg_available" in tools
+        assert isinstance(tools.get("ffmpeg_install_hint"), str) and "ffmpeg" in tools["ffmpeg_install_hint"]
+        assert tools.get("ai_backdrop_available") is False
+
+        r_bg = client.post(
+            "/api/render/generate-backdrop",
+            json={"prompt": "świąteczna bombka choinkowa", "project_name": "Bombka"},
+        )
+        assert r_bg.status_code == 400
+        assert "GEMINI_API_KEY" in r_bg.json()["detail"]
+
+        monkeypatch.setattr(app_mod, "get_ffmpeg_binary", lambda: None)
+        r_mp4 = client.post(
+            "/api/render/convert-mp4",
+            files={"file": ("test.webm", b"dummy", "video/webm")},
+        )
+        assert r_mp4.status_code == 503
+        assert "ffmpeg" in r_mp4.json()["detail"].lower()

@@ -86,9 +86,11 @@ BioTop Studio rozdziela swobodną optymalizację fizyczną od rygoru technologic
     start_windows.bat
     ```
     *(Jeśli w systemie brakuje Pythona `3.10–3.13`, `start_windows.bat` sam uruchomi kreator instalacji.)*
-- **macOS / Linux:**
+- **macOS / Linux (z ikoną aplikacji i skrótem):**
   ```bash
   ./start_mac_linux.sh
+  # lub dodanie samej ikony aplikacji / skrótu na Pulpicie (macOS .app / Linux .desktop):
+  ./start_mac_linux.sh --install-desktop
   # lub bezpośrednio:
   python3 start.py
   ```

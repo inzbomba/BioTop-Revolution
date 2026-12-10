@@ -9,6 +9,48 @@
 
 const PRESET_STORAGE_KEY = 'biotop_render_preset';
 const SHADOWS_STORAGE_KEY = 'biotop_render_shadows';
+const BACKDROP_STORAGE_KEY = 'biotop_render_backdrop';
+
+export const RENDER_BACKDROPS = {
+  auto: { id: 'auto', scenic: true },
+  christmas_room: { id: 'christmas_room', scenic: true },
+  garden_outdoor: { id: 'garden_outdoor', scenic: true },
+  modern_interior: { id: 'modern_interior', scenic: true },
+  engineering_lab: { id: 'engineering_lab', scenic: true },
+  art_gallery: { id: 'art_gallery', scenic: true },
+  studio_dark: { id: 'studio_dark', scenic: false },
+  studio_light: { id: 'studio_light', scenic: false },
+  custom_image: { id: 'custom_image', scenic: false },
+};
+
+export function detectBackdropFromContext({
+  projectName = '',
+  description = '',
+  prompt = '',
+  archetype = '',
+} = {}) {
+  const hay = `${projectName} ${description} ${prompt} ${archetype}`
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  if (/(bombk|choink|swiet|gwiazdk|christmas|ornament|holiday|xmas|bauble|kocioroz)/.test(hay)) {
+    return 'christmas_room';
+  }
+  if (/(altan|pergol|ogrod|park|pawilon|dom\b|house|gazebo|garden|outdoor|bench|lawk|architektur|bridge|most)/.test(hay)) {
+    return 'garden_outdoor';
+  }
+  if (/(krzes|fotel|lamp|stolik|biurk|sluchawk|pokoj|salon|chair|furniture|desk|headphone|interior|room|stool|table|meble)/.test(hay)) {
+    return 'modern_interior';
+  }
+  if (/(wspornik|dron|silnik|ramie|lotnic|mechanik|bracket|drone|engine|aerospace|cantilever|truss|robot|femur|gear)/.test(hay)) {
+    return 'engineering_lab';
+  }
+  if (/(rzez|statu|wazon|sztuk|sculpt|vase|art|gallery|museum|organic_sculpt)/.test(hay)) {
+    return 'art_gallery';
+  }
+  return 'studio_dark';
+}
 
 export const RENDER_PRESETS = {
   biolab: {
@@ -285,6 +327,155 @@ function readStoredShadows() {
   }
 }
 
+function readStoredBackdrop() {
+  try {
+    const val = localStorage.getItem(BACKDROP_STORAGE_KEY);
+    return val && RENDER_BACKDROPS[val] ? val : 'auto';
+  } catch (_e) {
+    return 'auto';
+  }
+}
+
+function drawBokehSpot(ctx, x, y, r, colorRgba) {
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0.0, colorRgba);
+  g.addColorStop(0.45, colorRgba.replace(/[\d.]+\)\s*$/, '0.35)'));
+  g.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function buildProceduralBackdropTexture(THREE, backdropId) {
+  const W = 1024;
+  const H = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const paintVertical = (stops) => {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    for (const [stop, col] of stops) g.addColorStop(stop, col);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  };
+
+  ctx.save();
+  if ('filter' in ctx) ctx.filter = 'blur(3px)';
+
+  if (backdropId === 'christmas_room') {
+    paintVertical([
+      [0.0, '#13241c'],
+      [0.32, '#1c3529'],
+      [0.54, '#241c18'],
+      [0.72, '#342218'],
+      [1.0, '#18100c'],
+    ]);
+    // Cozy warm tree glow on one side & fireplace glow on the other
+    drawBokehSpot(ctx, W * 0.28, H * 0.44, 150, 'rgba(251, 191, 36, 0.48)');
+    drawBokehSpot(ctx, W * 0.72, H * 0.48, 165, 'rgba(245, 158, 11, 0.36)');
+    drawBokehSpot(ctx, W * 0.50, H * 0.25, 140, 'rgba(254, 243, 199, 0.22)');
+    const lights = [
+      [0.14, 0.38, 18, 'rgba(253, 224, 71, 0.85)'],
+      [0.21, 0.46, 24, 'rgba(248, 113, 113, 0.75)'],
+      [0.26, 0.33, 20, 'rgba(251, 191, 36, 0.88)'],
+      [0.33, 0.49, 26, 'rgba(253, 224, 71, 0.82)'],
+      [0.39, 0.41, 17, 'rgba(52, 211, 153, 0.65)'],
+      [0.64, 0.44, 22, 'rgba(251, 191, 36, 0.78)'],
+      [0.70, 0.36, 19, 'rgba(248, 113, 113, 0.72)'],
+      [0.78, 0.46, 25, 'rgba(253, 224, 71, 0.85)'],
+      [0.86, 0.39, 18, 'rgba(251, 191, 36, 0.76)'],
+      [0.92, 0.48, 21, 'rgba(248, 113, 113, 0.68)'],
+    ];
+    for (const [fx, fy, r, col] of lights) {
+      drawBokehSpot(ctx, W * fx, H * fy, r, col);
+    }
+  } else if (backdropId === 'garden_outdoor') {
+    paintVertical([
+      [0.0, '#4f86c6'],
+      [0.34, '#8ec5e8'],
+      [0.50, '#d8ecdc'],
+      [0.56, '#4d7c4a'],
+      [0.76, '#355c35'],
+      [1.0, '#223823'],
+    ]);
+    drawBokehSpot(ctx, W * 0.25, H * 0.24, 170, 'rgba(255, 250, 224, 0.72)');
+    // Soft tree & hedge silhouettes along the horizon
+    for (let i = 0; i < 16; i += 1) {
+      const cx = (i + 0.5) * (W / 16);
+      const r = 46 + (i % 3) * 18;
+      drawBokehSpot(ctx, cx, H * 0.49, r, i % 2 === 0 ? 'rgba(34, 84, 48, 0.72)' : 'rgba(56, 112, 62, 0.65)');
+    }
+  } else if (backdropId === 'modern_interior') {
+    paintVertical([
+      [0.0, '#d8dee4'],
+      [0.26, '#c8cfd6'],
+      [0.54, '#aeb6bf'],
+      [0.64, '#7d6854'],
+      [1.0, '#46382b'],
+    ]);
+    // Soft sunlit window panels and warm interior bounce
+    ctx.fillStyle = 'rgba(255, 251, 240, 0.58)';
+    ctx.fillRect(W * 0.18, H * 0.16, W * 0.14, H * 0.34);
+    ctx.fillRect(W * 0.66, H * 0.19, W * 0.10, H * 0.30);
+    drawBokehSpot(ctx, W * 0.25, H * 0.32, 175, 'rgba(255, 248, 232, 0.52)');
+    drawBokehSpot(ctx, W * 0.71, H * 0.35, 140, 'rgba(254, 243, 199, 0.38)');
+  } else if (backdropId === 'engineering_lab') {
+    paintVertical([
+      [0.0, '#101c26'],
+      [0.35, '#192936'],
+      [0.52, '#223646'],
+      [0.68, '#141f29'],
+      [1.0, '#0a1016'],
+    ]);
+    drawBokehSpot(ctx, W * 0.24, H * 0.28, 165, 'rgba(186, 230, 253, 0.45)');
+    drawBokehSpot(ctx, W * 0.74, H * 0.32, 160, 'rgba(56, 189, 248, 0.35)');
+    drawBokehSpot(ctx, W * 0.50, H * 0.12, 190, 'rgba(240, 249, 255, 0.32)');
+  } else {
+    // art_gallery
+    paintVertical([
+      [0.0, '#2a2b2f'],
+      [0.32, '#3d3e44'],
+      [0.55, '#52525a'],
+      [0.70, '#36353a'],
+      [1.0, '#1d1d21'],
+    ]);
+    drawBokehSpot(ctx, W * 0.50, H * 0.18, 190, 'rgba(255, 247, 237, 0.50)');
+    drawBokehSpot(ctx, W * 0.22, H * 0.36, 145, 'rgba(254, 243, 199, 0.28)');
+    drawBokehSpot(ctx, W * 0.78, H * 0.36, 145, 'rgba(226, 232, 240, 0.26)');
+  }
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.mapping = THREE.EquirectangularReflectionMapping;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildEnvironmentFromEquirectTexture(THREE, renderer, eqTex) {
+  const envScene = new THREE.Scene();
+  const sphere = new THREE.Mesh(
+    new THREE.SphereGeometry(20, 32, 16),
+    new THREE.MeshBasicMaterial({ map: eqTex, side: THREE.BackSide })
+  );
+  sphere.rotation.x = Math.PI / 2;
+  envScene.add(sphere);
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const target = pmrem.fromScene(envScene, 0.04);
+  sphere.geometry.dispose();
+  sphere.material.dispose();
+  pmrem.dispose();
+  return target;
+}
+
 function createFloorGlowTexture(THREE, tintCss) {
   const size = 256;
   const canvas = document.createElement('canvas');
@@ -339,11 +530,17 @@ function buildProceduralStudioEnvironment(THREE, renderer, preset) {
   return renderTarget;
 }
 
-export function createRenderStudio({ THREE, renderer, scene, camera, controls }) {
+export function createRenderStudio({ THREE, renderer, scene, camera, controls, onBackdropChange = null }) {
   let activePresetId = readStoredPreset();
+  let activeBackdropMode = readStoredBackdrop();
+  let resolvedBackdropId = 'studio_dark';
   let shadowsEnabled = readStoredShadows();
   let activeTheme = 'dark';
   let envRenderTarget = null;
+  let backdropTex = null;
+  let customBackdropDataUrl = '';
+  let customBackdropImg = null;
+  let lastContextInfo = {};
   let camAnim = null;
 
   const lastBounds = {
@@ -351,6 +548,24 @@ export function createRenderStudio({ THREE, renderer, scene, camera, controls })
     maxDim: 240,
     floorZ: -35,
   };
+
+  // Z-up 360° sky-dome for procedural scenic backdrops
+  const backdropDomeMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    side: THREE.BackSide,
+    depthWrite: false,
+    depthTest: false,
+    fog: false,
+    toneMapped: false,
+  });
+  const backdropDome = new THREE.Mesh(new THREE.SphereGeometry(3200, 48, 24), backdropDomeMat);
+  backdropDome.rotation.x = Math.PI / 2;
+  backdropDome.renderOrder = -1000;
+  backdropDome.raycast = () => {};
+  backdropDome.castShadow = false;
+  backdropDome.receiveShadow = false;
+  backdropDome.visible = false;
+  scene.add(backdropDome);
 
   // Enable soft shadows cleanly on the shared WebGLRenderer
   renderer.shadowMap.enabled = shadowsEnabled;
@@ -497,12 +712,117 @@ export function createRenderStudio({ THREE, renderer, scene, camera, controls })
     shadowMat.opacity = activeTheme === 'light' ? preset.shadowOpacityLight : preset.shadowOpacityDark;
     updateFloorDiscTexture();
 
-    const nextEnvTarget = buildProceduralStudioEnvironment(THREE, renderer, preset);
+    const nextEnvTarget = (backdropDome.visible && backdropTex)
+      ? buildEnvironmentFromEquirectTexture(THREE, renderer, backdropTex)
+      : buildProceduralStudioEnvironment(THREE, renderer, preset);
     scene.environment = nextEnvTarget.texture;
     if (envRenderTarget) envRenderTarget.dispose();
     envRenderTarget = nextEnvTarget;
 
     return id;
+  }
+
+  function refreshBackdrop() {
+    const mode = activeBackdropMode;
+    let targetId = mode;
+    if (mode === 'auto') {
+      targetId = detectBackdropFromContext(lastContextInfo);
+      if (targetId === 'studio_dark' && activeTheme === 'light') {
+        targetId = 'studio_light';
+      }
+    }
+    if (targetId === 'custom_image' && !customBackdropImg) {
+      targetId = activeTheme === 'light' ? 'studio_light' : 'studio_dark';
+    }
+    resolvedBackdropId = targetId;
+
+    if (backdropTex) {
+      backdropTex.dispose();
+      backdropTex = null;
+    }
+
+    if (targetId === 'custom_image' && customBackdropImg) {
+      backdropDomeMat.map = null;
+      backdropDome.visible = false;
+      const preset = RENDER_PRESETS[activePresetId] || RENDER_PRESETS.biolab;
+      const nextEnvTarget = buildProceduralStudioEnvironment(THREE, renderer, preset);
+      scene.environment = nextEnvTarget.texture;
+      if (envRenderTarget) envRenderTarget.dispose();
+      envRenderTarget = nextEnvTarget;
+    } else if (
+      targetId === 'christmas_room' ||
+      targetId === 'garden_outdoor' ||
+      targetId === 'modern_interior' ||
+      targetId === 'engineering_lab' ||
+      targetId === 'art_gallery'
+    ) {
+      backdropTex = buildProceduralBackdropTexture(THREE, targetId);
+      backdropDomeMat.map = backdropTex;
+      backdropDomeMat.needsUpdate = true;
+      backdropDome.visible = true;
+      backdropDome.position.copy(camera.position);
+
+      const nextEnvTarget = buildEnvironmentFromEquirectTexture(THREE, renderer, backdropTex);
+      scene.environment = nextEnvTarget.texture;
+      if (envRenderTarget) envRenderTarget.dispose();
+      envRenderTarget = nextEnvTarget;
+    } else {
+      backdropDomeMat.map = null;
+      backdropDome.visible = false;
+      const preset = RENDER_PRESETS[activePresetId] || RENDER_PRESETS.biolab;
+      const nextEnvTarget = buildProceduralStudioEnvironment(THREE, renderer, preset);
+      scene.environment = nextEnvTarget.texture;
+      if (envRenderTarget) envRenderTarget.dispose();
+      envRenderTarget = nextEnvTarget;
+    }
+
+    if (typeof onBackdropChange === 'function') {
+      onBackdropChange({
+        mode: activeBackdropMode,
+        resolved: resolvedBackdropId,
+        customUrl: targetId === 'custom_image' ? customBackdropDataUrl : '',
+      });
+    }
+    return resolvedBackdropId;
+  }
+
+  function setBackdrop(backdropId, contextInfo = null) {
+    if (contextInfo && typeof contextInfo === 'object') {
+      lastContextInfo = { ...contextInfo };
+    }
+    const mode = RENDER_BACKDROPS[backdropId] ? backdropId : 'auto';
+    activeBackdropMode = mode;
+    if (mode !== 'custom_image') {
+      try { localStorage.setItem(BACKDROP_STORAGE_KEY, mode); } catch (_e) {}
+    }
+    return refreshBackdrop();
+  }
+
+  function syncContext(contextInfo = {}) {
+    lastContextInfo = { ...contextInfo };
+    if (activeBackdropMode === 'auto') {
+      return refreshBackdrop();
+    }
+    return resolvedBackdropId;
+  }
+
+  function setCustomBackdropUrl(dataUrl) {
+    return new Promise((resolve, reject) => {
+      if (!dataUrl) {
+        reject(new Error('Empty backdrop URL'));
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        customBackdropImg = img;
+        customBackdropDataUrl = String(dataUrl);
+        activeBackdropMode = 'custom_image';
+        const resolved = refreshBackdrop();
+        resolve(resolved);
+      };
+      img.onerror = () => reject(new Error('Failed to load backdrop image'));
+      img.src = String(dataUrl);
+    });
   }
 
   function setShadowsEnabled(enabled) {
@@ -521,6 +841,9 @@ export function createRenderStudio({ THREE, renderer, scene, camera, controls })
     hemiLight.groundColor.setHex(activeTheme === 'light' ? preset.hemi.groundLight : preset.hemi.groundDark);
     shadowMat.opacity = activeTheme === 'light' ? preset.shadowOpacityLight : preset.shadowOpacityDark;
     updateFloorDiscTexture();
+    if (activeBackdropMode === 'auto') {
+      refreshBackdrop();
+    }
   }
 
   function buildMaterial({
@@ -626,6 +949,9 @@ export function createRenderStudio({ THREE, renderer, scene, camera, controls })
   }
 
   function tick(nowMs = performance.now()) {
+    if (backdropDome.visible) {
+      backdropDome.position.copy(camera.position);
+    }
     if (!camAnim) return;
     const elapsed = Math.max(0, nowMs - camAnim.startMs);
     const t = Math.min(1, elapsed / camAnim.durationMs);
@@ -637,21 +963,23 @@ export function createRenderStudio({ THREE, renderer, scene, camera, controls })
     }
   }
 
-  function captureStudioPng({ filename = 'biotop_render.png', theme = activeTheme } = {}) {
-    renderer.render(scene, camera);
-    const src = renderer.domElement;
-    if (!src || src.width === 0 || src.height === 0) return false;
+  function drawBackdropTo2D(ctx, width, height, { theme = activeTheme } = {}) {
+    if (!ctx || width <= 0 || height <= 0) return;
 
-    const out = document.createElement('canvas');
-    out.width = src.width;
-    out.height = src.height;
-    const ctx = out.getContext('2d');
-    if (!ctx) return false;
+    if (resolvedBackdropId === 'custom_image' && customBackdropImg && customBackdropImg.width > 0) {
+      const iw = customBackdropImg.width;
+      const ih = customBackdropImg.height;
+      const scale = Math.max(width / iw, height / ih);
+      const dw = iw * scale;
+      const dh = ih * scale;
+      ctx.drawImage(customBackdropImg, (width - dw) * 0.5, (height - dh) * 0.5, dw, dh);
+      return;
+    }
 
-    const isLight = theme === 'light';
-    const cx = out.width * 0.5;
-    const cy = out.height * 0.42;
-    const rad = Math.max(out.width, out.height) * 0.72;
+    const isLight = resolvedBackdropId === 'studio_light' || (resolvedBackdropId !== 'studio_dark' && theme === 'light');
+    const cx = width * 0.5;
+    const cy = height * 0.42;
+    const rad = Math.max(width, height) * 0.72;
     const bgGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
     if (isLight) {
       bgGrad.addColorStop(0.0, '#e8efea');
@@ -663,15 +991,32 @@ export function createRenderStudio({ THREE, renderer, scene, camera, controls })
       bgGrad.addColorStop(1.0, '#060a0d');
     }
     ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.fillRect(0, 0, width, height);
 
-    // Subtle studio halo matching the viewport backdrop
-    const halo = ctx.createRadialGradient(cx, out.height * 0.45, 0, cx, out.height * 0.45, rad * 0.58);
-    halo.addColorStop(0.0, isLight ? 'rgba(5, 150, 105, 0.12)' : 'rgba(16, 185, 129, 0.14)');
-    halo.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = halo;
-    ctx.fillRect(0, 0, out.width, out.height);
+    if (!backdropDome.visible) {
+      const halo = ctx.createRadialGradient(cx, height * 0.45, 0, cx, height * 0.45, rad * 0.58);
+      halo.addColorStop(0.0, isLight ? 'rgba(5, 150, 105, 0.12)' : 'rgba(16, 185, 129, 0.14)');
+      halo.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = halo;
+      ctx.fillRect(0, 0, width, height);
+    }
+  }
 
+  function captureStudioPng({ filename = 'biotop_render.png', theme = activeTheme } = {}) {
+    if (backdropDome.visible) {
+      backdropDome.position.copy(camera.position);
+    }
+    renderer.render(scene, camera);
+    const src = renderer.domElement;
+    if (!src || src.width === 0 || src.height === 0) return false;
+
+    const out = document.createElement('canvas');
+    out.width = src.width;
+    out.height = src.height;
+    const ctx = out.getContext('2d');
+    if (!ctx) return false;
+
+    drawBackdropTo2D(ctx, out.width, out.height, { theme });
     ctx.drawImage(src, 0, 0);
 
     const dataUrl = out.toDataURL('image/png');
@@ -687,6 +1032,8 @@ export function createRenderStudio({ THREE, renderer, scene, camera, controls })
   function getState() {
     return {
       preset: activePresetId,
+      backdropMode: activeBackdropMode,
+      resolvedBackdrop: resolvedBackdropId,
       shadowsEnabled,
       theme: activeTheme,
     };
@@ -701,6 +1048,12 @@ export function createRenderStudio({ THREE, renderer, scene, camera, controls })
       envRenderTarget.dispose();
       envRenderTarget = null;
     }
+    if (backdropTex) {
+      backdropTex.dispose();
+      backdropTex = null;
+    }
+    backdropDome.geometry.dispose();
+    backdropDomeMat.dispose();
     groundShadowMesh.geometry.dispose();
     shadowMat.dispose();
     floorDiscMesh.geometry.dispose();
@@ -708,12 +1061,17 @@ export function createRenderStudio({ THREE, renderer, scene, camera, controls })
     floorDiscMat.dispose();
   }
 
-  // Initialize preset and bounds on creation
+  // Initialize preset, backdrop, and bounds on creation
   applyPreset(activePresetId);
+  refreshBackdrop();
   syncBounds(null, -35);
 
   return {
     applyPreset,
+    setBackdrop,
+    syncContext,
+    setCustomBackdropUrl,
+    drawBackdropTo2D,
     setShadowsEnabled,
     applyTheme,
     syncBounds,

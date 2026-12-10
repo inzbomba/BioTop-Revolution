@@ -50,9 +50,11 @@ Bionic 3D engineering environment combining dual-scale **Hex8 FEM** topology opt
     start_windows.bat
     ```
     *(If no compatible Python `3.10–3.13` is found, `start_windows.bat` automatically launches the guided installer.)*
-- **macOS / Linux:**
+- **macOS / Linux (with app icon & launcher shortcut):**
   ```bash
   ./start_mac_linux.sh
+  # or install just the app icon / Desktop launcher (macOS .app / Linux .desktop):
+  ./start_mac_linux.sh --install-desktop
   # or directly:
   python3 start.py
   ```

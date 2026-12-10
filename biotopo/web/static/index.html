@@ -13,7 +13,7 @@
       }
     }
   </script>
-  <link rel="stylesheet" href="/static/css/studio.css" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=20261209b" />
 </head>
 <body>
   <header>
@@ -96,6 +96,7 @@
         <button type="button" class="scope-opt active" id="btnScopeConceptual" data-scope="conceptual" onclick="setDesignScope('conceptual')" title="Preludium technologii przyszłości — zero ograniczeń technologii produkcji (struktury wewnętrzne jak kość, pusta powłoka lub lity monolit bez szalunku)" data-i18n="scopeConceptual">🌌 Tryb Koncepcyjny</button>
         <button type="button" class="scope-opt" id="btnScopePrint3d" data-scope="print_3d" onclick="setDesignScope('print_3d')" title="Aktywuje profile drukarek, audyt ścianek, ażur STL, szalunek i podział pod stół" data-i18n="scopePrint3d">🖨️ Druk 3D / Szalunek</button>
       </div>
+      <button type="button" class="btn btn-sm" id="btnToggleStepperBar" title="Pokaż / ukryj górny pasek etapów 1–4">🪜 Etapy 1–4</button>
       <button type="button" class="btn btn-sm btn-active btn-sidebar-toggle" id="btnToggleRightSidebar" onclick="toggleSidebarPanel('right')" title="Zwiń / Rozwiń prawy panel diagnostyki (])" aria-pressed="true">◨</button>
     </div>
   </div>
@@ -151,54 +152,192 @@
         <button class="tab-btn" onclick="switchTab('tabInspiration', this)" data-i18n="tabInspiration">💡 Idea</button>
       </div>
 
-      <!-- TAB 1: CONCEPT, DIMENSIONS, PRESETS & AI -->
+      <!-- TAB 1: PROMPT-FIRST AUTO-DIRECTOR, ASSISTANT, STRATEGIES & TECHNICAL DETAILS -->
       <div id="tabAI" class="tab-content active">
-        <div class="card">
-          <div class="card-title">
-            <span>Etap 1: Wymiary & Gabaryty (mm)</span>
-            <span class="status-pill" id="bedFitMiniBadge">Stół OK</span>
+        <div id="directorModeBar" class="director-mode-bar">
+          <div class="director-top-row">
+            <label class="director-auto-toggle" title="AI automatycznie dobiera wszystkie parametry i autofuzję strategii z głównego promptu">
+              <input type="checkbox" id="chkAutoDirectorMode" checked />
+              <span>✨ Auto-Parametry (ze słowa)</span>
+            </label>
+            <button type="button" id="btnToggleWizardMode" class="btn btn-sm wizard-toggle-btn" title="Przełącz między kreatorem 3-krokowym a widokiem eksperckim">🧭 Kreator 3-krokowy</button>
           </div>
-          <div class="dim-grid">
-            <div>
-              <label><span>X (mm)</span></label>
-              <input type="number" id="inpDimX" min="20" max="20000" step="5" value="150" onchange="onDimensionsInputChange()" />
-            </div>
-            <div>
-              <label><span>Y (mm)</span></label>
-              <input type="number" id="inpDimY" min="20" max="20000" step="5" value="100" onchange="onDimensionsInputChange()" />
-            </div>
-            <div>
-              <label><span>Z (mm)</span></label>
-              <input type="number" id="inpDimZ" min="20" max="20000" step="5" value="62" onchange="onDimensionsInputChange()" />
-            </div>
-          </div>
-          <div class="scale-pills">
-            <button class="btn btn-sm" onclick="rescaleByFactor(0.5)">×0.5</button>
-            <button class="btn btn-sm" onclick="rescaleByFactor(1.5)">×1.5</button>
-            <button class="btn btn-sm" onclick="rescaleByFactor(2.0)">×2.0</button>
-            <button class="btn btn-sm" onclick="rescaleByFactor(3.0)">×3.0</button>
-          </div>
-          <label style="margin:2px 0 0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;">
-            <input type="checkbox" id="chkKeepBolts" checked /> Zachowaj średnice otworów (M4–M10)
-          </label>
-          <button class="btn btn-primary btn-sm" style="justify-content:center;" onclick="applyDimensionsStage1()">
-            📐 Zastosuj Wymiary & Pokaż Szkic (Etap 1)
-          </button>
-        </div>
-
-        <div class="card">
-          <div class="card-title">
-            <span>Aktywna Morfologia & Strategia</span>
-            <button type="button" class="btn btn-sm" onclick="switchTab('tabBionic')">🧬 Zmień</button>
-          </div>
-          <div class="concept-morph-summary">
-            <div id="conceptMorphSummaryText">Ładowanie charakteru konstrukcji...</div>
-            <div id="leadHomogenHint" style="font-size:0.7rem; color:var(--info-text);">Homogenizacja: Kość gąbczasta • Prawo Wolffa</div>
+          <div class="ai-mode-switcher" role="group" aria-label="Tryb pracy AI">
+            <button type="button" id="btnModeAutoApi" class="ai-mode-pill active" title="Automatyczne generowanie lokalne lub przez wybrane API AI">⚡ Auto / API</button>
+            <button type="button" id="btnModeWebChat" class="ai-mode-pill" title="Praca przez zwykłe okno czatu ChatGPT / Gemini / Grok bez kluczy API (obsługuje też poprawki i obrazy)">💬 Zwykły Czat AI</button>
           </div>
         </div>
 
-        <details id="assistCard" class="card assist-card">
-          <summary id="assistSummary">💬 Asystent parametrów (AI)</summary>
+        <div id="wizardStepperWrap" class="wizard-stepper-wrap" style="display:none;">
+          <button type="button" class="wiz-step-pill active" data-step="1">1. Słowo</button>
+          <span class="wiz-arrow">→</span>
+          <button type="button" class="wiz-step-pill" data-step="2">2. Strategie & AI</button>
+          <span class="wiz-arrow">→</span>
+          <button type="button" class="wiz-step-pill" data-step="3">3. Model & Poprawki</button>
+        </div>
+
+        <!-- 1. MAIN PROMPT HERO CARD -->
+        <div id="mainPromptHeroCard" class="card prompt-hero-card">
+          <div class="card-title">
+            <span>🌱 Stwarzanie ze słowa (Główny Prompt)</span>
+            <span class="status-pill" id="providerBadge">Auto-Reżyser</span>
+          </div>
+
+          <div class="prompt-hero-subtitle">
+            Opisz obiekt, funkcję lub metaforę natury i matematyki — AI automatycznie dobierze autofuzję strategii oraz komplet parametrów.
+          </div>
+
+          <div>
+            <textarea id="aiPromptInput" rows="3" placeholder="Wpisz dowolny przedmiot lub konstrukcję (Ctrl+Enter aby wygenerować), np.:&#10;• Rzeźbiarski wazon kielichowy łączący spiralę Nautilusa i Gyroid TPMS&#10;• Geometryczna podstawka z kratownicy Voronoi do druku 3D z PETG&#10;• Organiczna lampka / osłona stołowa o płynnych żebrach koralowca"></textarea>
+          </div>
+
+          <div class="prompt-hero-actions api-only-control">
+            <button type="button" class="btn btn-primary prompt-gen-btn" id="btnAutoGenerate" title="Automatycznie dobiera autofuzję strategii i parametry oraz buduje model 3D (Ctrl+Enter)">✨ Stwórz z Auto-Parametrami <span class="kbd-hint">Ctrl+↵</span></button>
+            <button type="button" class="btn btn-sm" id="btnPreviewAutoPlan" title="Pokaż proponowane przez AI strategie natury i parametry przed budową geometrii">🧠 Decyzje AI</button>
+          </div>
+
+          <!-- UNIFIED WEB CHAT MODE PANEL (ChatGPT / Gemini / Grok — Zero API Keys) -->
+          <div id="webChatModePanel" class="webchat-mode-panel" style="display:none;">
+            <div class="webchat-head-note">💬 Praca przez zwykłe okno czatu (bez kluczy API). Tryby API są wygaszone.</div>
+            <div class="webchat-type-tabs">
+              <button type="button" id="btnWcTypeNew3d" class="btn btn-sm active">🆕 Nowy 3D</button>
+              <button type="button" id="btnWcTypeRefine3d" class="btn btn-sm">🔧 Poprawka v1→v2</button>
+              <button type="button" id="btnWcTypeImage" class="btn btn-sm">🖼️ Obraz / Render</button>
+            </div>
+
+            <div id="webChatImageTools" class="webchat-image-tools" style="display:none;">
+              <div class="webchat-img-submodes">
+                <button type="button" id="btnWcImgConcept" class="btn btn-sm active">🎨 Koncept 2D → 3D</button>
+                <button type="button" id="btnWcImgRender3d" class="btn btn-sm">📸 Render 3D</button>
+              </div>
+              <div id="webChatStyleChips" class="chat-img-style-chips"></div>
+              <div id="webChat3dCopyRow" style="display:none; gap:6px; flex-wrap:wrap;">
+                <button type="button" id="btnWcCopy3dPng" class="btn btn-sm">📋 Kopiuj obraz 3D</button>
+                <button type="button" id="btnWcDownload3dPng" class="btn btn-sm">⬇️ Pobierz PNG 3D</button>
+              </div>
+            </div>
+
+            <div class="webchat-send-row">
+              <button type="button" id="btnWebChatCopyPacket" class="btn btn-primary btn-sm" style="flex:1; justify-content:center;">📋 Kopiuj pakiet dla czatu</button>
+              <button type="button" id="btnWcOpenChatGpt" class="btn btn-sm">ChatGPT</button>
+              <button type="button" id="btnWcOpenGemini" class="btn btn-sm">Gemini</button>
+              <button type="button" id="btnWcOpenGrok" class="btn btn-sm">Grok</button>
+            </div>
+
+            <div id="webChatDropWrap" class="webchat-drop-wrap">
+              <textarea id="webChatUniversalInput" rows="3" placeholder="Wklej odpowiedź z czatu: JSON modelu/poprawki LUB obrazek (Ctrl+V) albo kliknij poniżej aby wybrać plik..."></textarea>
+              <input type="file" id="webChatFileInput" accept="image/*" style="display:none;" />
+              <div id="webChatImgPreviewWrap" class="webchat-img-preview-wrap" style="display:none;">
+                <img id="webChatImgPreview" alt="Wklejony obraz z czatu" />
+                <span id="webChatImgPreviewLabel" style="font-size:0.7rem; color:var(--accent);">Obraz dołączony jako referencja 3D</span>
+              </div>
+              <div class="webchat-apply-row">
+                <button type="button" id="btnWebChatPickFile" class="btn btn-sm">🖼️ Wczytaj obraz</button>
+                <button type="button" id="btnWebChatApplyReply" class="btn btn-primary btn-sm" style="flex:1; justify-content:center;">🚀 Zastosuj odpowiedź z czatu</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="seeds-section">
+            <div class="seeds-label">Ziarna inspiracji (bioniczno-matematyczne):</div>
+            <div id="inspirationSeedsWrap" class="seeds-wrap"></div>
+          </div>
+
+          <div class="recipes-section">
+            <div class="seeds-label">Zapisane receptury / fuzje:</div>
+            <div id="savedRecipesList" class="recipes-list"></div>
+          </div>
+
+          <div class="chip-wrap" style="display:none;">
+            <span class="chip" onclick="useSamplePrompt('Ażurowy wspornik kratownicowy Voronoi i szkielet z karbonu PA12-CF na 500 N')">🕸️ Ażurowy Voronoi</span>
+            <span class="chip" onclick="useSamplePrompt('Ergonomiczna drapaczka do pleców z bambusowym trzonkiem i pazurami z PETG')">🖐️ Drapaczka</span>
+            <span class="chip" onclick="useSamplePrompt('Bioniczny dom jednopokojowy z łazienką, drzwiami łukowymi i żebrami liścia Wiktorii')">🏡 Dom bioniczny</span>
+            <span class="chip" onclick="useSamplePrompt('Ultralekki szkieletowy wspornik z tytanu Ti64 pod obciążenie 600 N')">🦴 Szkielet Ti64</span>
+          </div>
+
+          <div class="warn-banner" id="aiWarningBanner"></div>
+
+          <details id="moreAiToolsDetails" class="more-ai-tools-details">
+            <summary>🧰 Więcej narzędzi AI (Warianty, Krytyk, Pętla, Obraz, MCP)</summary>
+            <div class="more-ai-tools-body">
+              <div class="secondary-ai-actions">
+                <button class="btn btn-sm api-only-control" id="btnAiNew" style="justify-content:center;" onclick="generateWithAI(false)">⚙️ Pełna Pętla AI</button>
+                <button class="btn btn-sm api-only-control" id="btnAiRefine" style="justify-content:center;" onclick="generateWithAI(true)">🔧 Zmień Obecny</button>
+                <button class="btn btn-sm" style="justify-content:center; border-color:#a855f7; color:var(--purple-text);" onclick="openVariantsModal()">🎨 Warianty A/B/C</button>
+                <button class="btn btn-sm" id="btnOpenChatImageFromPrompt" style="justify-content:center; border-color:rgba(16,185,129,0.5); color:var(--accent);" onclick="openChatImageModal('concept')">🖼️ Obraz z Czatu AI</button>
+              </div>
+              <div style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:6px;">
+                <button type="button" class="btn btn-sm api-only-control" id="btnCritiqueCurrent" style="justify-content:center;" onclick="runCurrentModelCritique()">🧐 Krytyk</button>
+                <button type="button" class="btn btn-sm" style="justify-content:center;" onclick="openSubscriptionModal()">📋 JSON</button>
+                <button type="button" class="btn btn-sm" id="btnTabAiConnect" style="justify-content:center; border-color:rgba(56,189,248,0.45); color:var(--highlight-blue);" onclick="openAiIntegrationModal()" data-i18n="aiConnectTabBtn">🤖 Podłącz AI</button>
+              </div>
+            </div>
+          </details>
+          <div id="aiCritiqueResultCard" class="ai-critique-card" style="display:none;"></div>
+          <div id="antigravityTaskCard" class="ag-task-card" style="display:none;" role="status" aria-live="polite"></div>
+        </div>
+
+        <!-- 2. COMPACT AI DECISIONS & NATURE STRATEGY AUTOFUSION CARD -->
+        <div id="aiDecisionsCard" class="card ai-decisions-card">
+          <div class="card-title">
+            <span>🧬 Decyzje AI &amp; Autofuzja Strategii Natury</span>
+            <span class="status-pill" id="aiDecisionsStatusPill">Auto</span>
+          </div>
+
+          <div class="fusion-header-row">
+            <span id="aiBalanceLabel" class="ai-balance-label">Organiczność · Matematyka</span>
+            <button type="button" class="btn btn-sm" onclick="switchTab('tabBionic')">🎛️ Edytuj w Bionice</button>
+          </div>
+
+          <div id="strategyFusionBar" class="strategy-fusion-bar" aria-label="Proporcje autofuzji strategii natury"></div>
+          <div id="strategyFusionPills" class="strategy-fusion-pills"></div>
+
+          <div id="aiDecisionParamChips" class="ai-decision-param-chips"></div>
+          <div id="aiDecisionRationale" class="ai-decision-rationale"></div>
+
+          <div id="generationStagesStrip" class="generation-stages-strip" style="display:none;"></div>
+
+          <details id="aiOverridesDetails" class="ai-overrides-details">
+            <summary>🎚️ Rozwiń i nadpisz ręcznie wybrane parametry (bez psucia reszty auto)</summary>
+            <div class="ai-overrides-body">
+              <div class="ov-grid">
+                <div>
+                  <label for="ovMaterialSelect">Materiał:</label>
+                  <select id="ovMaterialSelect"></select>
+                </div>
+                <div>
+                  <label for="ovScopeSelect">Tryb projektu:</label>
+                  <select id="ovScopeSelect">
+                    <option value="conceptual">Koncepcyjny (Zero-Bias)</option>
+                    <option value="print_3d">Druk 3D (DfAM)</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="ovFlairRange">Polot bioniczny: <strong id="ovFlairVal">0.55</strong></label>
+                  <input type="range" id="ovFlairRange" min="0" max="1" step="0.05" value="0.55" />
+                </div>
+                <div>
+                  <label for="ovSfRange">Wsp. bezpieczeństwa (SF): <strong id="ovSfVal">2.0</strong></label>
+                  <input type="range" id="ovSfRange" min="1.0" max="5.0" step="0.1" value="2.0" />
+                </div>
+              </div>
+              <div class="ov-weights-title">Proporcje autofuzji strategii natury:</div>
+              <div id="ovStrategySliders" class="ov-strategy-sliders"></div>
+              <div style="display:flex; justify-content:flex-end;">
+                <button type="button" id="btnResetAutoOverrides" class="btn btn-sm">↺ Przywróć pełne Auto</button>
+              </div>
+            </div>
+          </details>
+
+          <div class="decisions-actions-row">
+            <button type="button" id="btnCardAutoGenerate" class="btn btn-primary btn-sm" style="flex:1; justify-content:center;">🚀 Generuj z tym planem</button>
+            <button type="button" id="btnSaveRecipe" class="btn btn-sm">💾 Zapisz recepturę</button>
+          </div>
+        </div>
+
+        <!-- 3. EXPOSED BIONIC & MATHEMATICAL ASSISTANT -->
+        <details id="assistCard" class="card assist-card" open>
+          <summary id="assistSummary">💬 Asystent Stwarzania (metafory biologiczne i matematyczne)</summary>
           <div class="assist-body">
             <div class="assist-engine-grid">
               <div>
@@ -236,7 +375,7 @@
             </label>
 
             <div class="assist-input-row">
-              <textarea id="assistInput" placeholder="Opisz część, wymiary, obciążenie lub materiał..." onkeydown="onAssistInputKeydown(event)"></textarea>
+              <textarea id="assistInput" placeholder="Doprecyzuj intencję, metafory biologiczne i matematyczne, wymiary lub materiał..." onkeydown="onAssistInputKeydown(event)"></textarea>
               <button type="button" id="assistSendBtn" class="btn btn-primary btn-sm" onclick="sendAssistMessage()">Wyślij</button>
             </div>
 
@@ -276,99 +415,134 @@
           </div>
         </details>
 
-        <div class="card">
-          <div class="card-title">
-            <span>Opisz co chcesz zaprojektować (AI)</span>
-            <span class="status-pill" id="providerBadge">Gotowy</span>
-          </div>
-
-          <div>
-            <label>Silnik AI (Abonamenty, Antigravity MCP lub lokalny):</label>
-            <select id="aiProviderSelect" onchange="onProviderChange()"></select>
-          </div>
-
-          <div id="aiModelWrap">
-            <div style="display:grid; grid-template-columns: 1.35fr 1fr; gap:6px;">
+        <!-- 4. COLLAPSED BY DEFAULT: ADVANCED TECHNICAL PARAMETERS (AUTO) -->
+        <details id="advancedTechParamsDetails" class="card advanced-tech-details">
+          <summary>⚙️ Parametry szczegółowe (auto) — silnik AI, wymiary, referencje, presety</summary>
+          <div class="advanced-tech-body">
+            <div class="card-subblock">
+              <div class="card-title">
+                <span>Silnik AI &amp; Tryb Pętli</span>
+              </div>
               <div>
-                <label>Model AI:</label>
-                <select id="aiModelSelect" onchange="onModelChange()"></select>
+                <label>Silnik AI (Abonamenty, Antigravity MCP lub lokalny):</label>
+                <select id="aiProviderSelect" onchange="onProviderChange()"></select>
               </div>
-              <div id="aiEffortWrap">
-                <label>Myślenie / Effort:</label>
-                <select id="aiEffortSelect"></select>
+
+              <div id="aiModelWrap">
+                <div style="display:grid; grid-template-columns: 1.35fr 1fr; gap:6px;">
+                  <div>
+                    <label>Model AI:</label>
+                    <select id="aiModelSelect" onchange="onModelChange()"></select>
+                  </div>
+                  <div id="aiEffortWrap">
+                    <label>Myślenie / Effort:</label>
+                    <select id="aiEffortSelect"></select>
+                  </div>
+                </div>
+                <input type="text" id="aiCustomModelInput" data-i18n-placeholder="aiCustomModelPlaceholder" placeholder="Własne ID modelu (opcjonalnie)" style="display:none; margin-top:5px; font-size:0.75rem; padding:4px 8px;" />
+                <div id="aiProviderNote" class="ai-note-box" style="display:none; margin-top:5px;"></div>
+                <select id="ollamaModelSelect" style="display:none;"></select>
+              </div>
+
+              <div>
+                <label>Zdjęcia &amp; Wideo Referencyjne:</label>
+                <div id="refDropZone" class="ref-drop-zone">
+                  <span>📷 Przeciągnij zdjęcia/wideo, kliknij lub wklej (Ctrl+V)</span>
+                  <input type="file" id="refFileInput" multiple accept="image/*,video/*" style="display:none;" />
+                </div>
+                <div id="refThumbWrap" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;"></div>
+                <div id="recentRefsWrap" style="display:none; margin-top:6px;">
+                  <div style="font-size:0.69rem; color:var(--muted); margin-bottom:3px;">Ostatnie referencje:</div>
+                  <div id="recentRefsList" class="chip-wrap"></div>
+                </div>
+              </div>
+
+              <div style="display:flex; flex-direction:column; gap:6px; margin-top:2px;">
+                <label style="cursor:pointer; display:flex; align-items:center; gap:6px; font-weight:600; color:var(--text); margin-bottom:0;">
+                  <input type="checkbox" id="chkIterativeMode" checked onchange="onIterativeModeToggle()" />
+                  <span>🔄 Praca etapowa w pętli (Wytwórz → Oceń → Popraw)</span>
+                </label>
+
+                <div id="iterOptionsWrap" style="background:var(--card-elevated); border:1px solid var(--border); border-radius:8px; padding:9px; display:flex; flex-direction:column; gap:7px;">
+                  <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <label style="margin:0;">Liczba iteracji pętli:</label>
+                    <span id="valAiIters" style="font-weight:700; color:var(--accent); font-size:0.77rem;">3 iter.</span>
+                  </div>
+                  <input type="range" id="rngAiIters" min="1" max="8" value="3" oninput="document.getElementById('valAiIters').innerText = this.value + ' iter.'" />
+                  <label style="cursor:pointer; display:flex; align-items:center; gap:6px; margin:0; font-size:0.73rem;">
+                    <input type="checkbox" id="chkForceFullIters" checked />
+                    <span>Wymuś pełne N iteracji</span>
+                  </label>
+                  <div>
+                    <label style="margin-bottom:2px;">Rola Krytyka (Multi-Agent):</label>
+                    <select id="aiCriticSelect" style="font-size:0.75rem; padding:4px 7px;" onchange="onCriticSelectChange()">
+                      <option value="same">Ten sam model co Budowniczy / Automatyczny</option>
+                    </select>
+                    <input type="text" id="aiCustomCriticInput" data-i18n-placeholder="aiCustomCriticPlaceholder" placeholder="np. claude_cli::fable" style="display:none; margin-top:5px; font-size:0.74rem; padding:4px 7px;" />
+                    <div id="aiCriticNote" class="ai-note-box" style="display:none; margin-top:5px;"></div>
+                  </div>
+                </div>
               </div>
             </div>
-            <input type="text" id="aiCustomModelInput" data-i18n-placeholder="aiCustomModelPlaceholder" placeholder="Własne ID modelu (opcjonalnie)" style="display:none; margin-top:5px; font-size:0.75rem; padding:4px 8px;" />
-            <div id="aiProviderNote" class="ai-note-box" style="display:none; margin-top:5px;"></div>
-            <select id="ollamaModelSelect" style="display:none;"></select>
-          </div>
 
-          <div>
-            <textarea id="aiPromptInput" placeholder="Wpisz dowolny przedmiot lub konstrukcję, np.:&#10;• Ergonomiczna drapaczka do pleców z oczkiem&#10;• Wspornik tytanowy na 500 N pod grawitacją 2g&#10;• Szalunek z pianką PU i otworem pod pistolet"></textarea>
-          </div>
-
-          <div class="chip-wrap">
-            <span class="chip" onclick="useSamplePrompt('Ażurowy wspornik kratownicowy Voronoi i szkielet z karbonu PA12-CF na 500 N')">🕸️ Ażurowy Voronoi</span>
-            <span class="chip" onclick="useSamplePrompt('Ergonomiczna drapaczka do pleców z bambusowym trzonkiem i pazurami z PETG')">🖐️ Drapaczka</span>
-            <span class="chip" onclick="useSamplePrompt('Bioniczny dom jednopokojowy z łazienką, drzwiami łukowymi i żebrami liścia Wiktorii')">🏡 Dom bioniczny</span>
-            <span class="chip" onclick="useSamplePrompt('Ultralekki szkieletowy wspornik z tytanu Ti64 pod obciążenie 600 N')">🦴 Szkielet Ti64</span>
-          </div>
-
-          <div>
-            <label>Zdjęcia & Wideo Referencyjne:</label>
-            <div id="refDropZone" class="ref-drop-zone">
-              <span>📷 Przeciągnij zdjęcia/wideo, kliknij lub wklej (Ctrl+V)</span>
-              <input type="file" id="refFileInput" multiple accept="image/*,video/*" style="display:none;" />
-            </div>
-            <div id="refThumbWrap" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;"></div>
-            <div id="recentRefsWrap" style="display:none; margin-top:6px;">
-              <div style="font-size:0.69rem; color:var(--muted); margin-bottom:3px;">Ostatnie referencje:</div>
-              <div id="recentRefsList" class="chip-wrap"></div>
-            </div>
-          </div>
-
-          <div style="display:flex; flex-direction:column; gap:6px; margin-top:2px;">
-            <label style="cursor:pointer; display:flex; align-items:center; gap:6px; font-weight:600; color:var(--text); margin-bottom:0;">
-              <input type="checkbox" id="chkIterativeMode" checked onchange="onIterativeModeToggle()" />
-              <span>🔄 Praca etapowa w pętli (Wytwórz → Oceń → Popraw)</span>
-            </label>
-
-            <div id="iterOptionsWrap" style="background:var(--card-elevated); border:1px solid var(--border); border-radius:8px; padding:9px; display:flex; flex-direction:column; gap:7px;">
-              <div style="display:flex; justify-content:space-between; align-items:center;">
-                <label style="margin:0;">Liczba iteracji pętli:</label>
-                <span id="valAiIters" style="font-weight:700; color:var(--accent); font-size:0.77rem;">3 iter.</span>
+            <div class="card-subblock">
+              <div class="card-title">
+                <span>Etap 1: Wymiary &amp; Gabaryty (mm)</span>
+                <span class="status-pill" id="bedFitMiniBadge">Stół OK</span>
               </div>
-              <input type="range" id="rngAiIters" min="1" max="8" value="3" oninput="document.getElementById('valAiIters').innerText = this.value + ' iter.'" />
-              <label style="cursor:pointer; display:flex; align-items:center; gap:6px; margin:0; font-size:0.73rem;">
-                <input type="checkbox" id="chkForceFullIters" checked />
-                <span>Wymuś pełne N iteracji</span>
+              <div class="dim-grid">
+                <div>
+                  <label><span>X (mm)</span></label>
+                  <input type="number" id="inpDimX" min="20" max="20000" step="5" value="150" onchange="onDimensionsInputChange()" />
+                </div>
+                <div>
+                  <label><span>Y (mm)</span></label>
+                  <input type="number" id="inpDimY" min="20" max="20000" step="5" value="100" onchange="onDimensionsInputChange()" />
+                </div>
+                <div>
+                  <label><span>Z (mm)</span></label>
+                  <input type="number" id="inpDimZ" min="20" max="20000" step="5" value="62" onchange="onDimensionsInputChange()" />
+                </div>
+              </div>
+              <div class="scale-pills">
+                <button class="btn btn-sm" onclick="rescaleByFactor(0.5)">×0.5</button>
+                <button class="btn btn-sm" onclick="rescaleByFactor(1.5)">×1.5</button>
+                <button class="btn btn-sm" onclick="rescaleByFactor(2.0)">×2.0</button>
+                <button class="btn btn-sm" onclick="rescaleByFactor(3.0)">×3.0</button>
+              </div>
+              <label style="margin:2px 0 0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;">
+                <input type="checkbox" id="chkKeepBolts" checked /> Zachowaj średnice otworów (M4–M10)
               </label>
-              <div>
-                <label style="margin-bottom:2px;">Rola Krytyka (Multi-Agent):</label>
-                <select id="aiCriticSelect" style="font-size:0.75rem; padding:4px 7px;" onchange="onCriticSelectChange()">
-                  <option value="same">Ten sam model co Budowniczy / Automatyczny</option>
-                </select>
-                <input type="text" id="aiCustomCriticInput" data-i18n-placeholder="aiCustomCriticPlaceholder" placeholder="np. claude_cli::fable" style="display:none; margin-top:5px; font-size:0.74rem; padding:4px 7px;" />
-                <div id="aiCriticNote" class="ai-note-box" style="display:none; margin-top:5px;"></div>
+              <button class="btn btn-primary btn-sm" style="justify-content:center;" onclick="applyDimensionsStage1()">
+                📐 Zastosuj Wymiary &amp; Pokaż Szkic (Etap 1)
+              </button>
+            </div>
+
+            <div class="card-subblock">
+              <div class="card-title">
+                <span>Aktywna Morfologia &amp; Strategia</span>
+                <button type="button" class="btn btn-sm" onclick="switchTab('tabBionic')">🧬 Zmień</button>
+              </div>
+              <div class="concept-morph-summary">
+                <div id="conceptMorphSummaryText">Ładowanie charakteru konstrukcji...</div>
+                <div id="leadHomogenHint" style="font-size:0.7rem; color:var(--info-text);">Homogenizacja: Kość gąbczasta • Prawo Wolffa</div>
+              </div>
+            </div>
+
+            <div class="card-subblock">
+              <div class="card-title"><span>Szybkie Wzorce Startowe (Presety)</span></div>
+              <div id="presetCatalogContainer">
+                <div class="preset-pills">
+                  <button class="btn" onclick="loadPreset('femur_cantilever')">🦴 Wspornik (Kość Udowa)</button>
+                  <button class="btn" onclick="loadPreset('bionic_gazebo_5p')">⛱️ Altana Bioniczna (5 osób)</button>
+                  <button class="btn" onclick="loadPreset('bionic_chair')">🪑 Krzesło Bionik Max</button>
+                  <button class="btn" onclick="loadPreset('bionic_bauble_kociorozek')">🎄 Bombka Kocio-Rożek</button>
+                  <button class="btn" onclick="loadPreset('bionic_coral_lamp')">🏮 Lampa Koralowa Voronoi</button>
+                </div>
               </div>
             </div>
           </div>
-
-          <div class="warn-banner" id="aiWarningBanner"></div>
-
-          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:7px;">
-            <button class="btn btn-primary" id="btnAiNew" style="justify-content:center;" onclick="generateWithAI(false)">✨ Nowy Projekt AI</button>
-            <button class="btn" id="btnAiRefine" style="justify-content:center;" onclick="generateWithAI(true)">🔧 Zmień Obecny</button>
-          </div>
-          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:7px;">
-            <button class="btn btn-sm" style="justify-content:center; border-color:#a855f7; color:var(--purple-text);" onclick="openVariantsModal()">🎨 Warianty A/B/C</button>
-            <button class="btn btn-sm" style="justify-content:center;" onclick="openSubscriptionModal()">📋 Eksport / Import JSON</button>
-          </div>
-          <button type="button" class="btn btn-sm" id="btnCritiqueCurrent" style="justify-content:center; width:100%;" onclick="runCurrentModelCritique()">🧐 Oceń obecny model (Krytyk 4-rzutowy)</button>
-          <button type="button" class="btn btn-sm" id="btnTabAiConnect" style="justify-content:center; width:100%; border-color:rgba(56,189,248,0.45); color:var(--highlight-blue);" onclick="openAiIntegrationModal()" data-i18n="aiConnectTabBtn">🤖 Podłącz AI Agenta (Ścieżka / Prompt / MCP)</button>
-          <div id="aiCritiqueResultCard" class="ai-critique-card" style="display:none;"></div>
-          <div id="antigravityTaskCard" class="ag-task-card" style="display:none;" role="status" aria-live="polite"></div>
-        </div>
+        </details>
 
         <div id="aiJobPanel" class="card" style="display:none;">
           <div class="card-title">
@@ -388,19 +562,6 @@
             </div>
           </div>
           <div id="aiJobHistoryList" style="display:flex; flex-direction:column; gap:6px; max-height:280px; overflow-y:auto; margin-top:4px;"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-title"><span>Szybkie Wzorce Startowe (Presety)</span></div>
-          <div id="presetCatalogContainer">
-            <div class="preset-pills">
-              <button class="btn" onclick="loadPreset('femur_cantilever')">🦴 Wspornik (Kość Udowa)</button>
-              <button class="btn" onclick="loadPreset('bionic_gazebo_5p')">⛱️ Altana Bioniczna (5 osób)</button>
-              <button class="btn" onclick="loadPreset('bionic_chair')">🪑 Krzesło Bionik Max</button>
-              <button class="btn" onclick="loadPreset('bionic_bauble_kociorozek')">🎄 Bombka Kocio-Rożek</button>
-              <button class="btn" onclick="loadPreset('bionic_coral_lamp')">🏮 Lampa Koralowa Voronoi</button>
-            </div>
-          </div>
         </div>
       </div>
 
@@ -574,6 +735,24 @@
               <option value="auxetic">✴️ Auksetyk (Ujemny Poisson)</option>
               <option value="solid">🥚 Gładka Forma (Bez faktury)</option>
             </select>
+          </div>
+          <div id="conceptualCoreCard" style="display:flex; flex-direction:column; gap:5px;">
+            <label for="conceptualCoreSelect" data-i18n="conceptualCoreLbl">Struktura Wewnętrzna (Architektura Rdzenia):</label>
+            <select id="conceptualCoreSelect" onchange="setInternalCoreMode(this.value)">
+              <option value="auto">🌟 Auto (Wg wzorca bionicznego i konstrukcji)</option>
+              <option value="trabecular_bone">🦴 Rdzeń kostny / beleczkowy (kora + Wolffa)</option>
+              <option value="tpms_minimal">🌀 Powierzchnie minimalne TPMS (Gyroid/Schwarz/Neovius)</option>
+              <option value="cellular_spinodoid">🫧 Spinodoid &amp; Piana Voronoi 3D</option>
+              <option value="avian_pneumatic">🪶 Rdzeń ptasi / pneumatyczny z przegrodami</option>
+              <option value="hollow_shell">⭕ Pusta powłoka / rura (materia tylko po powierzchni)</option>
+              <option value="micro_truss">🔺 Mikrokratownice strukturalne (Octet / Auxetic)</option>
+              <option value="fgm_field">🧬 Ciągły gradient funkcjonalny (FGM)</option>
+              <option value="fractal_vascular">🌿 Hierarchia fraktalno-naczyniowa (Murray)</option>
+              <option value="monolithic_solid">🪨 Lity monolit (beton, żelbet, metal — bez szalunku)</option>
+            </select>
+            <div id="conceptualCoreHint" style="font-size:0.72rem; color:var(--text-soft); line-height:1.38;">
+              Wybierz architekturę wnętrza: tryb koncepcyjny nie nakłada limitów dyszy, otworów drenażowych ani szalunków.
+            </div>
           </div>
           <div>
             <label><span>Swoboda Przestrzenna 3D (Poza Obrysem)</span><span id="valSpatial" class="val-badge">0%</span></label>
@@ -787,25 +966,8 @@
             <span data-i18n="conceptBannerDesc">Zero ograniczeń technologii produkcji (bez dyszy, stołu, zwisów, CNC ani szalunku). Tworzymy optymalne fizycznie struktury wewnętrzne (jak kość), pustą powłokę (jak rura) lub lity monolit (beton, żelbet, metal — bez problemu szalunku). Jedynie tryb Druku 3D trzyma się dzisiejszych realiów wytwarzania.</span>
             <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
               <button type="button" class="btn btn-primary btn-sm" onclick="setDesignScope('print_3d')">🖨️ Aktywuj Druk 3D jako demonstrator</button>
+              <button type="button" class="btn btn-sm" onclick="switchTab('tabBionic'); document.getElementById('conceptualCoreSelect')?.focus();" data-i18n="conceptGoMorphCore">🧬 Struktura wewnętrzna (Morfologia)</button>
               <a class="btn btn-sm" href="/help?doc=soul" target="_blank" data-i18n="conceptSoulLink">✨ Dusza Projektu</a>
-            </div>
-          </div>
-          <div id="conceptualCoreCard" style="display:flex; flex-direction:column; gap:6px; margin-top:8px; padding-top:8px; border-top:1px solid var(--border-soft);">
-            <label for="conceptualCoreSelect" data-i18n="conceptualCoreLbl">Struktura Wnętrza (Preludium Technologii Przyszłości):</label>
-            <select id="conceptualCoreSelect" onchange="setInternalCoreMode(this.value)">
-              <option value="auto">🌟 Auto (Wg wzorca bionicznego i konstrukcji)</option>
-              <option value="trabecular_bone">🦴 Rdzeń kostny / beleczkowy (kora + Wolffa)</option>
-              <option value="tpms_minimal">🌀 Powierzchnie minimalne TPMS (Gyroid/Schwarz/Neovius)</option>
-              <option value="cellular_spinodoid">🫧 Spinodoid &amp; Piana Voronoi 3D</option>
-              <option value="avian_pneumatic">🪶 Rdzeń ptasi / pneumatyczny z przegrodami</option>
-              <option value="hollow_shell">⭕ Pusta powłoka / rura (materia tylko po powierzchni)</option>
-              <option value="micro_truss">🔺 Mikrokratownice strukturalne (Octet / Auxetic)</option>
-              <option value="fgm_field">🧬 Ciągły gradient funkcjonalny (FGM)</option>
-              <option value="fractal_vascular">🌿 Hierarchia fraktalno-naczyniowa (Murray)</option>
-              <option value="monolithic_solid">🪨 Lity monolit (beton, żelbet, metal — bez szalunku)</option>
-            </select>
-            <div id="conceptualCoreHint" style="font-size:0.72rem; color:var(--text-soft); line-height:1.38;">
-              Wybierz architekturę wnętrza: tryb koncepcyjny nie nakłada limitów dyszy, otworów drenażowych ani szalunków.
             </div>
           </div>
         </div>
@@ -1334,6 +1496,20 @@
             <option value="clay">🏺 Glina / Clay</option>
             <option value="dramatic">🎭 Dramatyczne</option>
           </select>
+          <select id="renderBackdropSelect" class="render-preset-select" title="Tło sceny 3D (Auto wg promptu lub ręczne)" onchange="setRenderBackdrop(this.value)">
+            <option value="auto">✨ Auto Tło</option>
+            <option value="christmas_room">🎄 Święta</option>
+            <option value="garden_outdoor">🌿 Ogród</option>
+            <option value="modern_interior">🛋️ Pokój</option>
+            <option value="engineering_lab">🔬 Laboratorium</option>
+            <option value="art_gallery">🏛️ Galeria</option>
+            <option value="studio_dark">🌑 Studio Ciemne</option>
+            <option value="studio_light">☀️ Studio Jasne</option>
+            <option value="custom_image">🖼️ Własne / AI</option>
+          </select>
+          <button type="button" class="btn btn-sm" id="btnGenerateAiBackdrop" onclick="generateAiBackdrop()" title="Wygeneruj fotorealistyczne tło AI (wymaga GEMINI_API_KEY lub OPENAI_API_KEY)" data-i18n="aiBackdropBtn">✨ AI Tło</button>
+          <button type="button" class="btn btn-sm" id="btnUploadBackdrop" onclick="document.getElementById('backdropFileInput').click()" title="Wgraj własne zdjęcie tła (.jpg / .png)">🖼️</button>
+          <input type="file" id="backdropFileInput" accept="image/*" style="display:none" onchange="onCustomBackdropFile(event)" />
           <button class="btn btn-sm btn-active" id="btnToggleShadows" onclick="toggleRenderShadows()" title="Miękkie cienie w czasie rzeczywistym" data-i18n="renderShadowsShort">☀️ Cienie</button>
           <button class="btn btn-sm btn-active" id="btnToggleZones" onclick="toggleInterfaces()" data-i18n="modeZonesShort">🎯 Strefy</button>
           <button class="btn btn-sm" id="btnToggleBed" onclick="toggleBedBox()" data-i18n="modeBedShort">🖨️ Stół 3D</button>
@@ -1392,9 +1568,9 @@
             <span class="dock-lbl" data-i18n="dockCinema">Kino</span>
             <span class="dot-new" aria-hidden="true"></span>
           </button>
-          <button type="button" class="btn dock-btn" id="btnRecordVideo" onclick="recordShowcaseVideo()" title="Nagraj .webm — wideo prezentacyjne 360°">
+          <button type="button" class="btn dock-btn" id="btnRecordVideo" onclick="recordShowcaseVideo()" title="Nagraj HD wideo 360° (60fps, MP4/WebM)">
             <span class="dock-ico" aria-hidden="true">🎥</span>
-            <span class="dock-lbl" data-i18n="dockRecord">WebM</span>
+            <span class="dock-lbl" data-i18n="dockRecord">HD Wideo</span>
             <span class="dot-new" aria-hidden="true"></span>
           </button>
           <button type="button" class="btn dock-btn" id="btnRenderSnapshot" onclick="captureStudioRenderPng()" title="Zapisz render PNG ze sceny 3D">
@@ -1412,6 +1588,7 @@
         <button type="button" class="btn btn-sm camera-nav-btn" onclick="fitCameraToMesh()" title="Centruj model w widoku [F]">🎥</button>
       </div>
 
+      <div id="viewportBackdropLayer" style="position:absolute; inset:0; z-index:0; background-size:cover; background-position:center; display:none; pointer-events:none;"></div>
       <canvas id="viewport3d"></canvas>
 
       <div id="cinemaHudOverlay" class="cinema-hud-overlay" aria-hidden="true">
@@ -1425,11 +1602,46 @@
         </div>
       </div>
 
-      <div class="viewport-overlay-bottom">
+      <div class="viewport-overlay-bottom" id="viewportOverlayBottom">
+        <button type="button" id="btnShowRefinementPill" class="btn btn-sm show-refinement-pill" style="display:none;" title="Otwórz pasek celowanych poprawek modelu i osi wersji">🛠️ Poprawki</button>
+
+        <div id="refinementDockCard" class="refinement-dock-card compact" style="display:none;">
+          <div class="refinement-dock-head" id="refinementDockDragHandle" title="Przeciągnij w trybie pływającym">
+            <div class="refinement-dock-title-row">
+              <span class="refinement-badge" id="refineActiveVersionBadge">v1</span>
+              <span class="refinement-title">🛠️ Poprawki</span>
+            </div>
+            <div class="refinement-input-inline">
+              <input type="text" id="refinePromptInput" placeholder="Celowana poprawka modelu (Ctrl+Enter)..." />
+              <button type="button" id="btnApplyRefinement" class="btn btn-primary btn-sm">✨ Popraw</button>
+            </div>
+            <div class="refinement-dock-controls">
+              <button type="button" id="btnToggleRefineExpand" class="btn btn-sm" title="Rozwiń chipy, historię wersji i diff">▴</button>
+              <button type="button" id="btnRefDockBottom" class="btn btn-sm active" title="Zadokuj na dole sceny">⬓</button>
+              <button type="button" id="btnRefDockSide" class="btn btn-sm" title="Przenieś do prawego panelu">◨</button>
+              <button type="button" id="btnRefDockFloat" class="btn btn-sm" title="Odepnij jako pływające okno (można przesuwać i zmieniać rozmiar)">❐</button>
+              <button type="button" id="btnRefDockMin" class="btn btn-sm" title="Zminimalizuj do przycisku">─</button>
+            </div>
+          </div>
+
+          <div id="refinementExpandBody" class="refinement-expand-body" style="display:none;">
+            <div class="refinement-head-actions">
+              <button type="button" id="btnOpenChatImageFromModel" class="btn btn-sm" onclick="openChatImageModal('render_3d')">🖼️ Wizualizuj w Czacie</button>
+              <button type="button" id="btnCompareVersions" class="btn btn-sm" disabled>📊 Porównaj przed/po</button>
+              <button type="button" id="btnRevertVersion" class="btn btn-sm" disabled>↩️ Cofnij</button>
+              <button type="button" id="btnBranchVersion" class="btn btn-sm" disabled>🌿 Rozgałęź</button>
+              <button type="button" id="btnRefineStartNew" class="btn btn-sm">✨ Nowy od zera</button>
+            </div>
+            <div id="versionTimelineBar" class="version-timeline-bar"></div>
+            <div id="refineQuickChips" class="refine-quick-chips"></div>
+            <div id="refinementDiffBox" class="refinement-diff-box" style="display:none;"></div>
+          </div>
+        </div>
+
         <div class="viewport-bottom-row">
-          <div class="reasoning-shell" id="reasoningShell">
-            <button type="button" class="btn-reasoning-toggle" id="btnToggleReasoning" onclick="toggleReasoningBox()" title="Zwiń / Rozwiń opis inżynierski" aria-expanded="true">▾</button>
-            <div class="reasoning-box" id="aiReasoningBox">Ładowanie modelu 3D...</div>
+          <div class="reasoning-shell collapsed" id="reasoningShell">
+            <button type="button" class="btn-reasoning-toggle" id="btnToggleReasoning" onclick="toggleReasoningBox()" title="Zwiń / Rozwiń opis inżynierski" aria-expanded="false">▾</button>
+            <div class="reasoning-box collapsed" id="aiReasoningBox">Ładowanie modelu 3D...</div>
           </div>
           <div class="legend-box">
             <div id="stressLegendWrap">
@@ -1457,6 +1669,7 @@
 
     <!-- RIGHT SIDEBAR: PURE DIAGNOSTICS & ENGINEERING OUTPUTS -->
     <aside class="sidebar sidebar-right">
+      <div id="sideRefinementSlot" class="side-refinement-slot"></div>
       <div class="card" id="activityCard">
         <div class="card-title">
           <span data-i18n="activityTitle">Aktywność Programu (Live)</span>
@@ -1723,6 +1936,62 @@
             <button type="button" class="btn btn-sm" onclick="copyAiIntegrationField('aiIntMcpBox')" data-i18n="aiIntCopyMcpBtn">📋 Kopiuj JSON MCP</button>
           </div>
           <textarea id="aiIntMcpBox" rows="6" readonly style="font-family:monospace; font-size:0.71rem;"></textarea>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- CHAT-WINDOW AI IMAGE BRIDGE MODAL -->
+  <div class="modal-backdrop" id="chatImageModal" onclick="closeChatImageModal()">
+    <div class="modal chat-image-modal" onclick="event.stopPropagation()">
+      <div class="card-title">
+        <span id="chatImgModalTitle">🖼️ Obrazy ze zwykłego Czatu AI (ChatGPT / Gemini / Grok — bez kluczy API)</span>
+        <button type="button" class="btn btn-sm" onclick="closeChatImageModal()">✕ Zamknij</button>
+      </div>
+
+      <div class="chat-img-mode-tabs">
+        <button type="button" id="btnChatImgModeConcept" class="btn btn-sm active">🎨 Koncept przed 3D (tekst → obraz → 3D)</button>
+        <button type="button" id="btnChatImgModeRender3d" class="btn btn-sm">📸 Fotorealistyczny render z modelu 3D</button>
+      </div>
+
+      <div class="chat-img-controls-row">
+        <div id="chatImgStyleChips" class="chat-img-style-chips"></div>
+        <div style="display:flex; align-items:center; gap:6px;">
+          <label for="chatImgAspectSelect" style="margin:0; font-size:0.72rem;">Proporcje:</label>
+          <select id="chatImgAspectSelect" style="width:auto; font-size:0.74rem; padding:4px 8px;">
+            <option value="16:9">16:9</option>
+            <option value="1:1">1:1</option>
+            <option value="4:3">4:3</option>
+            <option value="3:4">3:4</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="chatImgInstructions" class="chat-img-instructions"></div>
+
+      <div id="chatImg3dTools" class="chat-img-3d-tools" style="display:none;">
+        <button type="button" id="btnCopy3dPngToClipboard" class="btn btn-sm">📋 Kopiuj obraz modelu 3D do schowka</button>
+        <button type="button" id="btnDownload3dPng" class="btn btn-sm">⬇️ Pobierz PNG modelu 3D</button>
+      </div>
+
+      <textarea id="chatImagePromptBox" rows="5" style="font-family:monospace; font-size:0.74rem;"></textarea>
+
+      <div class="chat-img-launch-row">
+        <button type="button" id="btnCopyChatImagePrompt" class="btn btn-primary btn-sm">📋 Kopiuj prompt</button>
+        <button type="button" id="btnOpenChatGptImg" class="btn btn-sm">💬 Kopiuj i otwórz ChatGPT</button>
+        <button type="button" id="btnOpenGeminiImg" class="btn btn-sm">✨ Kopiuj i otwórz Gemini</button>
+        <button type="button" id="btnOpenGrokImg" class="btn btn-sm">⚡ Kopiuj i otwórz Grok</button>
+      </div>
+
+      <div id="chatImgImportZone" class="chat-img-import-zone" tabindex="0">
+        <div class="chat-img-import-label">📥 Wklej obraz z czatu tutaj (Ctrl+V), upuść plik lub kliknij aby wybrać</div>
+        <input type="file" id="chatImgFileInput" accept="image/*" style="display:none;" />
+        <div id="chatImgImportedPreviewWrap" class="chat-img-imported-preview" style="display:none;">
+          <img id="chatImgImportedPreview" alt="Zaimportowany obraz z czatu AI" />
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            <span id="chatImgImportedName" style="font-size:0.72rem; color:var(--accent);"></span>
+            <button type="button" id="btnUseImportedImgFor3d" class="btn btn-primary btn-sm">🚀 Użyj jako referencji i generuj 3D</button>
+          </div>
         </div>
       </div>
     </div>

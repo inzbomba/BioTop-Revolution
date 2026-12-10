@@ -62,7 +62,21 @@ export function createManufacturingController({
     const cSel = document.getElementById('conceptualCoreSelect');
     if (cSel) cSel.value = currentInternalCoreMode;
     const cHint = document.getElementById('conceptualCoreHint');
-    if (cHint) cHint.textContent = hints[currentInternalCoreMode] || hints.auto;
+    if (cHint) {
+      let hintTxt = hints[currentInternalCoreMode] || hints.auto;
+      if (currentDesignScope === 'print_3d') {
+        if (currentPrintMode === 'auto' || currentPrintMode === 'solid_slicer') {
+          hintTxt += isEn
+            ? ' 3D Print mode: "Clean STL for Slicer" delegates infill to the slicer — choose "Bionic Infill in STL" in Manufacturing to bake this structure into the STL.'
+            : ' Tryb Druku 3D: „Czysty STL pod Slicer” deleguje wypełnienie do slicera — wybierz „Bioniczny Ażur w STL” w zakładce Wytwarzanie, aby wypalić tę strukturę w STL.';
+        } else if (currentPrintMode === 'bionic_infill') {
+          hintTxt += isEn
+            ? ' Baked into STL under nozzle-width (DfAM) rules.'
+            : ' Wypalane w STL z uwzględnieniem grubości dyszy (DfAM).';
+        }
+      }
+      cHint.textContent = hintTxt;
+    }
 
     const pSel = document.getElementById('printInfillCoreSelect');
     if (pSel) {
@@ -119,7 +133,7 @@ export function createManufacturingController({
     const conceptCoreCard = document.getElementById('conceptualCoreCard');
     const printWrap = document.getElementById('print3dSettingsWrap');
     if (conceptBox) conceptBox.style.display = isPrint ? 'none' : 'flex';
-    if (conceptCoreCard) conceptCoreCard.style.display = isPrint ? 'none' : 'flex';
+    if (conceptCoreCard) conceptCoreCard.style.display = 'flex';
     if (printWrap) printWrap.style.display = isPrint ? 'flex' : 'none';
     updateCoreSelectUI();
 
@@ -165,6 +179,7 @@ export function createManufacturingController({
     if (drainWrap) drainWrap.style.display = showDrain ? 'flex' : 'none';
     if (fwWrap) fwWrap.style.display = showFormwork ? 'flex' : 'none';
     if (fwBody && showFormwork) fwBody.style.display = 'flex';
+    updateCoreSelectUI();
   }
 
   function setDesignScope(scope, triggerRebuild = true) {

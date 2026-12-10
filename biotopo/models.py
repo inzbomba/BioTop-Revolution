@@ -658,6 +658,10 @@ class BionicParameters(BaseModel):
         default_factory=list,
         description="List of checked biomimetic patterns to blend when mixing strategies",
     )
+    strategy_weights: Dict[str, float] = Field(
+        default_factory=dict,
+        description="Normalized autofusion weights across biomimetic/mathematical strategies (sum=1.0)",
+    )
     volume_fraction: float = Field(default=0.28, ge=0.05, le=0.9, description="Material fraction of design domain")
     cortical_shell_mm: float = Field(default=1.8, ge=0.4, le=200.0, description="Shell thickness kept around infill")
     trabecular_scale_mm: float = Field(default=7.5, ge=2.0, le=500.0, description="Cell/vein spacing [mm]")
@@ -857,6 +861,51 @@ class BionicParameters(BaseModel):
             if s in valid and s not in out:
                 out.append(s)
         return out
+
+    @field_validator("strategy_weights", mode="before")
+    @classmethod
+    def _clean_strategy_weights(cls, v: Any) -> Dict[str, float]:
+        if not isinstance(v, dict):
+            return {}
+        valid = {
+            "solid",
+            "plant_venation",
+            "arboreal_canopy",
+            "trabecular_bone",
+            "voronoi_truss",
+            "gyroid",
+            "schwarz_p",
+            "schwarz_d",
+            "spinodoid",
+            "auxetic",
+            "bamboo_nodes",
+            "honeycomb_diatom",
+            "nautilus_spiral",
+            "euplectella_glass",
+            "bouligand_helicoid",
+        }
+        cleaned: Dict[str, float] = {}
+        for k, raw_w in v.items():
+            key = str(k).lower().strip()
+            s = _PATTERN_ALIASES.get(key, key)
+            if s not in valid:
+                continue
+            try:
+                w = float(raw_w)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(w) or w <= 0.0:
+                continue
+            cleaned[s] = cleaned.get(s, 0.0) + w
+        total = sum(cleaned.values())
+        if total <= 0.0 or not cleaned:
+            return {}
+        normed = {k: round(val / total, 4) for k, val in cleaned.items()}
+        diff = round(1.0 - sum(normed.values()), 4)
+        if abs(diff) > 0.0:
+            max_k = max(normed, key=lambda item: normed[item])
+            normed[max_k] = round(max(0.0001, normed[max_k] + diff), 4)
+        return normed
 
 
 class BionicSpec(BaseModel):

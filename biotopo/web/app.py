@@ -14,7 +14,9 @@ import os
 import re
 import shutil
 import signal
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -22,10 +24,11 @@ import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple
+import httpx
 import numpy as np
 from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -33,6 +36,7 @@ from biotopo import __version__
 from biotopo.hardware import detect_host_hardware, resolve_hardware_profile
 from biotopo.ai.iterative_agent import DesignCancelledError, run_iterative_design, run_single_critic_evaluation
 from biotopo.ai.media import (
+    get_ffmpeg_binary,
     list_recent_references,
     process_uploaded_reference,
     resolve_reference_paths,
@@ -47,6 +51,18 @@ from biotopo.ai.param_assistant import (
     sanitize_designer_memory,
     save_designer_memory,
     submit_grok_turn,
+)
+from biotopo.ai.auto_director import (
+    CHAT_IMAGE_STYLES,
+    INSPIRATION_SEEDS,
+    STRATEGY_CATALOG,
+    analyze_prompt_auto_plan,
+    apply_targeted_refinement,
+    build_chat_image_prompt,
+    compute_spec_diff,
+    delete_recipe,
+    list_recipes,
+    save_recipe,
 )
 from biotopo.ai.router import AIRouter, apply_design_preferences
 from biotopo.ai.validator import format_validation_feedback, validate_bionic_spec
@@ -86,14 +102,17 @@ from biotopo.print3d.reality_bridge import (
     generate_calibration_coupons_mesh,
 )
 from biotopo.print3d.splitter import analyze_bed_fit, split_mesh_for_bed
+from biotopo.release_info import bootstrap_runtime_env
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+bootstrap_runtime_env(REPO_ROOT)
 _ENV_WORKSPACE = os.getenv("BIOTOPO_WORKSPACE_DIR", "").strip()
 WORKSPACE_DIR = Path(_ENV_WORKSPACE).resolve() if _ENV_WORKSPACE else REPO_ROOT
 OUTPUT_DIR = WORKSPACE_DIR / "workspace" / "outputs"
 RENDERS_DIR = OUTPUT_DIR / "renders"
 PROJECTS_DIR = OUTPUT_DIR / "projects"
 VARIANTS_DIR = OUTPUT_DIR / "variants"
+RECIPES_DIR = OUTPUT_DIR / "recipes"
 REFERENCES_DIR = WORKSPACE_DIR / "workspace" / "ai_references"
 STATIC_DIR = REPO_ROOT / "biotopo" / "web" / "static"
 DOCS_DIR = REPO_ROOT / "docs"
@@ -101,6 +120,7 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 RENDERS_DIR.mkdir(parents=True, exist_ok=True)
 PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
 VARIANTS_DIR.mkdir(parents=True, exist_ok=True)
+RECIPES_DIR.mkdir(parents=True, exist_ok=True)
 REFERENCES_DIR.mkdir(parents=True, exist_ok=True)
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -201,6 +221,10 @@ STATE: Dict[str, Any] = {
     "mcp_last_seen_at": None,
     "mcp_last_tool": None,
     "mcp_call_count": 0,
+    "version_history": [],
+    "current_version_id": None,
+    "last_auto_plan": None,
+    "generation_stages": [],
 }
 
 
@@ -828,6 +852,26 @@ def _ensure_preview_render(include_zones: bool = True, tag: str = "latest") -> D
         }
 
 
+def _ffmpeg_install_hint() -> str:
+    if sys.platform == "win32":
+        return "winget install Gyan.FFmpeg"
+    if sys.platform == "darwin":
+        return "brew install ffmpeg"
+    return "sudo apt install ffmpeg"
+
+
+def _tools_status_dict() -> Dict[str, Any]:
+    return {
+        "freecad_available": freecad_bridge.is_available(),
+        "blender_available": blender_bridge.is_available(),
+        "ffmpeg_available": bool(get_ffmpeg_binary()),
+        "ffmpeg_install_hint": _ffmpeg_install_hint(),
+        "ai_backdrop_available": bool(
+            os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("OPENAI_API_KEY", "").strip()
+        ),
+    }
+
+
 def _state_response() -> Dict[str, Any]:
     with STATE_LOCK:
         spec: BionicSpec = STATE["current_spec"]
@@ -853,10 +897,7 @@ def _state_response() -> Dict[str, Any]:
             "reinforcements": {k: v.model_dump() for k, v in REINFORCEMENTS.items()},
             "gravity_presets": GRAVITY_PRESETS,
             "ai_status": ai_router.get_status(),
-            "tools": {
-                "freecad_available": freecad_bridge.is_available(),
-                "blender_available": blender_bridge.is_available(),
-            },
+            "tools": _tools_status_dict(),
             "stl_url": STATE["stl_url"],
             "stress_ply_url": STATE["stress_ply_url"],
             "fem_preview_url": STATE["fem_preview_url"],
@@ -870,6 +911,21 @@ def _state_response() -> Dict[str, Any]:
             "active_ai_job": _get_active_ai_job_snapshot(),
             "mcp_status": _get_mcp_status_snapshot(),
             "hardware": detect_host_hardware(),
+            "versions": [
+                {
+                    "version_id": v["version_id"],
+                    "parent_version_id": v.get("parent_version_id"),
+                    "created_at": v.get("created_at"),
+                    "kind": v.get("kind"),
+                    "prompt": v.get("prompt"),
+                    "diff_from_parent": v.get("diff_from_parent"),
+                    "metrics": v.get("metrics"),
+                }
+                for v in list(STATE.get("version_history") or [])
+            ],
+            "current_version_id": STATE.get("current_version_id"),
+            "last_auto_plan": STATE.get("last_auto_plan"),
+            "generation_stages": list(STATE.get("generation_stages") or []),
         }
 
 
@@ -1052,6 +1108,10 @@ def reset_state(run_pipeline: bool = False) -> None:
                     "mcp_last_seen_at": None,
                     "mcp_last_tool": None,
                     "mcp_call_count": 0,
+                    "version_history": [],
+                    "current_version_id": None,
+                    "last_auto_plan": None,
+                    "generation_stages": [],
                 }
             )
             _cleanup_stale_formwork_zip()
@@ -1066,7 +1126,7 @@ def reset_state(run_pipeline: bool = False) -> None:
 
 def configure_workspace(workspace_dir: Path, *, reset_ai_inbox: bool = False) -> Path:
     """Przekierowuje wszystkie ścieżki robocze aplikacji (workspace/outputs/references) i montowania StaticFiles."""
-    global WORKSPACE_DIR, OUTPUT_DIR, RENDERS_DIR, PROJECTS_DIR, VARIANTS_DIR, REFERENCES_DIR
+    global WORKSPACE_DIR, OUTPUT_DIR, RENDERS_DIR, PROJECTS_DIR, VARIANTS_DIR, RECIPES_DIR, REFERENCES_DIR
     global ai_router, freecad_bridge, blender_bridge
 
     ws = Path(workspace_dir).resolve()
@@ -1074,8 +1134,9 @@ def configure_workspace(workspace_dir: Path, *, reset_ai_inbox: bool = False) ->
     renders_dir = out_dir / "renders"
     projects_dir = out_dir / "projects"
     variants_dir = out_dir / "variants"
+    recipes_dir = out_dir / "recipes"
     refs_dir = ws / "workspace" / "ai_references"
-    for d in (out_dir, renders_dir, projects_dir, variants_dir, refs_dir):
+    for d in (out_dir, renders_dir, projects_dir, variants_dir, recipes_dir, refs_dir):
         d.mkdir(parents=True, exist_ok=True)
 
     with PIPELINE_LOCK:
@@ -1084,6 +1145,7 @@ def configure_workspace(workspace_dir: Path, *, reset_ai_inbox: bool = False) ->
         RENDERS_DIR = renders_dir
         PROJECTS_DIR = projects_dir
         VARIANTS_DIR = variants_dir
+        RECIPES_DIR = recipes_dir
         REFERENCES_DIR = refs_dir
         ai_router = AIRouter(ws)
         if reset_ai_inbox and ai_router.active_task_path.exists():
@@ -1270,6 +1332,8 @@ class ImportJsonRequest(BaseModel):
     json_text: str
     stop_at_stage: int = 4
     provider_label: str = "Most Subskrypcyjny (Antigravity / Web JSON)"
+    as_refinement: bool = False
+    prompt_note: str = ""
 
 
 class PipelineRunRequest(BaseModel):
@@ -1459,6 +1523,149 @@ def get_ai_integration_info(request: Request) -> Dict[str, Any]:
     }
 
 
+class BackdropGenRequest(BaseModel):
+    prompt: str = Field(default="", max_length=2000)
+    project_name: str = Field(default="", max_length=256)
+    context_hint: str = Field(default="", max_length=512)
+    lang: str = Field(default="pl", max_length=8)
+
+
+@app.post("/api/render/convert-mp4", tags=["Eksport & CAD"])
+async def api_convert_webm_to_mp4(file: UploadFile = File(...)) -> Response:
+    """Convert recorded HD WebM showcase video into universal H.264 MP4 via ffmpeg."""
+    ffmpeg_bin = get_ffmpeg_binary()
+    if not ffmpeg_bin:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Brak ffmpeg (wymagany do eksportu MP4). Zainstaluj: {_ffmpeg_install_hint()}",
+        )
+
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Przesłany plik wideo jest pusty.")
+    if len(raw_bytes) > 120 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Plik wideo przekracza limit 120 MB.")
+
+    with tempfile.TemporaryDirectory(prefix="biotopo_mp4_") as tmpdir:
+        tmp_path = Path(tmpdir)
+        in_path = tmp_path / "input.webm"
+        out_path = tmp_path / "biotop_showcase.mp4"
+        in_path.write_bytes(raw_bytes)
+
+        cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-i",
+            str(in_path),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            "-an",
+            str(out_path),
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise HTTPException(status_code=504, detail="Przekroczono limit czasu konwersji MP4 (90 s).") from exc
+
+        if proc.returncode != 0 or not out_path.is_file() or out_path.stat().st_size == 0:
+            err_tail = (proc.stderr or proc.stdout or "").strip()[-400:]
+            raise HTTPException(status_code=500, detail=f"Błąd konwersji ffmpeg do MP4: {err_tail}")
+
+        mp4_bytes = out_path.read_bytes()
+
+    return Response(
+        content=mp4_bytes,
+        media_type="video/mp4",
+        headers={"Content-Disposition": 'attachment; filename="biotop_showcase.mp4"'},
+    )
+
+
+@app.post("/api/render/generate-backdrop", tags=["AI & Media"])
+def api_generate_render_backdrop(req: BackdropGenRequest) -> Dict[str, Any]:
+    """Generate an optional photorealistic backdrop image via Gemini Imagen or OpenAI Image API."""
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if not gemini_key and not openai_key:
+        raise HTTPException(
+            status_code=400,
+            detail="Brak klucza GEMINI_API_KEY lub OPENAI_API_KEY w .env. Proceduralne tła 360° działają w pełni offline.",
+        )
+
+    parts = [p.strip() for p in (req.prompt, req.project_name, req.context_hint) if str(p or "").strip()]
+    subject_desc = " — ".join(parts) if parts else "futuristic industrial design prototype"
+    bg_prompt = (
+        f"Photorealistic scenic background environment suitable for displaying a 3D CAD object ({subject_desc}). "
+        "Softly blurred depth of field (shallow bokeh), clean empty center framing with natural ambient studio or interior/outdoor lighting, "
+        "no foreground object or product in the center, no text, no watermark, wide 16:9 composition."
+    )
+
+    b64_img: Optional[str] = None
+    used_provider = ""
+    errors: List[str] = []
+
+    if gemini_key:
+        try:
+            url = "https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict"
+            payload = {
+                "instances": [{"prompt": bg_prompt}],
+                "parameters": {"sampleCount": 1, "aspectRatio": "16:9"},
+            }
+            with httpx.Client(timeout=45.0) as client:
+                resp = client.post(url, headers={"x-goog-api-key": gemini_key}, json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+            preds = data.get("predictions") or []
+            if preds and isinstance(preds[0], dict) and preds[0].get("bytesBase64Encoded"):
+                b64_img = str(preds[0]["bytesBase64Encoded"])
+                used_provider = "gemini_imagen"
+        except Exception as exc:
+            errors.append(f"Gemini Imagen: {exc}")
+
+    if not b64_img and openai_key:
+        try:
+            url = "https://api.openai.com/v1/images/generations"
+            payload = {
+                "model": "gpt-image-1",
+                "prompt": bg_prompt,
+                "size": "1536x1024",
+                "quality": "medium",
+            }
+            with httpx.Client(timeout=60.0) as client:
+                resp = client.post(
+                    url,
+                    headers={"Authorization": f"Bearer {openai_key}"},
+                    json=payload,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+            items = data.get("data") or []
+            if items and isinstance(items[0], dict) and items[0].get("b64_json"):
+                b64_img = str(items[0]["b64_json"])
+                used_provider = "openai_image"
+        except Exception as exc:
+            errors.append(f"OpenAI Image: {exc}")
+
+    if not b64_img:
+        detail = "; ".join(errors) if errors else "Nie udało się wygenerować tła AI."
+        raise HTTPException(status_code=502, detail=detail)
+
+    return {
+        "ok": True,
+        "provider": used_provider,
+        "mime": "image/png",
+        "data_url": f"data:image/png;base64,{b64_img}",
+        "prompt_used": bg_prompt,
+    }
+
+
 @app.get("/api/health", tags=["System & Schematy"])
 def get_health() -> Dict[str, Any]:
     """Lekki endpoint kontrolny (zawsze otwarty, nawet przy włączonym BIOTOPO_API_KEY)."""
@@ -1472,10 +1679,7 @@ def get_health() -> Dict[str, Any]:
             "stage_status": dict(STATE["stage_status"]),
             "project_name": STATE["current_spec"].project_name,
             "auth_enabled": bool(os.getenv("BIOTOPO_API_KEY", "").strip()),
-            "tools": {
-                "freecad_available": freecad_bridge.is_available(),
-                "blender_available": blender_bridge.is_available(),
-            },
+            "tools": _tools_status_dict(),
             "hardware": detect_host_hardware(),
         }
 
@@ -1688,6 +1892,10 @@ def clear_project_model() -> Dict[str, Any]:
             STATE["ai_last_history"] = []
             STATE["cad_files"] = {}
             STATE["blender_files"] = {}
+            STATE["version_history"] = []
+            STATE["current_version_id"] = None
+            STATE["last_auto_plan"] = None
+            STATE["generation_stages"] = []
             _cleanup_stale_formwork_zip()
         with VARIANTS_LOCK:
             VARIANT_BATCHES.clear()
@@ -1706,6 +1914,7 @@ def load_preset(preset_id: str, stop_at_stage: int = 4) -> Dict[str, Any]:
         with STATE_LOCK:
             STATE["active_project_id"] = None
             STATE["active_project_name"] = None
+            STATE["last_auto_plan"] = None
         res = _run_to_stage(spec, target_stage=stage, provider_label=f"preset:{preset_id}", force_reset=True)
         _record_activity(f"✅ Załadowano wzorzec '{spec.project_name}' (Etap {stage})", state="ready", source="preset")
         return res
@@ -1733,6 +1942,7 @@ def generate_ai(req: PromptRequest) -> Dict[str, Any]:
     target = max(1, min(4, req.stop_at_stage))
     with STATE_LOCK:
         STATE["ai_last_history"] = []
+        STATE["last_auto_plan"] = None
     return _run_to_stage(spec, target_stage=target, provider_label=used_provider, ai_warning=warn, force_reset=not req.refine)
 
 
@@ -1742,6 +1952,7 @@ def update_spec(spec: BionicSpec) -> Dict[str, Any]:
     with PIPELINE_LOCK:
         _invalidate_for_spec(spec)
         with STATE_LOCK:
+            STATE["last_auto_plan"] = None
             fem_ready = STATE["stage_status"]["fem"] == "ready"
             mesh_ready = STATE["stage_status"]["mesh"] == "ready"
             split_active = STATE.get("split_report") is not None
@@ -4083,7 +4294,12 @@ def api_import_subscription_json(req: ImportJsonRequest) -> Dict[str, Any]:
     spec = ai_router.extract_json_spec(req.json_text)
     if spec is None:
         raise HTTPException(status_code=400, detail="Nie udało się odczytać poprawnego JSON BionicSpec")
-    spec = _enforce_active_inbox_preferences(spec, is_patch=False, provider_label=req.provider_label)
+    with STATE_LOCK:
+        prev_vid = STATE.get("current_version_id")
+        prev_spec = STATE["current_spec"].model_copy(deep=True) if (req.as_refinement and prev_vid) else None
+        prev_meta = dict(STATE.get("solver_meta") or {}) if (req.as_refinement and prev_vid) else None
+
+    spec = _enforce_active_inbox_preferences(spec, is_patch=bool(req.as_refinement), provider_label=req.provider_label)
     stage = max(1, min(4, req.stop_at_stage))
     src = _source_from_provider_label(req.provider_label)
     _record_activity(
@@ -4092,17 +4308,31 @@ def api_import_subscription_json(req: ImportJsonRequest) -> Dict[str, Any]:
         source=src,
     )
     try:
-        res = _run_to_stage(
+        _run_to_stage(
             spec,
             target_stage=stage,
             provider_label=req.provider_label,
-            force_reset=True,
+            force_reset=not req.as_refinement,
+        )
+        with STATE_LOCK:
+            final_spec = STATE["current_spec"].model_copy(deep=True)
+        ver_entry = _record_version_snapshot(
+            kind="webchat_refine" if req.as_refinement else "webchat_generate",
+            prompt=(req.prompt_note or spec.description or spec.project_name).strip(),
+            spec=final_spec,
+            parent_version_id=prev_vid if req.as_refinement else None,
+            prev_spec=prev_spec,
+            prev_meta=prev_meta,
         )
         _record_activity(
             f"✅ Zastosowano model '{spec.project_name}' ({req.provider_label}, Etap {stage})",
             state="ready",
             source=src,
         )
+        res = _state_response()
+        res["version_entry"] = ver_entry
+        if ver_entry.get("diff_from_parent") is not None:
+            res["diff"] = ver_entry.get("diff_from_parent")
         return res
     except Exception as exc:
         _record_activity(f"❌ Błąd ładowania modelu ({req.provider_label}): {exc}", state="error", source=src)
@@ -4580,3 +4810,423 @@ def api_download(fmt: str) -> FileResponse:
                 )
             return FileResponse(Path(blend_raw), filename=f"{safe_stem}.blend")
     raise HTTPException(status_code=400, detail="Nieznany format pliku")
+
+
+class AutoPlanRequest(BaseModel):
+    prompt: str
+    provider: str = "heuristic_bionic"
+    model_name: Optional[str] = None
+    manual_overrides: Optional[Dict[str, Any]] = None
+    refine: bool = False
+    lang: str = "pl"
+
+
+class AutoGenerateRequest(BaseModel):
+    prompt: str
+    provider: str = "heuristic_bionic"
+    model_name: Optional[str] = None
+    effort: str = "high"
+    manual_overrides: Optional[Dict[str, Any]] = None
+    auto_plan: Optional[Dict[str, Any]] = None
+    reference_ids: List[str] = Field(default_factory=list)
+    stop_at_stage: int = 4
+    mesh_quality: Optional[str] = None
+    lang: str = "pl"
+
+
+class RefineModelRequest(BaseModel):
+    refine_prompt: str
+    provider: str = "heuristic_bionic"
+    model_name: Optional[str] = None
+    effort: str = "high"
+    base_version_id: Optional[str] = None
+    manual_overrides: Optional[Dict[str, Any]] = None
+    stop_at_stage: int = 4
+    mesh_quality: Optional[str] = None
+    lang: str = "pl"
+
+
+class SaveRecipeRequest(BaseModel):
+    name: str
+    prompt: str = ""
+    strategy_weights: Optional[Dict[str, float]] = None
+    params: Optional[Dict[str, Any]] = None
+
+
+def _default_generation_stages(active_idx: int = -1, completed_up_to: int = -1) -> List[Dict[str, Any]]:
+    stages = [
+        {"id": "analyze_word", "label_pl": "Analiza słowa", "label_en": "Analyzing prompt"},
+        {"id": "autofusion_strategies", "label_pl": "Dobór i autofuzja strategii natury", "label_en": "Nature strategy autofusion"},
+        {"id": "compute_params", "label_pl": "Obliczenie parametrów", "label_en": "Computing parameters"},
+        {"id": "build_geometry", "label_pl": "Budowa geometrii", "label_en": "Building 3D geometry"},
+    ]
+    out: List[Dict[str, Any]] = []
+    for idx, st in enumerate(stages):
+        status = "pending"
+        if idx <= completed_up_to:
+            status = "done"
+        elif idx == active_idx:
+            status = "active"
+        out.append({**st, "status": status})
+    return out
+
+
+def _compact_version_metrics(solver_meta: Dict[str, Any], print_report: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "mass_g": solver_meta.get("mass_g"),
+        "safety_factor": solver_meta.get("safety_factor"),
+        "max_von_mises_mpa": solver_meta.get("max_von_mises_mpa"),
+        "faces": solver_meta.get("faces"),
+        "core_efficiency_index": solver_meta.get("core_efficiency_index"),
+        "structural_label": solver_meta.get("structural_label"),
+        "printable_ok": (print_report or {}).get("printable_ok"),
+    }
+
+
+def _record_version_snapshot(
+    kind: str,
+    prompt: str,
+    spec: BionicSpec,
+    *,
+    auto_plan: Optional[Dict[str, Any]] = None,
+    parent_version_id: Optional[str] = None,
+    prev_spec: Optional[BionicSpec] = None,
+    prev_meta: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    with STATE_LOCK:
+        hist: List[Dict[str, Any]] = list(STATE.get("version_history") or [])
+        next_num = len(hist) + 1
+        vid = f"v{next_num}"
+        cur_meta = dict(STATE.get("solver_meta") or {})
+        cur_rep = dict(STATE.get("print_report") or {})
+        diff = (
+            compute_spec_diff(prev_spec, spec, old_meta=prev_meta, new_meta=cur_meta)
+            if prev_spec is not None
+            else None
+        )
+        entry = {
+            "version_id": vid,
+            "parent_version_id": parent_version_id,
+            "created_at": datetime.now(timezone.utc).strftime("%H:%M:%S"),
+            "kind": kind,
+            "prompt": prompt,
+            "spec": spec.model_dump(),
+            "auto_plan": auto_plan,
+            "diff_from_parent": diff,
+            "metrics": _compact_version_metrics(cur_meta, cur_rep),
+        }
+        hist.append(entry)
+        STATE["version_history"] = hist
+        STATE["current_version_id"] = vid
+        if auto_plan is not None:
+            STATE["last_auto_plan"] = auto_plan
+        return entry
+
+
+def _find_version_locked(version_id: str) -> Optional[Dict[str, Any]]:
+    for v in list(STATE.get("version_history") or []):
+        if v.get("version_id") == version_id:
+            return v
+    return None
+
+
+@app.post("/api/ai/auto_plan", tags=["AI & Media"])
+def api_ai_auto_plan(req: AutoPlanRequest) -> Dict[str, Any]:
+    """Analyze the main prompt and return all auto-selected parameters + nature strategy autofusion weights."""
+    with STATE_LOCK:
+        cur_spec = STATE["current_spec"] if req.refine else None
+    plan, used_provider, warning = analyze_prompt_auto_plan(
+        req.prompt,
+        router=ai_router,
+        provider=req.provider,
+        model_name=req.model_name,
+        manual_overrides=req.manual_overrides,
+        current_spec=cur_spec,
+        refine=req.refine,
+        lang=req.lang,
+    )
+    with STATE_LOCK:
+        STATE["last_auto_plan"] = plan
+    return {
+        "ok": True,
+        "provider": used_provider,
+        "warning": warning,
+        "auto_plan": plan,
+        "strategy_catalog": STRATEGY_CATALOG,
+        "generation_stages": _default_generation_stages(completed_up_to=2),
+    }
+
+
+@app.post("/api/ai/auto_generate", tags=["AI & Media"])
+def api_ai_auto_generate(req: AutoGenerateRequest) -> Dict[str, Any]:
+    """Prompt-First 1-click generation: analyze word -> autofuse strategies -> compute params -> build 3D geometry -> record vN."""
+    with STATE_LOCK:
+        STATE["generation_stages"] = _default_generation_stages(active_idx=0)
+        prev_vid = STATE.get("current_version_id")
+        prev_spec = STATE["current_spec"].model_copy(deep=True) if prev_vid else None
+        prev_meta = dict(STATE.get("solver_meta") or {}) if prev_vid else None
+
+    if req.auto_plan and isinstance(req.auto_plan, dict):
+        from biotopo.ai.auto_director import sanitize_auto_plan
+
+        plan = sanitize_auto_plan(
+            req.auto_plan,
+            prompt=req.prompt,
+            manual_overrides=req.manual_overrides,
+            lang=req.lang,
+        )
+        used_provider = req.provider or "heuristic_bionic"
+        warn = "; ".join(plan.get("sanity_warnings") or []) or None
+    else:
+        plan, used_provider, warn = analyze_prompt_auto_plan(
+            req.prompt,
+            router=ai_router,
+            provider=req.provider,
+            model_name=req.model_name,
+            manual_overrides=req.manual_overrides,
+            lang=req.lang,
+        )
+
+    with STATE_LOCK:
+        STATE["generation_stages"] = _default_generation_stages(active_idx=2, completed_up_to=1)
+        STATE["last_auto_plan"] = plan
+
+    prefs = dict(plan.get("design_preferences") or {})
+    if req.mesh_quality in ("draft", "standard", "high", "ultra"):
+        prefs["mesh_quality"] = req.mesh_quality
+
+    ref_paths = _resolve_refs_http(req.reference_ids)
+    spec, gen_provider, gen_warn = ai_router.generate_spec(
+        req.prompt,
+        provider=req.provider,
+        model_name=req.model_name,
+        effort=req.effort,
+        refine=False,
+        image_paths=ref_paths,
+        design_preferences=prefs,
+    )
+    spec = apply_design_preferences(spec, prefs)
+    val_res = validate_bionic_spec(spec)
+    val_warn = "; ".join(val_res.get("errors") or []) if not val_res.get("ok", True) else None
+
+    final_warn = "; ".join([w for w in (warn, gen_warn, val_warn) if w]) or None
+    with STATE_LOCK:
+        STATE["generation_stages"] = _default_generation_stages(active_idx=3, completed_up_to=2)
+        STATE["ai_last_history"] = []
+
+    target = max(1, min(4, int(req.stop_at_stage)))
+    _run_to_stage(spec, target_stage=target, provider_label=gen_provider or used_provider, ai_warning=final_warn, force_reset=True)
+
+    with STATE_LOCK:
+        STATE["generation_stages"] = _default_generation_stages(completed_up_to=3)
+        STATE["last_auto_plan"] = None
+        final_spec = STATE["current_spec"].model_copy(deep=True)
+
+    ver_entry = _record_version_snapshot(
+        kind="auto_generate",
+        prompt=req.prompt,
+        spec=final_spec,
+        auto_plan=plan,
+        parent_version_id=None,
+        prev_spec=prev_spec,
+        prev_meta=prev_meta,
+    )
+    resp = _state_response()
+    resp["version_entry"] = ver_entry
+    resp["auto_plan"] = plan
+    resp["strategy_catalog"] = STRATEGY_CATALOG
+    return resp
+
+
+@app.post("/api/ai/refine_model", tags=["AI & Media"])
+def api_ai_refine_model(req: RefineModelRequest) -> Dict[str, Any]:
+    """Apply a targeted refinement prompt preserving current model, params & strategy context, and record v(N+1) + diff."""
+    with STATE_LOCK:
+        base_ver = _find_version_locked(req.base_version_id) if req.base_version_id else None
+        if base_ver is not None:
+            base_spec = BionicSpec.model_validate(base_ver["spec"])
+            parent_vid = base_ver["version_id"]
+            old_meta = dict(base_ver.get("metrics") or {})
+        else:
+            base_spec = STATE["current_spec"].model_copy(deep=True)
+            parent_vid = STATE.get("current_version_id")
+            old_meta = dict(STATE.get("solver_meta") or {})
+        STATE["generation_stages"] = _default_generation_stages(active_idx=1, completed_up_to=0)
+
+    refined_spec, used_provider, warn = apply_targeted_refinement(
+        base_spec,
+        req.refine_prompt,
+        router=ai_router,
+        provider=req.provider,
+        model_name=req.model_name,
+        manual_overrides=req.manual_overrides,
+        lang=req.lang,
+    )
+    if req.mesh_quality in ("draft", "standard", "high", "ultra"):
+        refined_spec.bionic.mesh_quality = req.mesh_quality  # type: ignore[assignment]
+
+    with STATE_LOCK:
+        STATE["generation_stages"] = _default_generation_stages(active_idx=3, completed_up_to=2)
+
+    target = max(1, min(4, int(req.stop_at_stage)))
+    _run_to_stage(refined_spec, target_stage=target, provider_label=used_provider, ai_warning=warn, force_reset=False)
+
+    with STATE_LOCK:
+        STATE["generation_stages"] = _default_generation_stages(completed_up_to=3)
+        STATE["last_auto_plan"] = None
+        final_spec = STATE["current_spec"].model_copy(deep=True)
+
+    ver_entry = _record_version_snapshot(
+        kind="refinement",
+        prompt=req.refine_prompt,
+        spec=final_spec,
+        auto_plan=None,
+        parent_version_id=parent_vid,
+        prev_spec=base_spec,
+        prev_meta=old_meta,
+    )
+    resp = _state_response()
+    resp["version_entry"] = ver_entry
+    resp["diff"] = ver_entry.get("diff_from_parent")
+    resp["strategy_catalog"] = STRATEGY_CATALOG
+    return resp
+
+
+@app.get("/api/versions", tags=["AI & Media"])
+def api_list_versions() -> Dict[str, Any]:
+    with STATE_LOCK:
+        return {
+            "current_version_id": STATE.get("current_version_id"),
+            "versions": list(STATE.get("version_history") or []),
+        }
+
+
+@app.post("/api/versions/{version_id}/select", tags=["AI & Media"])
+def api_select_version(version_id: str, stop_at_stage: int = 4) -> Dict[str, Any]:
+    with STATE_LOCK:
+        target_ver = _find_version_locked(version_id)
+        if target_ver is None:
+            raise HTTPException(status_code=404, detail=f"Nieznana wersja: {version_id}")
+        spec = BionicSpec.model_validate(target_ver["spec"])
+        STATE["current_version_id"] = version_id
+        STATE["last_auto_plan"] = target_ver.get("auto_plan")
+    stage = max(1, min(4, int(stop_at_stage)))
+    _run_to_stage(spec, target_stage=stage, provider_label=f"version:{version_id}", force_reset=False)
+    return _state_response()
+
+
+@app.post("/api/versions/{version_id}/branch", tags=["AI & Media"])
+def api_branch_version(version_id: str, stop_at_stage: int = 4) -> Dict[str, Any]:
+    with STATE_LOCK:
+        src_ver = _find_version_locked(version_id)
+        if src_ver is None:
+            raise HTTPException(status_code=404, detail=f"Nieznana wersja: {version_id}")
+        src_spec = BionicSpec.model_validate(src_ver["spec"])
+        src_meta = dict(src_ver.get("metrics") or {})
+    stage = max(1, min(4, int(stop_at_stage)))
+    _run_to_stage(src_spec, target_stage=stage, provider_label=f"branch:{version_id}", force_reset=False)
+    with STATE_LOCK:
+        final_spec = STATE["current_spec"].model_copy(deep=True)
+    entry = _record_version_snapshot(
+        kind="branch",
+        prompt=f"Rozgałęzienie z {version_id}: {src_ver.get('prompt', '')}",
+        spec=final_spec,
+        auto_plan=src_ver.get("auto_plan"),
+        parent_version_id=version_id,
+        prev_spec=src_spec,
+        prev_meta=src_meta,
+    )
+    resp = _state_response()
+    resp["version_entry"] = entry
+    return resp
+
+
+@app.get("/api/versions/compare", tags=["AI & Media"])
+def api_compare_versions(from_version: str, to_version: str) -> Dict[str, Any]:
+    with STATE_LOCK:
+        v_from = _find_version_locked(from_version)
+        v_to = _find_version_locked(to_version)
+        if v_from is None or v_to is None:
+            raise HTTPException(status_code=404, detail="Nie znaleziono wskazanych wersji do porównania.")
+        s_from = BionicSpec.model_validate(v_from["spec"])
+        s_to = BionicSpec.model_validate(v_to["spec"])
+        diff = compute_spec_diff(s_from, s_to, old_meta=v_from.get("metrics"), new_meta=v_to.get("metrics"))
+    return {
+        "from_version": from_version,
+        "to_version": to_version,
+        "diff": diff,
+    }
+
+
+@app.get("/api/recipes", tags=["AI & Media"])
+def api_list_recipes() -> Dict[str, Any]:
+    return {
+        "seeds": INSPIRATION_SEEDS,
+        "recipes": list_recipes(RECIPES_DIR),
+        "strategy_catalog": STRATEGY_CATALOG,
+    }
+
+
+@app.post("/api/recipes", tags=["AI & Media"])
+def api_save_recipe(req: SaveRecipeRequest) -> Dict[str, Any]:
+    with STATE_LOCK:
+        cur = STATE["current_spec"]
+        weights = req.strategy_weights or dict(cur.bionic.strategy_weights or {})
+        params = req.params or {
+            "material": cur.material,
+            "design_scope": cur.bionic.design_scope,
+            "construction_mode": cur.bionic.construction_mode,
+            "bio_pattern": cur.bionic.bio_pattern,
+            "bio_patterns_mix": list(cur.bionic.bio_patterns_mix),
+            "bionic_flair": cur.bionic.bionic_flair,
+            "spatial_freedom": cur.bionic.spatial_freedom,
+            "target_safety_factor": cur.optimizer.target_safety_factor,
+        }
+    rec = save_recipe(
+        RECIPES_DIR,
+        {
+            "name": req.name,
+            "prompt": req.prompt,
+            "strategy_weights": weights,
+            "params": params,
+        },
+    )
+    return {"ok": True, "recipe": rec, "recipes": list_recipes(RECIPES_DIR)}
+
+
+@app.delete("/api/recipes/{recipe_id}", tags=["AI & Media"])
+def api_delete_recipe(recipe_id: str) -> Dict[str, Any]:
+    deleted = delete_recipe(RECIPES_DIR, recipe_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Nie znaleziono receptury.")
+    return {"ok": True, "recipes": list_recipes(RECIPES_DIR)}
+
+
+class ChatImagePromptRequest(BaseModel):
+    prompt: str = ""
+    mode: str = "concept"
+    style: str = "studio_pbr"
+    aspect_ratio: str = "16:9"
+    include_current_spec: bool = True
+    lang: str = "pl"
+
+
+@app.post("/api/ai/chat_image_prompt", tags=["AI & Media"])
+def api_chat_image_prompt(req: ChatImagePromptRequest) -> Dict[str, Any]:
+    """Generate a ready-to-paste image prompt for regular AI chat windows (ChatGPT / Gemini / Grok)."""
+    with STATE_LOCK:
+        cur_spec = STATE["current_spec"].model_copy(deep=True) if req.include_current_spec else None
+        auto_plan = STATE.get("last_auto_plan")
+        preview_url = STATE.get("preview_render_url")
+    payload = build_chat_image_prompt(
+        req.prompt,
+        mode=req.mode,
+        style=req.style,
+        spec=cur_spec,
+        auto_plan=auto_plan,
+        aspect_ratio=req.aspect_ratio,
+        lang=req.lang,
+    )
+    payload["styles"] = CHAT_IMAGE_STYLES
+    payload["preview_render_url"] = preview_url
+    return payload

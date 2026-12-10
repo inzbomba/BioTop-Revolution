@@ -1,10 +1,21 @@
 @echo off
 setlocal
 chcp 65001 >nul
+title BioTop Studio
 cd /d "%~dp0"
 
+echo.
+echo   ╔══════════════════════════════════════════════════════╗
+echo   ║   BioTop Studio — 3D Bionic Topology Optimization    ║
+echo   ╚══════════════════════════════════════════════════════╝
+echo.
+
+set "VENV_PY=%~dp0..\.venv\Scripts\python.exe"
+if exist "%~dp0..\install_manifest.json" if exist "%VENV_PY%" goto :check_venv_py
 set "VENV_PY=%~dp0.venv\Scripts\python.exe"
 if not exist "%VENV_PY%" goto :find_system_py
+
+:check_venv_py
 "%VENV_PY%" -c "import sys; raise SystemExit(0 if (3,10)<=sys.version_info[:2]<(3,14) else 1)" >nul 2>nul
 if errorlevel 1 goto :find_system_py
 "%VENV_PY%" "%~dp0start.py" %*

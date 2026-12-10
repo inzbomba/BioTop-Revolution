@@ -17,10 +17,16 @@ import httpx
 from biotopo.materials import MATERIALS
 from biotopo.models import (
     BASE_CONSTRUCTION_MODES,
+    BionicParameters,
     BionicSpec,
     FunctionalZone,
+    INTERNAL_CORE_MODES,
+    LoadSettings,
+    OptimizerSettings,
+    OrganicStroke,
     PRESETS,
     _CONSTRUCTION_MODE_ALIASES,
+    _INTERNAL_CORE_MODE_ALIASES,
     _PATTERN_ALIASES,
     rescale_spec_geometry,
 )
@@ -315,6 +321,68 @@ def apply_design_preferences(
                 out.bionic.trabecular_scale_mm = float(max(4.0, min(80.0, float(sc))))
             except Exception:
                 pass
+        strat_w = design_preferences.get("strategy_weights")
+        if isinstance(strat_w, dict) and strat_w:
+            cleaned_sw: Dict[str, float] = {}
+            for k, v in strat_w.items():
+                kn = _PATTERN_ALIASES.get(str(k).lower().strip(), str(k).lower().strip())
+                if kn in _VALID_PATTERNS and kn not in ("auto_supreme", "hybrid_mix", "solid"):
+                    try:
+                        fv = float(v)
+                        if fv > 0.0:
+                            cleaned_sw[kn] = cleaned_sw.get(kn, 0.0) + fv
+                    except Exception:
+                        pass
+            if cleaned_sw:
+                tot = sum(cleaned_sw.values())
+                norm_sw = {k: round(v / tot, 4) for k, v in cleaned_sw.items()}
+                diff = round(1.0 - sum(norm_sw.values()), 4)
+                if abs(diff) > 0.0:
+                    mk = max(norm_sw, key=lambda x: norm_sw[x])
+                    norm_sw[mk] = round(max(0.0001, norm_sw[mk] + diff), 4)
+                out.bionic.strategy_weights = norm_sw
+                if not out.bionic.bio_patterns_mix:
+                    out.bionic.bio_patterns_mix = list(norm_sw.keys())
+                    if len(out.bionic.bio_patterns_mix) >= 2 and out.bionic.bio_pattern != "auto_supreme":
+                        out.bionic.bio_pattern = "hybrid_mix"
+        icm = design_preferences.get("internal_core_mode")
+        if isinstance(icm, str):
+            icm_norm = _INTERNAL_CORE_MODE_ALIASES.get(icm.lower().strip(), icm.lower().strip())
+            if icm_norm in INTERNAL_CORE_MODES:
+                out.bionic.internal_core_mode = icm_norm  # type: ignore[assignment]
+        vf_pref = design_preferences.get("volume_fraction")
+        if vf_pref is not None:
+            try:
+                out.bionic.volume_fraction = float(max(0.05, min(0.9, float(vf_pref))))
+            except Exception:
+                pass
+        cs_pref = design_preferences.get("cortical_shell_mm")
+        if cs_pref is not None:
+            try:
+                out.bionic.cortical_shell_mm = float(max(0.4, min(200.0, float(cs_pref))))
+            except Exception:
+                pass
+        ob_pref = design_preferences.get("organic_blend_radius")
+        if ob_pref is not None:
+            try:
+                out.bionic.organic_blend_radius = float(max(1.5, min(250.0, float(ob_pref))))
+            except Exception:
+                pass
+        sm_pref = design_preferences.get("smoothing_iterations")
+        if sm_pref is not None:
+            try:
+                out.bionic.smoothing_iterations = int(max(0, min(30, int(sm_pref))))
+            except Exception:
+                pass
+        if "flat_base_cut" in design_preferences and design_preferences.get("flat_base_cut") is not None:
+            out.bionic.flat_base_cut = bool(design_preferences.get("flat_base_cut"))
+        mq_pref = design_preferences.get("mesh_quality")
+        if isinstance(mq_pref, str) and mq_pref.strip() in ("draft", "standard", "high", "ultra"):
+            out.bionic.mesh_quality = mq_pref.strip()  # type: ignore[assignment]
+        if "wolff_field_align" in design_preferences and design_preferences.get("wolff_field_align") is not None:
+            out.bionic.wolff_field_align = bool(design_preferences.get("wolff_field_align"))
+        if "murray_vascular_channels" in design_preferences and design_preferences.get("murray_vascular_channels") is not None:
+            out.bionic.murray_vascular_channels = bool(design_preferences.get("murray_vascular_channels"))
 
     opt_m = design_preferences.get("optimizer_method")
     if isinstance(opt_m, str):
@@ -477,6 +545,20 @@ def format_design_preferences_prompt(
             "bez guzów i klockowatych zgrubień.\n"
         )
     return "\n".join(lines)
+
+
+def _format_provider_error(exc: Exception) -> str:
+    """Format LLM/CLI errors concisely without dumping full SYSTEM_PROMPT command args."""
+    if isinstance(exc, subprocess.CalledProcessError):
+        err_tail = (getattr(exc, "stderr", None) or getattr(exc, "output", None) or "").strip()
+        if err_tail:
+            err_tail = err_tail.splitlines()[-1][:160]
+            return f"CLI kod {exc.returncode}: {err_tail}"
+        return f"CLI zakończyło się kodem {exc.returncode}"
+    msg = str(exc or "").strip()
+    if len(msg) > 180:
+        return msg[:177] + "..."
+    return msg or type(exc).__name__
 
 
 class AIRouter:
@@ -1115,7 +1197,7 @@ class AIRouter:
                     f"'Pobierz i wykonaj pending task z biotopo-studio'."
                 )
                 return spec, f"Antigravity Inbox ({task['target_model']})", warn
-            warning_msg = f"Dostawca '{norm_prov}' ({model_name or 'domyślny'}) zgłosił błąd: {exc}. Użyto zapasowego Syntezatora."
+            warning_msg = f"Dostawca '{norm_prov}' ({model_name or 'domyślny'}) niedostępny ({_format_provider_error(exc)}). Użyto lokalnego Syntezatora."
             used_label = f"{norm_prov} -> Syntezator"
 
         if raw_text and raw_text.strip():
@@ -1462,12 +1544,172 @@ class AIRouter:
         """Rule-based biomimetic parser supporting Character-First prefs, stress/SF keywords & 3D presets."""
         p_low = prompt.lower()
 
-        if any(k in p_low for k in ["słuchawk", "sluchawk", "stojak", "headphone", "stand", "drapacz"]):
+        if any(k in p_low for k in ["wazon", "kielich", "vase", "chalice", "vessel", "flakon", "puchar"]):
+            base = BionicSpec(
+                project_name="Bioniczny Wazon / Kielich",
+                description="Bioniczny wazon kielichowy o falującym profilu i lekkiej strukturze wewnętrznej.",
+                bounding_box_mm=(96.0, 96.0, 160.0),
+                zones=[
+                    FunctionalZone(
+                        name="base_foot",
+                        role="ground_contact",
+                        shape="cylinder",
+                        center=(0.0, 0.0, -72.0),
+                        radius=30.0,
+                        height=14.0,
+                        axis="z",
+                    ),
+                    FunctionalZone(
+                        name="rim_crown",
+                        role="load",
+                        shape="cylinder",
+                        center=(0.0, 0.0, 70.0),
+                        radius=36.0,
+                        height=12.0,
+                        axis="z",
+                        force_vector=(0.0, 0.0, -45.0),
+                    ),
+                    FunctionalZone(
+                        name="interior_cavity",
+                        role="keep_out",
+                        shape="cylinder",
+                        center=(0.0, 0.0, -4.0),
+                        radius=20.0,
+                        height=100.0,
+                        axis="z",
+                    ),
+                ],
+                strokes=[
+                    OrganicStroke(
+                        name="vessel_rib_1",
+                        kind="spine",
+                        points=[(28.0, 0.0, -68.0), (38.0, 6.0, -20.0), (24.0, 4.0, 26.0), (36.0, 0.0, 70.0)],
+                        radius_start=6.5,
+                        radius_end=5.0,
+                    ),
+                    OrganicStroke(
+                        name="vessel_rib_2",
+                        kind="spine",
+                        points=[(-28.0, 0.0, -68.0), (-38.0, -6.0, -20.0), (-24.0, -4.0, 26.0), (-36.0, 0.0, 70.0)],
+                        radius_start=6.5,
+                        radius_end=5.0,
+                    ),
+                    OrganicStroke(
+                        name="vessel_rib_3",
+                        kind="spine",
+                        points=[(0.0, 28.0, -68.0), (-6.0, 38.0, -20.0), (4.0, 24.0, 26.0), (0.0, 36.0, 70.0)],
+                        radius_start=6.5,
+                        radius_end=5.0,
+                    ),
+                    OrganicStroke(
+                        name="vessel_rib_4",
+                        kind="spine",
+                        points=[(0.0, -28.0, -68.0), (6.0, -38.0, -20.0), (-4.0, -24.0, 26.0), (0.0, -36.0, 70.0)],
+                        radius_start=6.5,
+                        radius_end=5.0,
+                    ),
+                    OrganicStroke(
+                        name="vessel_waist_ring",
+                        kind="ring",
+                        points=[(25.0, 0.0, 24.0), (0.0, 25.0, 24.0), (-25.0, 0.0, 24.0), (0.0, -25.0, 24.0), (25.0, 0.0, 24.0)],
+                        radius_start=5.5,
+                        radius_end=5.5,
+                    ),
+                ],
+                bionic=BionicParameters(
+                    archetype="organic_sculpt",
+                    construction_mode="exoskeleton_ribs",
+                    bio_pattern="nautilus_spiral",
+                    spatial_freedom=0.45,
+                    bionic_flair=0.72,
+                    volume_fraction=0.34,
+                    cortical_shell_mm=2.4,
+                    trabecular_scale_mm=8.5,
+                    trabecular_porosity=0.45,
+                    organic_blend_radius=9.0,
+                    flat_base_cut=True,
+                ),
+                material="pla",
+                print_material="pla",
+                loads=LoadSettings(include_self_weight=True, live_load_mass_kg=0.5),
+                optimizer=OptimizerSettings(method="sko_tree", target_safety_factor=2.0),
+            )
+        elif any(k in p_low for k in ["podstawk", "uchwyt", "telefon", "holder", "cradle", "phone stand", "coaster"]):
+            base = BionicSpec(
+                project_name="Geometryczna Podstawka / Uchwyt",
+                description="Ergonomiczna podstawka / uchwyt z płaską podstawą i żebrowanym wspornikiem.",
+                bounding_box_mm=(105.0, 90.0, 115.0),
+                zones=[
+                    FunctionalZone(
+                        name="desk_base",
+                        role="ground_contact",
+                        shape="box",
+                        center=(0.0, 0.0, -50.0),
+                        radius=40.0,
+                        height=14.0,
+                        axis="z",
+                    ),
+                    FunctionalZone(
+                        name="cradle_rest",
+                        role="load",
+                        shape="box",
+                        center=(0.0, 18.0, 22.0),
+                        radius=26.0,
+                        height=16.0,
+                        axis="y",
+                        force_vector=(0.0, -25.0, -60.0),
+                    ),
+                ],
+                strokes=[
+                    OrganicStroke(
+                        name="cradle_spine_left",
+                        kind="spine",
+                        points=[(-24.0, -18.0, -48.0), (-20.0, 4.0, -10.0), (-18.0, 18.0, 38.0)],
+                        radius_start=7.5,
+                        radius_end=6.0,
+                    ),
+                    OrganicStroke(
+                        name="cradle_spine_right",
+                        kind="spine",
+                        points=[(24.0, -18.0, -48.0), (20.0, 4.0, -10.0), (18.0, 18.0, 38.0)],
+                        radius_start=7.5,
+                        radius_end=6.0,
+                    ),
+                    OrganicStroke(
+                        name="front_lip",
+                        kind="spine",
+                        points=[(-28.0, 24.0, -44.0), (0.0, 28.0, -42.0), (28.0, 24.0, -44.0)],
+                        radius_start=6.0,
+                        radius_end=6.0,
+                    ),
+                ],
+                bionic=BionicParameters(
+                    archetype="mechanical_bracket",
+                    construction_mode="openwork_lattice",
+                    bio_pattern="voronoi_truss",
+                    spatial_freedom=0.25,
+                    bionic_flair=0.45,
+                    volume_fraction=0.32,
+                    cortical_shell_mm=2.2,
+                    trabecular_scale_mm=8.0,
+                    trabecular_porosity=0.42,
+                    organic_blend_radius=7.5,
+                    flat_base_cut=True,
+                    design_scope="print_3d",
+                    print_structure_mode="bionic_infill",
+                ),
+                material="petg",
+                print_material="petg",
+                loads=LoadSettings(include_self_weight=True, live_load_mass_kg=0.6),
+                optimizer=OptimizerSettings(method="stress_constrained", target_safety_factor=2.2),
+            )
+        elif any(k in p_low for k in ["słuchawk", "sluchawk", "stojak", "headphone", "stand", "drapacz"]):
             base = PRESETS["bionic_headphone_stand"].model_copy(deep=True)
         elif any(k in p_low for k in ["bombk", "ozdob", "choink", "kocio", "bauble", "ornament"]):
             base = PRESETS["bionic_bauble_kociorozek"].model_copy(deep=True)
-        elif any(k in p_low for k in ["lamp", "abażur", "abazur", "koral", "świecznik", "lantern"]):
+        elif any(k in p_low for k in ["lamp", "abażur", "abazur", "koral", "świecznik", "lantern", "osłon", "oslon", "klosz", "shade", "diffuser"]):
             base = PRESETS["bionic_coral_lamp"].model_copy(deep=True)
+            base.bionic.flat_base_cut = True
         elif any(k in p_low for k in ["krzesł", "krzesl", "fotel", "chair", "taboret", "siedzisk", "mebel", "ławka", "lawka", "stół", "stol", "stolik", "table"]):
             base = PRESETS["bionic_chair"].model_copy(deep=True)
         elif any(k in p_low for k in ["altan", "pawilon", "gazebo", "pergola", "kolumn", "liść", "lisc", "wiktori", "roślin", "roslin", "bambus", "drzew", "kielich"]):
