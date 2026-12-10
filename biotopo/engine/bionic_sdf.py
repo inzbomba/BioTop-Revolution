@@ -4822,6 +4822,7 @@ def generate_bionic_mesh(
 
     streamlines_traced = 0
     fenestration_applied = False
+    _fen_reason = None
     if any(v > 0.01 for v in (b_bio_fillet, b_multiscale, b_streamlines, b_org_warp, b_fenestration)):
         from biotopo.engine.bionic_advanced import (
             apply_bionic_fenestration,
@@ -4850,6 +4851,7 @@ def generate_bionic_mesh(
             sdf, fenestration_applied = apply_bionic_fenestration(
                 sdf, X, Y, Z, work_spec, vm_highres, voxel_mm, extents, b_fenestration
             )
+            _fen_reason = getattr(apply_bionic_fenestration, "last_reason", None)
 
     fw_ctx: Optional[Dict[str, Any]] = None
     exact_sdf_for_mold: Optional[np.ndarray] = None
@@ -5302,6 +5304,7 @@ def generate_bionic_mesh(
             "organic_warp_strength": round(b_org_warp, 2),
             "bionic_fenestration": round(b_fenestration, 2),
             "fenestration_applied": bool(fenestration_applied),
+            "fenestration_skip_reason": _fen_reason if (b_fenestration > 0.01 and not fenestration_applied) else None,
             "tensegrity_dual_material": bool(b_tensegrity),
             "core_fill_material": b_core_fill_mat,
             "foam_fiber_reinforcement": round(b_foam_fiber, 2),

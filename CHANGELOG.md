@@ -2,6 +2,20 @@
 
 All notable changes to **BIOTOP / BioTop Studio** (*Stwarzarka / Stwarzanie Organiczne*) are documented in this file.
 
+## [v1.1.0] — 2026-12-10
+
+### Engineering Verification & CAD Export
+- **Final-Body Voxel Hex8 FEM Verification:** Added post-generation voxel Hex8 FEM check (`POST /api/final_check`, CLI `final-check`, MCP `biotopo_final_check`) with UI button, auto-check toggle, multi-load-case single factorization, and automatic voxel coarsening for large parts.
+- **Whole-Body Faceted STEP Export:** Added `/api/download/step_body` for exporting the complete finished solid body alongside interface-only STEP zones.
+
+### AI Reliability & Import Upgrades
+- **Model-Aware Timeouts & Honest Fallback:** Per-model/effort AI timeout floors, explicit `ai_fallback` flag with red UI banner, tolerant chat-JSON import, and improved offline parameter synthesis.
+
+### Installers, Packaging & Public Releases
+- **Windows Installer Reliability Fixes:** Fixed PowerShell 5.1 `Buffer.BlockCopy` crash in `Get-DepsHash` (`MemoryStream` rewrite), added `ensurepip` fallback, unbuffered real-time `pip` progress streaming, `UseMnemonic = $false`, `installer.log`, and safe GUI exception handling.
+- **Terminal Installer Option (`install_windows_cli.bat`):** Added a dedicated terminal-mode launcher alongside `install_windows.bat` (GUI).
+- **Clearer GitHub Releases & Download UX:** Top-level OS download/install matrix in `README.md` / `README_PL.md` and release notes template in `.github/workflows/release.yml`.
+
 ## [v1.0.0] — Initial Public Release
 
 ### Breakthrough Morphogenesis & Physics Engine

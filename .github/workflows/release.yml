@@ -115,4 +115,17 @@ jobs:
           tag_name: ${{ needs.version.outputs.tag }}
           name: BioTop Studio ${{ needs.version.outputs.tag }}
           generate_release_notes: true
+          body: |
+            ## What to download / Co pobrać?
+
+            > Ignore `Source code (zip/tar.gz)` unless you want raw repository files — pick the installer for your OS below.
+            > Pomiń `Source code (zip/tar.gz)` — pobierz gotowy instalator dla swojego systemu z tabeli poniżej.
+
+            | System | File to download / Plik | Install (1 step) / Instalacja |
+            | :--- | :--- | :--- |
+            | **Windows** | `BioTopStudio-Setup-${{ needs.version.outputs.version }}.exe` | Double-click `.exe` and follow wizard (auto Python 3.12 + `.venv` + Desktop shortcut) |
+            | **macOS** | `BioTopStudio-${{ needs.version.outputs.version }}-macos.dmg` | Open `.dmg`, drag **BioTop Studio.app** to **Applications**, launch |
+            | **Linux (Debian/Ubuntu)** | `biotop-studio_${{ needs.version.outputs.version }}_all.deb` | `sudo apt install ./biotop-studio_${{ needs.version.outputs.version }}_all.deb` |
+            | **Linux (other/portable)** | `BioTopStudio-${{ needs.version.outputs.version }}-linux.tar.gz` | Extract and run `./install_mac_linux.sh` |
+
           files: release-assets/*

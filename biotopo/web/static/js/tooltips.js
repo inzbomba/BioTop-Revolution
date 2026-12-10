@@ -62,8 +62,32 @@ export const TOOLTIP_CATALOG = [
     selector: 'a[href="/api/download/step"]',
     title: ['Pobierz STEP (CAD)', 'Download STEP (CAD)'],
     desc: [
-      'Eksportuje dokładne interfejsy, otwory i gniazda montażowe jako parametryczny plik CAD STEP.',
-      'Exports exact interfaces, bolt holes, and mounting sockets as a parametric STEP CAD file.',
+      'Eksportuje dokładne interfejsy, otwory i gniazda montażowe jako parametryczny plik CAD STEP (bez bryły — całą bryłę daje „STEP (cała bryła)”).',
+      'Exports exact interfaces, bolt holes, and mounting sockets as a parametric STEP CAD file (no body — use “STEP (whole body)”).',
+    ],
+  },
+  {
+    selector: '#btnFinalCheck',
+    title: ['Sprawdź gotową bryłę', 'Check the finished body'],
+    desc: [
+      'Liczy MES jeszcze raz, na drobnych wokselach gotowej bryły (z wnętrzem), z tymi samymi podporami, siłami i materiałem. SF z optymalizacji to szacunek na zgrubnej siatce: bywa zawyżony na cienkich prętach i nie widzi struktury wewnętrznej. Trwa od kilku sekund (małe części) do ok. 4 min (meble).',
+      'Re-runs FEM on fine voxels of the finished body (incl. internal core) with the same supports, loads and material. The optimiser SF is a coarse-grid estimate: it can be optimistic on thin members and ignores the internal core. Takes seconds (small parts) to ~4 min (furniture).',
+    ],
+  },
+  {
+    selector: '#chkFinalCheckAuto, label[for="chkFinalCheckAuto"]',
+    title: ['Sprawdzaj po każdym przeliczeniu', 'Check after every rebuild'],
+    desc: [
+      'Po każdym zbudowaniu bryły automatycznie liczy „gotową bryłę” (opcja zapisywana w projekcie). Wydłuża przeliczenie o kilka sekund do kilku minut. Warianty i ewolucja nadal używają szybkiego szacunku.',
+      'Automatically runs the finished-body check after every mesh build (saved in the project). Adds seconds to a few minutes. Variants and evolution still use the fast estimate.',
+    ],
+  },
+  {
+    selector: 'a[href="/api/download/step_body"]',
+    title: ['Pobierz STEP całej bryły', 'Download STEP of the whole body'],
+    desc: [
+      'Cała bryła jako bryła STEP (fasetowana z siatki, przy dużych modelach uproszczona do ok. 20 tys. trójkątów). Eksport trwa 20–60 s.',
+      'The whole body as a faceted STEP solid (from the mesh, decimated to ~20k triangles for large models). Export takes 20–60 s.',
     ],
   },
   {

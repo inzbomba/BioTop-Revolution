@@ -47,7 +47,7 @@ class BiotopoClient:
         base_url: Optional[str] = None,
         *,
         api_key: Optional[str] = None,
-        timeout: float = 360.0,
+        timeout: float = 900.0,  # covers server AI timeouts for strong models (see router.recommended_timeout_sec)
         http_client: Optional[httpx.Client] = None,
     ) -> None:
         env_url = os.getenv("BIOTOPO_STUDIO_URL", "http://127.0.0.1:8080")
@@ -269,6 +269,11 @@ class BiotopoClient:
         payload = self._serialize_spec(spec)
         return self._request("POST", "/api/stage/mesh", json_body=payload)
 
+    def final_check(self, h_mm: Optional[float] = None) -> Dict[str, Any]:
+        """Final-body check: voxel FEM on the finished mesh (incl. internal core), BCs from spec zones."""
+        body: Dict[str, Any] = {} if h_mm is None else {"h_mm": float(h_mm)}
+        return self._request("POST", "/api/final_check", json_body=body)
+
     def run_print_prep(
         self,
         spec: Optional[SpecInput] = None,
@@ -340,6 +345,7 @@ class BiotopoClient:
         export_freecad: bool = False,
         export_blender: bool = False,
         include_full_state: bool = False,
+        strict: bool = True,
     ) -> Dict[str, Any]:
         """Single-call automation endpoint (`POST /api/pipeline/run`) for external applications."""
         body: Dict[str, Any] = {
@@ -356,6 +362,7 @@ class BiotopoClient:
             "export_freecad": bool(export_freecad),
             "export_blender": bool(export_blender),
             "include_full_state": bool(include_full_state),
+            "strict": bool(strict),
         }
         if spec is not None:
             body["spec"] = self._serialize_spec(spec)
@@ -467,7 +474,7 @@ class BiotopoClient:
         job_id: str,
         *,
         poll_interval: float = 2.0,
-        timeout: float = 420.0,
+        timeout: float = 900.0,
         on_update: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
         """Poll `get_ai_job` until the job stops running or timeout expires."""
@@ -520,7 +527,7 @@ class BiotopoClient:
             body["critic_model"] = critic_model
         if design_preferences is not None:
             body["design_preferences"] = design_preferences
-        return self._request("POST", "/api/ai/critique", json_body=body, timeout=180.0)
+        return self._request("POST", "/api/ai/critique", json_body=body, timeout=780.0)
 
     def dispatch_antigravity(
         self,
@@ -626,6 +633,7 @@ class BiotopoClient:
         task_status: str = "completed",
         notes: str = "",
         critic_review: Optional[Dict[str, Any]] = None,
+        strict: bool = True,
     ) -> Dict[str, Any]:
         """Import a full BionicSpec, surgical patch, or raw Markdown/JSON reply from an external AI assistant."""
         body: Dict[str, Any] = {
@@ -637,6 +645,7 @@ class BiotopoClient:
             "complete_pending_task": bool(complete_pending_task),
             "task_status": task_status,
             "notes": notes,
+            "strict": bool(strict),
         }
         if spec is not None:
             body["spec"] = self._serialize_spec(spec)

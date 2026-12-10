@@ -242,3 +242,24 @@ def test_packaging_configs_and_icons_exist() -> None:
             assert len(debs) == 1
             info = subprocess.run(["dpkg-deb", "--info", str(debs[0])], capture_output=True, text=True, check=True)
             assert "Package: biotop-studio" in info.stdout
+
+
+def test_windows_installer_regression_guards() -> None:
+    ps1_text = (REPO_ROOT / "install_windows.ps1").read_text(encoding="utf-8")
+    assert "BlockCopy" not in ps1_text
+    assert "System.IO.MemoryStream" in ps1_text
+    assert "UseMnemonic = $false" in ps1_text
+    assert 'PYTHONUNBUFFERED' in ps1_text
+    assert "ensurepip" in ps1_text
+    assert "catch {" in ps1_text
+
+    cli_bat = (REPO_ROOT / "install_windows_cli.bat").read_text(encoding="utf-8")
+    assert "install_windows.ps1" in cli_bat
+    assert "-Cli" in cli_bat
+
+    ver = biotopo.__version__
+    iss_text = (REPO_ROOT / "packaging" / "windows" / "BioTopStudio.iss").read_text(encoding="utf-8")
+    assert f'#define MyAppVersion "{ver}"' in iss_text
+    cff_text = (REPO_ROOT / "CITATION.cff").read_text(encoding="utf-8")
+    assert f'version: "{ver}"' in cff_text
+    assert "inzbomba/BioTop-Revolution" in cff_text

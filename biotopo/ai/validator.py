@@ -830,6 +830,20 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
         warnings.append(
             f"Volume fraction ({spec.bionic.volume_fraction:.2f}) is high (> 0.85); part will be nearly solid."
         )
+    if spec.bionic.volume_fraction < 0.14:
+        # topo_solver clamps the optimizer volume fraction to 0.14..0.85; lower values give the same geometry as 0.14.
+        warnings.append(
+            f"Volume fraction ({spec.bionic.volume_fraction:.2f}) is below the solver minimum 0.14; "
+            "the optimizer will use 0.14 (values 0.05-0.14 give the same geometry)."
+        )
+    if spec.strokes:
+        _max_dim = float(max(spec.bounding_box_mm))
+        _eff_blend = max(4.5, float(spec.bionic.organic_blend_radius) * 0.85, _max_dim * 0.028)
+        if float(spec.bionic.organic_blend_radius) * 0.85 < _eff_blend - 1e-6:
+            warnings.append(
+                f"organic_blend_radius {spec.bionic.organic_blend_radius:.1f} mm has no effect on stroke blending at this size: "
+                f"effective blend radius is {_eff_blend:.1f} mm (minimum 4.5 mm or 2.8% of the largest dimension)."
+            )
 
     # Printer bed fit & SLA/SLS drain hole hint (only enforced in print_3d mode)
     if is_print_3d:

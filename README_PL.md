@@ -4,11 +4,25 @@
 
 > 🌐 **Język / Language:** 🇬🇧 **[English (`README.md`)](README.md)** · 🇵🇱 Polski (poniżej)
 >
-> **`v1.0.0`** | **`Python 3.10+`** | **`Hex8 MES · SGLD · Memetic GA/MAP-Elites`** | **`Wolff 3D · Murray SDF · Formwork · Reality Bridge`** | **Dual-License: [`PolyForm NC 1.0.0 / Commercial`](LICENSE)**
+> **`v1.1.0`** | **`Python 3.10+`** | **`Hex8 MES · SGLD · Memetic GA/MAP-Elites`** | **`Wolff 3D · Murray SDF · Formwork · Reality Bridge`** | **Dual-License: [`PolyForm NC 1.0.0 / Commercial`](LICENSE)**
 >
 > 🌐 **[QuantumIdea.pl](https://quantumidea.pl)** · **[QuantumIdea.tech](https://quantumidea.tech)** · ✨ **[Dusza Projektu](docs/DUSZA_PROJEKTU.md)** · 📋 **[Changelog](CHANGELOG.md)** · 🤝 **[Contributing](CONTRIBUTING.md)** · 🔒 **[Security](SECURITY.md)**
 
 Środowisko projektowania bionicznego, dwuskalowej optymalizacji topologicznej 3D (**Hex8 MES**), morfogenezy SKO prowadzonej naprężeniami oraz struktur szalunkowych/zalewowych (**Formwork**) z przygotowaniem do druku 3D (**DfAM**), bioluminescencyjnym interfejsem Web UI 3D, wieloagentowym wsparciem AI oraz pełnym zestawem interfejsów zewnętrznych (**HTTP REST/OpenAPI**, **Python SDK**, **Zdalny CLI**, **MCP**).
+
+---
+
+## ⬇️ Pobierz i zainstaluj (najnowsza wersja)
+
+👉 **[Pobierz najnowszą wersję (`v1.1.0`)](https://github.com/inzbomba/BioTop-Revolution/releases/latest)**
+
+> **Wskazówka — nie wiesz co pobrać?** Pomiń `Source code (zip/tar.gz)` na dole strony Releases — pobierz pojedynczy instalator dla swojego systemu z tabeli poniżej:
+
+| System | Co pobrać (z Releases) | Jak zainstalować (1 krok) | Codzienne uruchamianie |
+| :--- | :--- | :--- | :--- |
+| **Windows** | `BioTopStudio-Setup-1.1.0.exe` *(zalecany instalator 1-klik)* | Kliknij dwukrotnie `.exe` i przejdź kreator (automatycznie zainstaluje Python 3.12 + `.venv` + skrót na Pulpicie). *Z ZIP/źródeł:* uruchom `install_windows.bat` (GUI) lub `install_windows_cli.bat` (terminal). | Skrót **BioTop Studio** na Pulpicie / w Menu Start lub `start_windows.bat` |
+| **macOS** | `BioTopStudio-1.1.0-macos.dmg` | Otwórz `.dmg`, przeciągnij **BioTop Studio.app** do **Applications** i uruchom. *Ze źródeł:* `./install_mac_linux.sh`. | **BioTop Studio.app** lub `./start_mac_linux.sh` |
+| **Linux** | `biotop-studio_1.1.0_all.deb` *(Ubuntu/Debian)* lub `BioTopStudio-1.1.0-linux.tar.gz` | `.deb`: `sudo apt install ./biotop-studio_*.deb` · `.tar.gz`: rozpakuj i uruchom `./install_mac_linux.sh`. | Menu aplikacji **BioTop Studio** lub `./start_mac_linux.sh` |
 
 ---
 
@@ -79,10 +93,10 @@ BioTop Studio rozdziela swobodną optymalizację fizyczną od rygoru technologic
 ### 1. Uruchomienie Web UI (1 krok)
 
 - **Windows (instalator z automatycznym Pythonem 3.12 + skrót na Pulpicie):**
-  - Pierwsze uruchomienie (zalecane): kliknij dwukrotnie **`install_windows.bat`** — instalator automatycznie wykryje lub doinstaluje kompatybilnego Pythona `3.10–3.13` (zalecany `3.12` z gotowymi paczkami binarnymi, bez naruszania Pythona 3.14/3.15 w systemie), utworzy `.venv`, zainstaluje zależności i opcjonalnie doda skrót **`BioTop Studio`** na Pulpicie.
+  - Pierwsze uruchomienie (zalecane): kliknij dwukrotnie **`install_windows.bat`** (GUI) lub **`install_windows_cli.bat`** (instalator terminalowy) — instalator automatycznie wykryje lub doinstaluje kompatybilnego Pythona `3.10–3.13` (zalecany `3.12` z gotowymi paczkami binarnymi, bez naruszania Pythona 3.14/3.15 w systemie), utworzy `.venv`, zainstaluje zależności i opcjonalnie doda skrót **`BioTop Studio`** na Pulpicie.
   - Codzienne uruchamianie: kliknij dwukrotnie **`start_windows.bat`** (lub uruchom w PowerShell/cmd):
     ```bat
-    install_windows.bat
+    install_windows.bat       :: instalator GUI (lub install_windows_cli.bat dla terminala)
     start_windows.bat
     ```
     *(Jeśli w systemie brakuje Pythona `3.10–3.13`, `start_windows.bat` sam uruchomi kreator instalacji.)*

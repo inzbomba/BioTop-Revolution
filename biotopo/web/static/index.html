@@ -49,7 +49,8 @@
         <button type="button" class="btn btn-sm header-dropdown-trigger" id="btnMenuExport" onclick="toggleHeaderMenu('menuExportDropdown', event)" aria-expanded="false" aria-haspopup="true" data-i18n="menuExportBtn">⬇️ Eksport &amp; Mosty ▾</button>
         <div id="menuExportDropdown" class="header-dropdown-menu" role="menu">
           <a class="header-menu-item" href="/api/download/stl" data-i18n="dlStl">⬇️ STL</a>
-          <a class="header-menu-item" href="/api/download/step" data-i18n="dlStep">⬇️ STEP</a>
+          <a class="header-menu-item" href="/api/download/step" data-i18n="dlStep">⬇️ STEP (strefy montażowe)</a>
+          <a class="header-menu-item" href="/api/download/step_body" data-i18n="dlStepBody">⬇️ STEP (cała bryła)</a>
           <a class="header-menu-item" href="/api/download/ply" download data-i18n="dlPly">🎨 PLY</a>
           <a class="header-menu-item" href="/api/download/field_npz" download data-i18n="dlFieldNpzMenu">🧲 .biotop.field.npz</a>
           <a class="header-menu-item" href="/api/download/organ_recipe_zip" download data-i18n="dlOrganRecipeZipMenu">🧬 Przepis na Organ ZIP</a>
@@ -263,6 +264,7 @@
           </div>
 
           <div class="warn-banner" id="aiWarningBanner"></div>
+          <div id="specValidationBanner" class="spec-val-banner" style="display:none;"></div>
 
           <details id="moreAiToolsDetails" class="more-ai-tools-details">
             <summary>🧰 Więcej narzędzi AI (Warianty, Krytyk, Pętla, Obraz, MCP)</summary>
@@ -413,6 +415,7 @@
           <div class="wiz-step3-export-row">
             <a class="btn btn-sm" href="/api/download/stl">⬇️ STL</a>
             <a class="btn btn-sm" href="/api/download/step">⬇️ STEP</a>
+            <a class="btn btn-sm" href="/api/download/step_body" data-i18n="dlStepBodyShort">⬇️ STEP bryła</a>
             <button type="button" class="btn btn-primary btn-sm" onclick="saveCurrentProject()">💾 Zapisz</button>
             <button type="button" id="btnWizStartNew" class="btn btn-sm">✨ Nowy od zera</button>
           </div>
@@ -1920,6 +1923,16 @@
           <div>Siatka MES: <strong style="color:var(--text);" id="sFemGrid">-</strong> (<span id="sFemIter">-</span> iter.)</div>
           <div>Siatka STL: <strong style="color:var(--text);" id="sGrid">-</strong> (<span id="sFaces">-</span> trójk.)</div>
           <div>Czas obliczeń: <strong style="color:var(--accent);" id="sTime">-</strong></div>
+        </div>
+        <div id="finalCheckBox" class="final-check-box">
+          <div class="fc-row">
+            <button type="button" id="btnFinalCheck" class="btn btn-sm" onclick="runFinalCheck()" data-i18n="fcBtn">🧪 Sprawdź gotową bryłę</button>
+            <label class="fc-auto" for="chkFinalCheckAuto">
+              <input type="checkbox" id="chkFinalCheckAuto" onchange="onToggleFinalCheckAuto(this.checked)" />
+              <span data-i18n="fcAuto">sprawdzaj po każdym przeliczeniu</span>
+            </label>
+          </div>
+          <div id="finalCheckResult" class="fc-result" style="display:none;"></div>
         </div>
         <div id="groundContactBox" style="display:none; margin-top:6px; padding-top:6px; border-top:1px solid var(--border-soft); font-size:0.72rem;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">

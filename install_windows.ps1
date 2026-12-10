@@ -54,7 +54,7 @@ function Read-AppVersion {
         } catch {
         }
     }
-    return "1.0.0"
+    return "1.1.0"
 }
 
 $AppVersion = Read-AppVersion -BaseDir $SourceRoot
@@ -441,17 +441,28 @@ function Get-DepsHash {
     param([string]$ReqFile, [string]$PythonVer)
     $pyParts = $PythonVer -split "\."
     $pyMM = if ($pyParts.Count -ge 2) { "$($pyParts[0]).$($pyParts[1])" } else { $PythonVer }
-    $reqBytes = if (Test-Path -LiteralPath $ReqFile) { [System.IO.File]::ReadAllBytes($ReqFile) } else { [byte[]]@() }
-    $prefix = [System.Text.Encoding]::UTF8.GetBytes($pyMM + "`n")
-    $combined = New-Object byte[] ($prefix.Length + $reqBytes.Length)
-    [Buffer]::BlockCopy($prefix, 0, $combined, 0, $prefix.Length)
-    [Buffer]::BlockCopy($reqBytes, 0, $combined, $prefix.Length, $reqBytes.Length)
-    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $ms = New-Object System.IO.MemoryStream
     try {
-        $hashBytes = $sha.ComputeHash($combined)
-        return ([BitConverter]::ToString($hashBytes) -replace "-", "").ToLowerInvariant()
+        $prefix = [System.Text.Encoding]::UTF8.GetBytes($pyMM + "`n")
+        $ms.Write($prefix, 0, $prefix.Length)
+        if (Test-Path -LiteralPath $ReqFile) {
+            $fs = [System.IO.File]::OpenRead($ReqFile)
+            try {
+                $fs.CopyTo($ms)
+            } finally {
+                $fs.Dispose()
+            }
+        }
+        $ms.Position = 0
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $hashBytes = $sha.ComputeHash($ms)
+            return ([BitConverter]::ToString($hashBytes) -replace "-", "").ToLowerInvariant()
+        } finally {
+            $sha.Dispose()
+        }
     } finally {
-        $sha.Dispose()
+        $ms.Dispose()
     }
 }
 
@@ -671,6 +682,8 @@ function Invoke-ProcessStreaming {
     $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    $psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1"
+    $psi.EnvironmentVariables["PIP_PROGRESS_BAR"] = "off"
 
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi
@@ -718,6 +731,7 @@ function Invoke-ProcessStreaming {
         Unregister-Event -SourceIdentifier $errId -ErrorAction SilentlyContinue
         Remove-Event -SourceIdentifier $outId -ErrorAction SilentlyContinue
         Remove-Event -SourceIdentifier $errId -ErrorAction SilentlyContinue
+        try { $proc.Dispose() } catch {}
     }
 }
 
@@ -817,7 +831,11 @@ function Run-CoreInstallation {
     & $LogFn (T "Step3") "Yellow"
     $HashFile = Join-Path $VenvDir ".biotopo_deps_hash"
     $ExpectedHash = Get-DepsHash -ReqFile $AppReqFile -PythonVer $ActivePyVer
-    $SavedHash = if (Test-Path -LiteralPath $HashFile) { (Get-Content -LiteralPath $HashFile -Raw -ErrorAction SilentlyContinue).Trim() } else { "" }
+    $SavedHash = ""
+    if (Test-Path -LiteralPath $HashFile) {
+        $rawHash = Get-Content -LiteralPath $HashFile -Raw -ErrorAction SilentlyContinue
+        if ($null -ne $rawHash) { $SavedHash = ([string]$rawHash).Trim() }
+    }
 
     $NeedDeps = $DoReinstall -or ($SavedHash -ne $ExpectedHash)
     if (-not $NeedDeps) {
@@ -826,6 +844,15 @@ function Run-CoreInstallation {
     }
 
     if ($NeedDeps) {
+        & $VenvPy -m pip --version 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            $ecEnsure = Invoke-ProcessStreaming -FilePath $VenvPy -ArgumentList @("-m", "ensurepip", "--upgrade") -WorkingDirectory $AppDir -LogFn $LogFn -PumpFn $PumpFn
+            if ($ecEnsure -ne 0) {
+                & $LogFn (T "DepsFailedTitle") "Red"
+                & $LogFn (T "DepsFailedHint") "Yellow"
+                return $false
+            }
+        }
         & $LogFn (T "UpgradingPip") "DarkGray"
         $ecPip = Invoke-ProcessStreaming -FilePath $VenvPy -ArgumentList @("-m", "pip", "install", "--upgrade", "pip") -WorkingDirectory $AppDir -LogFn $LogFn -PumpFn $PumpFn
         if ($ecPip -ne 0) {
@@ -1002,6 +1029,7 @@ if ($CanUseGui) {
 
     $lblSub = New-Object System.Windows.Forms.Label
     $lblSub.Text = T "GuiSubtitle"
+    $lblSub.UseMnemonic = $false
     $lblSub.Font = New-Object System.Drawing.Font("Segoe UI", 9.5)
     $lblSub.ForeColor = $textMute
     $lblSub.Location = New-Object System.Drawing.Point(102, 46)
@@ -1068,6 +1096,7 @@ if ($CanUseGui) {
 
     $lblStatus = New-Object System.Windows.Forms.Label
     $lblStatus.Text = T "GuiReadyStatus" @($AppDir, $TargetWorkspaceDir)
+    $lblStatus.UseMnemonic = $false
     $lblStatus.Location = New-Object System.Drawing.Point(24, 246)
     $lblStatus.Size = New-Object System.Drawing.Size(655, 22)
     $lblStatus.ForeColor = $cyan
@@ -1132,9 +1161,16 @@ if ($CanUseGui) {
     $script:ShouldLaunchOnExit = $false
     $script:UninstallDone = $false
 
+    $InstallerLogPath = Join-Path $InstallRoot "installer.log"
     $guiLog = {
         param([string]$Msg, [string]$Color = "Gray")
         $txtLog.AppendText($Msg + [Environment]::NewLine)
+        if (Test-Path -LiteralPath $InstallRoot) {
+            try {
+                Add-Content -LiteralPath $InstallerLogPath -Value ("[{0}] {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $Msg) -Encoding UTF8 -ErrorAction SilentlyContinue
+            } catch {
+            }
+        }
         [System.Windows.Forms.Application]::DoEvents()
     }
     $guiProgress = {
@@ -1174,19 +1210,32 @@ if ($CanUseGui) {
         if (-not $confirm) { return }
         & $setControlsBusy $true
         $btnUninstall.Text = T "GuiBtnWorking"
-        $ok = Run-CoreUninstall `
-            -KeepUserProjects $chkKeepProjects.Checked `
-            -LogFn $guiLog `
-            -ProgressFn $guiProgress `
-            -ConfirmStopFn $guiConfirmYesNo
-        if ($ok) {
-            $script:UninstallDone = $true
-            $script:InstallSuccess = $false
-            $btnUninstall.Visible = $false
-            $btnInstall.Visible = $false
-            $lblBadge.Text = T "UninstallComplete"
-            $lblBadge.ForeColor = $emerald
-        } else {
+        try {
+            $ok = Run-CoreUninstall `
+                -KeepUserProjects $chkKeepProjects.Checked `
+                -LogFn $guiLog `
+                -ProgressFn $guiProgress `
+                -ConfirmStopFn $guiConfirmYesNo
+            if ($ok) {
+                $script:UninstallDone = $true
+                $script:InstallSuccess = $false
+                $btnUninstall.Visible = $false
+                $btnInstall.Visible = $false
+                $lblBadge.Text = T "UninstallComplete"
+                $lblBadge.ForeColor = $emerald
+            } else {
+                & $setControlsBusy $false
+                $btnUninstall.Text = T "GuiBtnUninstall"
+            }
+        } catch {
+            $errMsg = $_.Exception.Message
+            & $guiLog ("[ERROR] " + $errMsg) "Red"
+            [System.Windows.Forms.MessageBox]::Show(
+                "$errMsg`n`nLog: $InstallerLogPath",
+                (T "GuiTitle" @($AppVersion)),
+                [System.Windows.Forms.MessageBoxButtons]::OK,
+                [System.Windows.Forms.MessageBoxIcon]::Error
+            ) | Out-Null
             & $setControlsBusy $false
             $btnUninstall.Text = T "GuiBtnUninstall"
         }
@@ -1203,28 +1252,42 @@ if ($CanUseGui) {
         & $setControlsBusy $true
         $btnInstall.Text = T "GuiBtnWorking"
 
-        $ok = Run-CoreInstallation `
-            -DoReinstall $chkReinstall.Checked `
-            -DoDesktopShortcut $chkDesktop.Checked `
-            -DoStartMenuShortcut $chkStartMenu.Checked `
-            -LogFn $guiLog `
-            -ProgressFn $guiProgress `
-            -ConfirmPy312Fn $guiConfirmPy `
-            -ConfirmStopFn $guiConfirmYesNo `
-            -PumpFn $guiPump
+        try {
+            $ok = Run-CoreInstallation `
+                -DoReinstall $chkReinstall.Checked `
+                -DoDesktopShortcut $chkDesktop.Checked `
+                -DoStartMenuShortcut $chkStartMenu.Checked `
+                -LogFn $guiLog `
+                -ProgressFn $guiProgress `
+                -ConfirmPy312Fn $guiConfirmPy `
+                -ConfirmStopFn $guiConfirmYesNo `
+                -PumpFn $guiPump
 
-        $script:InstallSuccess = $ok
-        if ($ok) {
-            $btnUninstall.Visible = $true
-            $btnUninstall.Enabled = $true
-            if ($chkLaunch.Checked) {
-                $script:ShouldLaunchOnExit = $true
-                $form.Close()
+            $script:InstallSuccess = $ok
+            if ($ok) {
+                $btnUninstall.Visible = $true
+                $btnUninstall.Enabled = $true
+                if ($chkLaunch.Checked) {
+                    $script:ShouldLaunchOnExit = $true
+                    $form.Close()
+                } else {
+                    $btnInstall.Text = T "GuiBtnLaunch"
+                    $btnInstall.Enabled = $true
+                }
             } else {
-                $btnInstall.Text = T "GuiBtnLaunch"
-                $btnInstall.Enabled = $true
+                & $setControlsBusy $false
+                $btnInstall.Text = if ($IsInstalledAlready) { T "GuiBtnUpdate" } else { T "GuiBtnInstall" }
             }
-        } else {
+        } catch {
+            $script:InstallSuccess = $false
+            $errMsg = $_.Exception.Message
+            & $guiLog ("[ERROR] " + $errMsg) "Red"
+            [System.Windows.Forms.MessageBox]::Show(
+                "$errMsg`n`nLog: $InstallerLogPath",
+                (T "GuiTitle" @($AppVersion)),
+                [System.Windows.Forms.MessageBoxButtons]::OK,
+                [System.Windows.Forms.MessageBoxIcon]::Error
+            ) | Out-Null
             & $setControlsBusy $false
             $btnInstall.Text = if ($IsInstalledAlready) { T "GuiBtnUpdate" } else { T "GuiBtnInstall" }
         }

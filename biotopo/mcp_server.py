@@ -407,7 +407,20 @@ def biotopo_critique_current_model(
     }
     if design_preferences is not None:
         payload["design_preferences"] = design_preferences
-    return _api("POST", "/api/ai/critique", payload=payload, timeout=150.0, tool_name="biotopo_critique_current_model")
+    # server-side AI timeout is model/effort dependent (up to ~8-12 min for Opus/Fable high), see recommended_timeout_sec
+    return _api("POST", "/api/ai/critique", payload=payload, timeout=780.0, tool_name="biotopo_critique_current_model")
+
+
+@mcp.tool()
+def biotopo_final_check(h_mm: Optional[float] = None) -> Dict[str, Any]:
+    """Sprawdź gotową bryłę: MES na wokselach gotowej siatki (z wnętrzem), warunki brzegowe ze stref spec.
+
+    Zwraca `final_check` (sf_p98 — ta sama miara co SF z optymalizacji, sf_max_excl — najsłabsze miejsce poza strefami
+    podpór i sił, hotspot_mm, load_path_ok, loose_parts). Używaj przed oddaniem projektu: SF z optymalizacji bywa
+    zawyżony na cienkich prętach i nie uwzględnia struktury wewnętrznej.
+    """
+    payload: Dict[str, Any] = {} if h_mm is None else {"h_mm": float(h_mm)}
+    return _api("POST", "/api/final_check", payload=payload, timeout=600.0, tool_name="biotopo_final_check")
 
 
 @mcp.tool()
@@ -454,6 +467,7 @@ def biotopo_apply_spec(
     spec_json: Dict[str, Any] | str,
     stop_at_stage: int = 1,
     provider_label: str = "Antigravity MCP (Natywny Agent)",
+    strict: bool = True,
 ) -> Dict[str, Any]:
     """Waliduje i wysyła pełny obiekt BionicSpec JSON do BioTop Studio, odświeżając podgląd 3D.
 
@@ -477,6 +491,7 @@ def biotopo_apply_spec(
             "json_text": validated.model_dump_json(),
             "stop_at_stage": stage,
             "provider_label": provider_label,
+            "strict": bool(strict),
         },
         tool_name="biotopo_apply_spec",
     )
@@ -611,7 +626,7 @@ def biotopo_run_iterative_job(
     if not should_wait or job.get("status") != "running":
         return job
     job_id = job["job_id"]
-    deadline = time.time() + 420.0
+    deadline = time.time() + 900.0
     while time.time() < deadline:
         time.sleep(2.0)
         cur = _api("GET", f"/api/ai/job/{job_id}", timeout=15.0, tool_name="biotopo_run_iterative_job")
@@ -621,7 +636,7 @@ def biotopo_run_iterative_job(
     if final_cur.get("status") == "running":
         final_cur["timed_out"] = True
         final_cur["timeout_message"] = (
-            f"Przekroczono limit oczekiwania 420s dla zadania {job_id} — nadal działa w tle."
+            f"Przekroczono limit oczekiwania 900s dla zadania {job_id} — nadal działa w tle."
         )
     return final_cur
 

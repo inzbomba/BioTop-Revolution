@@ -180,7 +180,11 @@ window.applyTheme = (theme) => {
 const I18N_KEY_MAP = {
   brandSub: ['Stwarzanie Organiczne — Projektowanie AI, Bionika', 'Organic Creation — AI Design, Biomimetics'],
   dlStl: ['⬇️ STL', '⬇️ STL'],
-  dlStep: ['⬇️ STEP', '⬇️ STEP'],
+  dlStep: ['⬇️ STEP (strefy montażowe)', '⬇️ STEP (mounting interfaces)'],
+  dlStepBody: ['⬇️ STEP (cała bryła)', '⬇️ STEP (whole body)'],
+  dlStepBodyShort: ['⬇️ STEP bryła', '⬇️ STEP body'],
+  fcBtn: ['🧪 Sprawdź gotową bryłę', '🧪 Check finished body'],
+  fcAuto: ['sprawdzaj po każdym przeliczeniu', 'check after every rebuild'],
   dlPly: ['🎨 PLY', '🎨 PLY'],
   dlFieldNpzMenu: ['🧲 .biotop.field.npz', '🧲 .biotop.field.npz'],
   dlOrganRecipeZipMenu: ['🧬 Przepis na Organ ZIP', '🧬 Organ Recipe ZIP'],
@@ -2331,6 +2335,7 @@ function updateBedFitBadgesAndInfo(spec, bedFit, pr) {
   const mini = document.getElementById('bedFitMiniBadge');
   const isEn = window.currentLang === 'en';
   let txt;
+  const isUnconstrained = Boolean(bedFit?.conceptual_unconstrained);
   if (fits) {
     if (hasXYRot) {
       const rotStr = rotXYZ.map(v => `${Math.round(v)}°`).join('/');
@@ -2341,15 +2346,23 @@ function updateBedFitBadgesAndInfo(spec, bedFit, pr) {
     } else {
       txt = isEn ? 'Fits bed' : 'Mieści się';
     }
+  } else if (isUnconstrained) {
+    txt = isEn ? `Exceeds bed (${ov.join(',')}) · info` : `Poza stołem (${ov.join(',')}) · info`;
   } else {
     txt = isEn ? `Too large (${ov.join(',')})` : `Za duży (${ov.join(',')})`;
   }
   for (const el of [badge, mini]) {
     if (!el) continue;
     el.innerText = txt;
-    el.title = txt;
-    el.style.background = fits ? 'rgba(16, 185, 129, 0.18)' : 'rgba(245, 158, 11, 0.25)';
-    el.style.color = fits ? 'var(--ok-text)' : 'var(--warn-text)';
+    el.title = isUnconstrained && !fits
+      ? (isEn ? 'Conceptual mode: bed size shown for information only (not enforced).' : 'Tryb Koncepcyjny: przekroczenie stołu pokazane tylko informacyjnie (bez limitu).')
+      : txt;
+    el.style.background = fits
+      ? 'rgba(16, 185, 129, 0.18)'
+      : (isUnconstrained ? 'rgba(148, 163, 184, 0.16)' : 'rgba(245, 158, 11, 0.25)');
+    el.style.color = fits
+      ? 'var(--ok-text)'
+      : (isUnconstrained ? 'var(--muted)' : 'var(--warn-text)');
   }
   const rotExt = (hasRot && Array.isArray(bedFit?.rotated_extents_mm) && bedFit.rotated_extents_mm.length === 3)
     ? (isEn ? ` → rot: ${bedFit.rotated_extents_mm.join(' × ')} mm` : ` → po obrocie: ${bedFit.rotated_extents_mm.join(' × ')} mm`)
@@ -3340,6 +3353,8 @@ function buildSpecFromControls(skipDimensionRescale = false) {
   spec.optimizer.method = document.getElementById('optMethod').value;
   spec.optimizer.methods_mix = window.getSelectedOptMethodsMix ? window.getSelectedOptMethodsMix() : [];
   spec.optimizer.target_safety_factor = parseFloat(document.getElementById('rngSafetyFactor')?.value) || 2.0;
+  // Final-body check (option B): 'auto' = voxel FEM on the finished mesh after every rebuild.
+  spec.optimizer.final_check = document.getElementById('chkFinalCheckAuto')?.checked ? 'auto' : 'off';
   const rawPert = parseFloat(document.getElementById('rngPerturbStrength')?.value);
   spec.optimizer.perturbation_strength = Number.isFinite(rawPert) ? rawPert : 0.15;
   const rawDrop = parseFloat(document.getElementById('rngSpatialDropout')?.value);
@@ -3926,8 +3941,12 @@ function applyStateToUI(data, refitCamera = false) {
       mcpStatus: data.mcp_status || window.latestMcpStatus,
       lastTask: data.ai_status?.last_antigravity_task || data.last_antigravity_task || null,
       activityLog: data.activity_log || null,
+      aiFallback: Boolean(data.ai_fallback),
     }
   );
+  if (typeof window.renderSpecValidationBanner === 'function') {
+    window.renderSpecValidationBanner(data);
+  }
   if (document.getElementById('aiProviderSelect')?.value === 'antigravity_mcp') {
     const agProv = currentAiStatus?.providers?.find(x => x.id === 'antigravity_mcp');
     if (agProv) window.updateProviderModelNote(agProv, document.getElementById('aiModelSelect')?.value || '');
@@ -4042,6 +4061,8 @@ function applyStateToUI(data, refitCamera = false) {
   }
 
   document.getElementById('optMethod').value = opt.method || 'simp';
+  const fcAutoEl = document.getElementById('chkFinalCheckAuto');
+  if (fcAutoEl) fcAutoEl.checked = (opt.final_check === 'auto');
   const targetSf = opt.target_safety_factor ?? 2.0;
   const rngSf = document.getElementById('rngSafetyFactor');
   if (rngSf) rngSf.value = targetSf;
@@ -4244,7 +4265,7 @@ function applyStateToUI(data, refitCamera = false) {
   if (sfBadge) {
     if (sfVal !== undefined && sfVal !== null && !isNaN(sfVal)) {
       sfBadge.innerText = `SF = ${sfVal.toFixed(2)} / ${targetSf.toFixed(1)}×`;
-      const isSafe = sfVal >= targetSf;
+      const isSafe = (sm.strength_target_met === false) ? false : (sfVal >= targetSf);
       sfBadge.style.background = isSafe ? 'rgba(16, 185, 129, 0.2)' : 'rgba(239, 68, 68, 0.25)';
       sfBadge.style.color = isSafe ? 'var(--ok-text)' : 'var(--err-text)';
     } else {
@@ -4283,6 +4304,7 @@ function applyStateToUI(data, refitCamera = false) {
       buckEl.style.color = 'var(--text)';
     }
   }
+  renderFinalCheck(sm);
   document.getElementById('sFemGrid').innerText = (sm.fem_grid || []).join('×') || '-';
   document.getElementById('sFemIter').innerText = sm.fem_iterations ?? '-';
   const voxSuffix = sm.voxel_size_mm ? ` (${sm.voxel_size_mm} mm)` : '';
@@ -4409,6 +4431,7 @@ function applyStateToUI(data, refitCamera = false) {
   const pName = pr.printer_profile?.name || '';
   document.getElementById('mPrintTime').innerText =
     ptMin !== undefined ? `~${ptMin >= 60 ? Math.floor(ptMin/60) + ' h ' + (ptMin%60) + ' min' : ptMin + ' min'}${pName ? ' (' + pName + ')' : ''}` : '-';
+  const dfamEnforced = pr.dfam_enforced !== false;
   const wallEl = document.getElementById('mWallAudit');
   if (wallEl) {
     const wa = pr.wall_audit || {};
@@ -4417,7 +4440,9 @@ function applyStateToUI(data, refitCamera = false) {
       wallEl.innerText = isEn
         ? `min ${wa.measured_min_wall_mm} mm / target ${wa.min_wall_target_mm} mm (Ø${wa.nozzle_mm} mm, thin ${wa.thin_wall_pct}%) • ${wa.status_label || ''}`
         : `min ${wa.measured_min_wall_mm} mm / cel ${wa.min_wall_target_mm} mm (Ø${wa.nozzle_mm} mm, cienkie ${wa.thin_wall_pct}%) • ${wa.status_label || ''}`;
-      wallEl.style.color = wa.wall_thickness_ok ? 'var(--ok-text)' : ((wa.thin_wall_pct || 0) > 25 ? 'var(--err-text)' : 'var(--warn-text)');
+      wallEl.style.color = wa.wall_thickness_ok
+        ? 'var(--ok-text)'
+        : (!dfamEnforced ? 'var(--muted)' : ((wa.thin_wall_pct || 0) > 25 ? 'var(--err-text)' : 'var(--warn-text)'));
       wallEl.title = wa.recommendation || '';
     } else {
       wallEl.innerText = '-';
@@ -4430,10 +4455,10 @@ function applyStateToUI(data, refitCamera = false) {
     const isEn = window.currentLang === 'en';
     if (pa.status_label) {
       percEl.innerText = isEn
-        ? (pa.void_percolating ? `Open percolation (0 trapped pockets)` : `${pa.trapped_pocket_count} trapped pocket(s), ${pa.trapped_void_volume_cm3} cm³ • ${pa.drain_ok ? 'OK (FDM)' : 'Blocked drain!'}`)
+        ? (pa.void_percolating ? `Open percolation (0 trapped pockets)` : `${pa.trapped_pocket_count} trapped pocket(s), ${pa.trapped_void_volume_cm3} cm³ • ${pa.drain_ok ? 'OK (FDM)' : (dfamEnforced ? 'Blocked drain!' : 'Info (conceptual)')}`)
         : pa.status_label;
       percEl.style.color = (!pa.drain_ok)
-        ? 'var(--err-text)'
+        ? (dfamEnforced ? 'var(--err-text)' : 'var(--muted)')
         : (pa.void_percolating ? 'var(--ok-text)' : 'var(--warn-text)');
       percEl.title = pa.recommendation || '';
     } else {
@@ -4452,9 +4477,11 @@ function applyStateToUI(data, refitCamera = false) {
 
   const waAlert = pr.wall_audit || {};
   const paAlert = pr.percolation_audit || {};
-  const dfamAiAlert = (
-    waAlert.wall_thickness_ok === false
-    || paAlert.drain_ok === false
+  const dfamAiAlert = Boolean(
+    dfamEnforced && (
+      waAlert.wall_thickness_ok === false
+      || paAlert.drain_ok === false
+    )
   );
   document.getElementById('btnDiagnoseDfamAI')?.classList.toggle('btn-ai-alert', Boolean(dfamAiAlert));
 
@@ -4517,7 +4544,7 @@ function applyStateToUI(data, refitCamera = false) {
   }
 }
 
-async function postJson(url, payload, fallbackErr) {
+async function postJson(url, payload, fallbackErr, options = {}) {
   const controller = new AbortController();
   window.activeFetchController = controller;
   try {
@@ -4528,9 +4555,20 @@ async function postJson(url, payload, fallbackErr) {
       signal: controller.signal,
     });
     if (!res.ok) {
-      const err = await res.text();
-      alert(`${fallbackErr}: ${err}`);
-      throw new Error(err);
+      const rawText = await res.text();
+      let parsed = null;
+      try { parsed = JSON.parse(rawText); } catch (_e) {}
+      const detail = parsed && parsed.detail !== undefined ? parsed.detail : rawText;
+      const msg = (detail && typeof detail === 'object')
+        ? (detail.message || JSON.stringify(detail))
+        : String(detail || `HTTP ${res.status}`);
+      const errObj = new Error(msg);
+      errObj.status = res.status;
+      errObj.detail = detail;
+      if (!options?.silent) {
+        alert(`${fallbackErr}: ${msg}`);
+      }
+      throw errObj;
     }
     return await res.json();
   } catch (e) {
@@ -5664,7 +5702,7 @@ function buildAgStepperHtml(activeStep) {
     `</div>`;
 }
 
-function renderCompactWarningBanner(text) {
+function renderCompactWarningBanner(text, forceFallback = false) {
   const warnEl = document.getElementById('aiWarningBanner');
   if (!warnEl) return;
   const clean = String(text || '').trim();
@@ -5679,10 +5717,13 @@ function renderCompactWarningBanner(text) {
   const detailsHtml = isLong
     ? `<details class="warn-details"><summary>${isEn ? 'Details' : 'Szczegóły'}</summary><pre>${escapeHtml(clean)}</pre></details>`
     : '';
+  // Model fallback (router prefix "⛔" or state.ai_fallback): the shown geometry is NOT from the selected AI model.
+  const isFallback = Boolean(forceFallback) || clean.includes('⛔');
   warnEl.style.display = 'flex';
+  warnEl.classList.toggle('warn-fallback', isFallback);
   warnEl.innerHTML = `
     <div class="warn-banner-top">
-      <span class="warn-banner-summary">⚠️ ${escapeHtml(summary)}</span>
+      <span class="warn-banner-summary">${isFallback ? '' : '⚠️ '}${escapeHtml(summary)}</span>
       <button type="button" class="warn-dismiss-btn" title="${isEn ? 'Dismiss' : 'Zamknij'}" onclick="document.getElementById('aiWarningBanner').style.display='none'">✕</button>
     </div>
     ${detailsHtml}
@@ -5703,7 +5744,7 @@ function renderAntigravityTaskUI(pt, fallbackWarn = null, activeOp = null, extra
   const mcpPillHtml = formatMcpPillHtml(mcpStatus);
 
   // Keep #aiWarningBanner strictly for real warnings/errors
-  renderCompactWarningBanner(fallbackWarn || '');
+  renderCompactWarningBanner(fallbackWarn || '', Boolean(extra && extra.aiFallback));
 
   if (!cardEl) return;
 
@@ -6225,6 +6266,136 @@ window.runStage = async (stageNum, syncSpec = true) => {
     applyStateToUI(data, stageNum <= 2);
   } finally {
     hideLoading();
+  }
+};
+
+// --- Final-body check ("Sprawdź gotową bryłę"): voxel FEM on the finished mesh incl. internal core --------------
+function renderFinalCheck(sm) {
+  const box = document.getElementById('finalCheckResult');
+  if (!box) return;
+  const fc = sm && sm.final_check;
+  const isEn = window.currentLang === 'en';
+  if (!fc) {
+    box.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+  box.style.display = 'block';
+  if (fc.error) {
+    box.className = 'fc-result fc-bad';
+    box.innerHTML = `⚠️ ${escapeHtml(fc.error)}`;
+    return;
+  }
+  const target = Number(fc.target_safety_factor ?? sm.target_safety_factor ?? 2.0);
+  const ok = Boolean(fc.meets_target);
+  const coarse = fc.safety_factor_coarse ?? sm.safety_factor_coarse;
+  const f2 = (v) => (v === undefined || v === null || Number.isNaN(Number(v))) ? '-' : `${Number(v).toFixed(2)}×`;
+  const hs = Array.isArray(fc.hotspot_mm) ? fc.hotspot_mm.map(v => Number(v).toFixed(0)).join(', ') : '-';
+  box.className = 'fc-result ' + (ok ? 'fc-ok' : 'fc-bad');
+  const L = isEn
+    ? { title: 'Finished body', est: 'optimiser estimate', worst: 'weakest spot', at: 'at', path: 'load path', ok: 'OK', broken: 'BROKEN', loose: 'loose parts', src: 'SF source: finished body' }
+    : { title: 'Gotowa bryła', est: 'szacunek optymalizacji', worst: 'najsłabsze miejsce', at: 'w', path: 'droga obciążenia', ok: 'OK', broken: 'PRZERWANA', loose: 'luźne kawałki', src: 'SF z gotowej bryły' };
+  box.innerHTML =
+    `<div class="fc-main">${ok ? '✅' : '❌'} ${L.title}: <strong>${f2(fc.sf_p98)}</strong> / ${target.toFixed(1)}× ` +
+    `<span class="fc-muted">(${L.est} ${f2(coarse)})</span></div>` +
+    `<div>${L.worst}: <strong>${f2(fc.sf_max_excl)}</strong> ${L.at} [${escapeHtml(hs)}] mm</div>` +
+    `<div>${L.path}: <strong>${fc.load_path_ok ? L.ok : L.broken}</strong>` +
+    (fc.loose_parts ? ` • ${L.loose}: <strong>${escapeHtml(String(fc.loose_parts))}</strong>` : '') + `</div>` +
+    (Array.isArray(fc.not_modelled) && fc.not_modelled.length ? `<div>⚠️ ${isEn ? 'not modelled' : 'nie uwzględniono'}: ${escapeHtml(fc.not_modelled.join(', '))}</div>` : '') +
+    (fc.warning ? `<div>⚠️ ${escapeHtml(fc.warning)}</div>` : '') +
+    (Array.isArray(fc.load_cases) && fc.load_cases.length > 1
+      ? `<div class="fc-muted">${isEn ? 'load cases' : 'przypadki'}: ` +
+        fc.load_cases.map(c => `${escapeHtml(c.name)} ${f2(c.sf_p98)}${c.name === fc.governing_case ? ' ◀' : ''}`).join(' • ') + `</div>`
+      : '') +
+    `<div class="fc-muted">h ${escapeHtml(fc.h_mm)} mm • ${escapeHtml(fc.elements)} el. • ${escapeHtml(fc.time_s)} s` +
+    (sm.sf_source === 'final_body' ? ` • ${L.src}` : '') + `</div>`;
+}
+
+let _pendingInvalidImport = null;
+
+function _renderSpecValidationUi(val, opts = {}) {
+  const banner = document.getElementById('specValidationBanner');
+  if (!banner) return;
+  const errs = Array.isArray(val?.errors) ? val.errors : [];
+  if (!errs.length) {
+    banner.style.display = 'none';
+    banner.innerHTML = '';
+    _pendingInvalidImport = null;
+    return;
+  }
+  const isEn = window.currentLang === 'en';
+  const title = isEn
+    ? '⚠️ Specification has validation errors — FEM results may be invalid:'
+    : '⚠️ Specyfikacja zawiera błędy walidacji — wyniki MES mogą być niewiarygodne:';
+  const btnLbl = isEn ? '⚠️ Compute despite errors' : '⚠️ Licz mimo błędów';
+  const itemsHtml = errs.slice(0, 5).map(e => `<li>${escapeHtml(e)}</li>`).join('');
+  banner.style.display = 'flex';
+  banner.innerHTML =
+    `<div class="svb-head"><span>${title}</span>` +
+    `<button type="button" class="warn-dismiss-btn" title="${isEn ? 'Dismiss' : 'Zamknij'}" onclick="document.getElementById('specValidationBanner').style.display='none'">✕</button></div>` +
+    `<ul>${itemsHtml}</ul>` +
+    `<div class="svb-actions">` +
+    `<button type="button" id="btnForceComputeInvalid" class="btn btn-sm" onclick="forceComputeDespiteValidationErrors()">${btnLbl}</button>` +
+    `</div>`;
+  if (opts.pendingImport) {
+    _pendingInvalidImport = opts.pendingImport;
+  }
+}
+
+window.renderSpecValidationBanner = (data) => {
+  if (data && data.result_flag === 'invalid_spec' && data.validation && Array.isArray(data.validation.errors) && data.validation.errors.length) {
+    _renderSpecValidationUi(data.validation);
+  } else if (!_pendingInvalidImport) {
+    _renderSpecValidationUi(null);
+  }
+};
+
+window.showInvalidSpecOverride = (pendingImport, validation) => {
+  _renderSpecValidationUi(validation, { pendingImport });
+};
+
+window.forceComputeDespiteValidationErrors = async () => {
+  const isEn = window.currentLang === 'en';
+  if (_pendingInvalidImport) {
+    const pending = _pendingInvalidImport;
+    _pendingInvalidImport = null;
+    showLoading(isEn ? 'Computing despite validation errors...' : 'Liczenie mimo błędów walidacji...');
+    try {
+      const data = await postJson(pending.endpoint || '/api/import_subscription_json', pending.payload, isEn ? 'Import error' : 'Błąd importu');
+      applyStateToUI(data, Boolean(pending.refitCamera));
+      if (typeof pending.onApplied === 'function') pending.onApplied(data);
+    } finally {
+      hideLoading();
+    }
+    return;
+  }
+  await window.triggerParametricRebuild();
+};
+
+window.onToggleFinalCheckAuto = async (checked) => {
+  const mode = checked ? 'auto' : 'off';
+  if (currentState?.spec?.optimizer) {
+    currentState.spec.optimizer.final_check = mode;
+  }
+  try {
+    const res = await postJson('/api/final_check/config', { final_check: mode }, 'Błąd zapisu opcji sprawdzania gotowej bryły', { silent: true });
+    if (res && res.state_version !== undefined && typeof lastSeenStateVersion === 'number') {
+      lastSeenStateVersion = res.state_version;
+    }
+  } catch (err) {
+    console.warn('onToggleFinalCheckAuto failed:', err);
+  }
+};
+
+window.runFinalCheck = async () => {
+  const btn = document.getElementById('btnFinalCheck');
+  const isEn = window.currentLang === 'en';
+  if (btn) { btn.disabled = true; btn.dataset.label = btn.innerText; btn.innerText = isEn ? '⏳ Checking…' : '⏳ Liczę…'; }
+  try {
+    const data = await postJson('/api/final_check', {}, isEn ? 'Final-body check failed' : 'Błąd sprawdzania gotowej bryły');
+    if (data && data.state) applyStateToUI(data.state, false);
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerText = btn.dataset.label || '🧪 Sprawdź gotową bryłę'; }
   }
 };
 
@@ -7003,8 +7174,18 @@ window.importSubscriptionJson = async () => {
   const stop_at_stage = document.getElementById('chkStepByStep').checked ? 1 : 4;
   showLoading('Budowanie modelu 3D z odpowiedzi abonamentowej...');
   try {
-    const data = await postJson('/api/import_subscription_json', { json_text, stop_at_stage }, 'Błąd formatu JSON');
+    const data = await postJson('/api/import_subscription_json', { json_text, stop_at_stage, strict: true }, 'Błąd formatu JSON', { silent: true });
+    _pendingInvalidImport = null;
     applyStateToUI(data, true);
+  } catch (err) {
+    if (err && err.status === 422 && err.detail && err.detail.validation) {
+      window.showInvalidSpecOverride(
+        { endpoint: '/api/import_subscription_json', payload: { json_text, stop_at_stage, strict: false }, refitCamera: true },
+        err.detail.validation
+      );
+      return;
+    }
+    alert(`Błąd formatu JSON: ${err?.message || err}`);
   } finally {
     hideLoading();
   }
@@ -7192,6 +7373,13 @@ const ASSIST_PARAM_LABELS = {
   murray_vascular_channels: ['Kanały Murraya', 'Murray vascular channels'],
   vascular_root_mm: ['Pień naczyniowy [mm]', 'Vascular root [mm]'],
   printer_profile: ['Profil drukarki', 'Printer profile'],
+  mattheck_bio_fillet: ['Bio-Fillet Matthecka', 'Mattheck bio-fillet'],
+  multiscale_hierarchy: ['Hierarchia wieloskalowa', 'Multiscale hierarchy'],
+  stress_streamline_ribs: ['Żebra wzdłuż naprężeń', 'Stress streamline ribs'],
+  organic_warp_strength: ['Organiczne wygięcie', 'Organic warp'],
+  bionic_fenestration: ['Okna bioniczne', 'Bionic fenestration'],
+  tensegrity_dual_material: ['Mięsień + Kość (2 materiały)', 'Muscle + Bone (dual material)'],
+  foam_fiber_reinforcement: ['Zbrojenie piany włóknem', 'Foam fiber reinforcement'],
 };
 
 function assistT(key) {
@@ -7329,6 +7517,7 @@ function gatherAssistCurrentDiagnostics() {
   if (sm.stress_concentration_kt !== undefined) out.stress_concentration_kt = sm.stress_concentration_kt;
   if (sm.vascular_report !== undefined) out.vascular_report = sm.vascular_report;
   else if (sm.vascular_summary !== undefined) out.vascular_report = sm.vascular_summary;
+  if (pr.dfam_enforced !== undefined) out.dfam_enforced = Boolean(pr.dfam_enforced);
   if (wa.thin_wall_pct !== undefined) out.thin_wall_pct = wa.thin_wall_pct;
   if (wa.wall_thickness_ok !== undefined) out.wall_thickness_ok = wa.wall_thickness_ok;
   if (pa.drain_ok !== undefined) out.drain_ok = pa.drain_ok;
@@ -7454,6 +7643,13 @@ window.gatherAssistCurrentParams = () => {
     murray_vascular_channels: Boolean(document.getElementById('chkMurrayVascular')?.checked),
     vascular_root_mm: num('rngVascularRoot', 4.0),
     printer_profile: document.getElementById('bedPresetSelect')?.value || currentState?.spec?.bionic?.printer_profile || 'creality_k1',
+    mattheck_bio_fillet: num('rngBioFillet', 0),
+    multiscale_hierarchy: num('rngMultiscale', 0),
+    stress_streamline_ribs: num('rngStreamlineRibs', 0),
+    organic_warp_strength: num('rngOrganicWarp', 0),
+    bionic_fenestration: num('rngFenestration', 0),
+    tensegrity_dual_material: Boolean(document.getElementById('chkTensegrityDual')?.checked),
+    foam_fiber_reinforcement: num('rngFoamFiber', 0),
   };
 };
 
@@ -8704,8 +8900,9 @@ window.diagnoseModelWithAI = (focusTopic = '') => {
     const pr = currentState?.print_report || {};
     const wa = pr.wall_audit || {};
     const pa = pr.percolation_audit || {};
-    if (wa.wall_thickness_ok === false || (Number.isFinite(Number(wa.thin_wall_pct)) && Number(wa.thin_wall_pct) > 10)) resolved = 'thin_wall';
-    else if (pa.drain_ok === false || (Number(pa.trapped_pocket_count) > 0 && pa.void_percolating === false)) resolved = 'drain';
+    const dfamEnforced = pr.dfam_enforced !== false;
+    if (dfamEnforced && (wa.wall_thickness_ok === false || (Number.isFinite(Number(wa.thin_wall_pct)) && Number(wa.thin_wall_pct) > 10))) resolved = 'thin_wall';
+    else if (dfamEnforced && (pa.drain_ok === false || (Number(pa.trapped_pocket_count) > 0 && pa.void_percolating === false))) resolved = 'drain';
     else resolved = 'thin_wall';
   }
   return aiCopilot.diagnoseCurrentModel(resolved);

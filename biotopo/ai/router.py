@@ -561,6 +561,218 @@ def format_design_preferences_prompt(
     return "\n".join(lines)
 
 
+
+
+def normalize_chat_spec_dict(data: Any) -> Tuple[Any, List[str]]:
+    """Tolerant unpacking of BionicSpec JSON pasted back from an ordinary AI chat.
+
+    Chat models often return a valid object in a slightly different shape: everything nested in `bionic`,
+    `name` instead of `project_name`, a `{"spec": {...}}` wrapper, bionic-only keys (e.g. `archetype`) at the
+    top level, or `volume_fraction` just outside the schema range. Returns (normalized_copy, notes).
+    """
+    notes: List[str] = []
+    if not isinstance(data, dict):
+        return data, notes
+    d: Dict[str, Any] = dict(data)
+    for wrap in ("spec", "BionicSpec", "bionic_spec", "current_spec"):
+        inner = d.get(wrap)
+        if isinstance(inner, dict) and not d.get("zones") and not d.get("strokes") and (inner.get("zones") or inner.get("strokes") or inner.get("bionic")):
+            d = dict(inner)
+            notes.append(f"rozpakowano obiekt `{wrap}`")
+            break
+    top_fields = set(BionicSpec.model_fields)
+    bionic_fields = set(BionicParameters.model_fields)
+    bion = d.get("bionic")
+    if isinstance(bion, dict):
+        bion = dict(bion)
+        moved = []
+        for key in list(bion.keys()):
+            if key in top_fields and key not in bionic_fields and key != "bionic":
+                if key not in d or d.get(key) in (None, [], {}):
+                    d[key] = bion.pop(key)
+                    moved.append(key)
+                else:
+                    bion.pop(key)
+        if moved:
+            notes.append("przeniesiono z `bionic` na poziom główny: " + ", ".join(moved))
+        d["bionic"] = bion
+    else:
+        bion = {}
+    moved_in = []
+    for key in list(d.keys()):
+        if key in bionic_fields and key not in top_fields:
+            if key not in bion:
+                bion[key] = d[key]
+                moved_in.append(key)
+            d.pop(key)
+    if moved_in:
+        d["bionic"] = bion
+        notes.append("przeniesiono do `bionic`: " + ", ".join(moved_in))
+    if "project_name" not in d and isinstance(d.get("name"), str):
+        d["project_name"] = d.pop("name")
+        notes.append("`name` → `project_name`")
+    for junk in ("version", "$schema", "schema"):
+        if junk in d and junk not in top_fields:
+            d.pop(junk)
+    b = d.get("bionic")
+    if isinstance(b, dict) and isinstance(b.get("volume_fraction"), (int, float)):
+        vf = float(b["volume_fraction"])
+        if vf < 0.05:
+            b["volume_fraction"] = 0.05
+            notes.append(f"volume_fraction {vf} < 0,05 → 0,05 (minimum schematu; solver i tak liczy od 0,14)")
+        elif vf > 0.9:
+            b["volume_fraction"] = 0.9
+            notes.append(f"volume_fraction {vf} > 0,9 → 0,9")
+    return d, notes
+
+
+_NUM = r"(\d+(?:[.,]\d+)?)"
+
+
+def _f(x: str) -> float:
+    return float(x.replace(",", "."))
+
+
+def apply_prompt_numbers(spec: BionicSpec, prompt: str, rebuild_bracket: bool = False) -> Tuple[BionicSpec, List[str]]:
+    """Offline synthesizer: honour explicit numbers from the prompt (force, material, wall-bracket geometry).
+
+    - force: "150 N", "1.5 kN", "15 kg" -> total load magnitude (direction of existing load zones kept);
+    - material keyword matching a MATERIALS id (pla, petg, asa, ...);
+    - wall bracket (rebuild_bracket=True): bolt spacing ("rozstaw 80 mm"), lever arm ("170 mm od ściany"),
+      shelf depth ("półka głęboka 200 mm") and bolt size ("M5") rebuild the two anchors and the load zone.
+    """
+    import re as _re
+
+    import numpy as np
+
+    from biotopo.materials import MATERIALS as _MATS
+
+    notes: List[str] = []
+    low = (prompt or "").lower()
+    sp = spec.model_copy(deep=True)
+
+    force_n: Optional[float] = None
+    m = _re.search(_NUM + r"\s*kn\b", low)
+    if m:
+        force_n = _f(m.group(1)) * 1000.0
+    else:
+        m = _re.search(_NUM + r"\s*n\b", low)
+        if m:
+            force_n = _f(m.group(1))
+        else:
+            m = _re.search(_NUM + r"\s*kg\b", low)
+            if m:
+                force_n = _f(m.group(1)) * 9.81
+    if force_n is not None and not (0.5 <= force_n <= 5.0e6):
+        force_n = None
+
+    for mid in sorted(_MATS.keys(), key=len, reverse=True):
+        if _re.search(r"\b" + _re.escape(mid.replace("_", " ")) + r"\b", low) or _re.search(r"\b" + _re.escape(mid) + r"\b", low):
+            if sp.material != mid:
+                sp.material = mid
+                notes.append(f"materiał z opisu: {mid}")
+            try:
+                sp.print_material = mid
+            except Exception:
+                pass
+            break
+
+    if rebuild_bracket:
+        spacing = arm = depth = None
+        m = _re.search(r"rozstaw\w*\s+(?:\w+\s+){0,2}" + _NUM + r"\s*mm", low) or _re.search(r"spacing\D{0,12}" + _NUM + r"\s*mm", low)
+        if m:
+            spacing = _f(m.group(1))
+        m = _re.search(_NUM + r"\s*mm\s+od\s+ścian", low) or _re.search(_NUM + r"\s*mm\s+from\s+the\s+wall", low) \
+            or _re.search(r"(?:wysi[eę]g\w*|rami[eę]\w*|odleg\w*)\s+(?:\w+\s+){0,2}" + _NUM + r"\s*mm", low)
+        if m:
+            arm = _f(m.group(1))
+        m = _re.search(r"g[łl][eę]bok\w*\s+(?:na\s+)?" + _NUM + r"\s*mm", low) or _re.search(r"depth\D{0,12}" + _NUM + r"\s*mm", low)
+        if m:
+            depth = _f(m.group(1))
+        m = _re.search(r"\bm(\d{1,2})\b", low)
+        bolt_matched = m is not None
+        bolt_r = (float(m.group(1)) / 2.0 + 0.2) if m else 2.7
+        if spacing or arm or depth:
+            spacing = spacing or 50.0
+            arm = arm or max(40.0, (depth or 110.0) * 0.8)
+            bx = max(arm + 30.0, depth or 0.0)
+            bz = spacing + 40.0
+            by = max(30.0, float(sp.bounding_box_mm[1]))
+            x_wall = -bx / 2.0 + 8.0
+            x_load = min(x_wall + arm, bx / 2.0 - 9.0)
+            sp.bounding_box_mm = (bx, by, bz)  # type: ignore[assignment]
+            anchors = [z for z in sp.zones if z.role == "anchor"]
+            loads = [z for z in sp.zones if z.role == "load"]
+            others = [z for z in sp.zones if z.role not in ("anchor", "load")]
+            new_zones = []
+            for i, zz in enumerate([+1, -1]):
+                a = (anchors[i] if i < len(anchors) else anchors[0]).model_copy(deep=True) if anchors else None
+                if a is None:
+                    break
+                a.center = (x_wall, 0.0, zz * spacing / 2.0)
+                a.hole_radius = bolt_r
+                a.radius = max(float(a.radius), bolt_r + 2.5)
+                new_zones.append(a)
+            if loads:
+                ld = loads[0].model_copy(deep=True)
+                ld.center = (x_load, 0.0, spacing / 2.0)
+                new_zones.append(ld)
+            sp.zones = new_zones + others
+            notes.append(f"wspornik z opisu: rozstaw {spacing:.0f} mm, ramię {x_load - x_wall:.0f} mm, gabaryt {bx:.0f}×{by:.0f}×{bz:.0f} mm")
+        elif bolt_matched:
+            updated_bolts = 0
+            for z in sp.zones:
+                if z.role == "anchor":
+                    z.hole_radius = bolt_r
+                    z.radius = max(float(z.radius), bolt_r + 2.5)
+                    updated_bolts += 1
+            if updated_bolts:
+                notes.append(f"śruba z opisu: M{m.group(1)} (otwór r={bolt_r:.1f} mm)")
+
+    if force_n is not None:
+        loads = [z for z in sp.zones if z.role == "load"]
+        if loads:
+            tot = sum(float(np.linalg.norm(z.force_vector)) for z in loads) or 1.0
+            for z in loads:
+                v = np.asarray(z.force_vector, dtype=float)
+                n = float(np.linalg.norm(v))
+                d = v / n if n > 1e-9 else np.array([0.0, 0.0, -1.0])
+                share = (n / tot) if tot > 0 else 1.0 / len(loads)
+                z.force_vector = tuple(float(c) for c in d * force_n * share)  # type: ignore[assignment]
+            notes.append(f"siła z opisu: {force_n:.0f} N")
+    return sp, notes
+
+def recommended_timeout_sec(provider: str, model_name: Optional[str] = None, effort: str = "high") -> float:
+    """Per-provider/model/effort AI call timeout [s].
+
+    Strong reasoning models (Opus/Fable/Mythos on high effort) routinely need 2-6 min for a full BionicSpec;
+    a flat 80-120 s limit silently replaced them with the offline synthesizer. Env BIOTOPO_AI_TIMEOUT_S sets this value (used by call_model as the minimum: full for high+ effort, half otherwise).
+    """
+    env = os.getenv("BIOTOPO_AI_TIMEOUT_S", "").strip()
+    if env:
+        try:
+            return max(10.0, float(env))
+        except ValueError:
+            pass
+    prov = (provider or "").strip().lower()
+    model = (model_name or "").strip().lower()
+    eff = (effort or "high").strip().lower()
+    deep = eff in ("xhigh", "max")
+    if prov in ("claude_cli", "claude_api"):
+        if any(k in model for k in ("opus", "fable", "mythos")):
+            return {"low": 180.0, "medium": 300.0, "high": 480.0}.get(eff, 720.0 if deep else 480.0)
+        if "haiku" in model:
+            return 150.0 if not deep else 240.0
+        return {"low": 150.0, "medium": 210.0, "high": 300.0}.get(eff, 420.0 if deep else 300.0)  # sonnet / default
+    if prov == "ollama_local":
+        big = any(k in model for k in ("14b", "32b", "70b"))
+        return 480.0 if big else 300.0
+    if prov in ("gemini_api", "openai_api", "gemini_cli"):
+        return 300.0 if deep else 180.0
+    if prov == "antigravity_mcp":
+        return 300.0
+    return 120.0
+
 def _format_provider_error(exc: Exception) -> str:
     """Format LLM/CLI errors concisely without dumping full SYSTEM_PROMPT command args."""
     if isinstance(exc, subprocess.CalledProcessError):
@@ -1072,6 +1284,10 @@ class AIRouter:
         """Unified completion dispatcher supporting model choice, effort/thinking & multimodal image paths."""
         norm_prov = self._normalize_provider(provider)
         eff = effort if effort in EFFORT_LEVELS else "high"
+        # Callers pass short legacy limits (60-150 s); strong models need longer, see recommended_timeout_sec().
+        # Full floor for high/xhigh/max effort; short repair/helper calls (low/medium) get half of it.
+        _rec = recommended_timeout_sec(norm_prov, model_name, eff)
+        timeout_sec = max(float(timeout_sec), _rec if eff in ("high", "xhigh", "max") else 0.5 * _rec)
         full_prompt = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
         imgs = [p for p in (image_paths or []) if p and Path(p).exists()]
 
@@ -1188,7 +1404,7 @@ class AIRouter:
                 effort=effort,
                 image_paths=image_paths,
                 json_mode=True,
-                timeout_sec=120.0 if effort in ("xhigh", "max") else 80.0,
+                timeout_sec=recommended_timeout_sec(norm_prov, model_name, effort),
             )
         except Exception as exc:
             if str(exc) == "ANTIGRAVITY_INBOX_ONLY":
@@ -1213,7 +1429,11 @@ class AIRouter:
                     f"'Pobierz i wykonaj pending task z biotopo-studio'."
                 )
                 return spec, f"Antigravity Inbox ({task['target_model']})", warn
-            warning_msg = f"Dostawca '{norm_prov}' ({model_name or 'domyślny'}) niedostępny ({_format_provider_error(exc)}). Użyto lokalnego Syntezatora."
+            warning_msg = (
+                f"⛔ To NIE jest wynik modelu {model_name or norm_prov}: model nie odpowiedział "
+                f"(limit {recommended_timeout_sec(norm_prov, model_name, effort):.0f} s albo błąd), wstawiono szablon offline. "
+                f"Szczegóły: {_format_provider_error(exc)}"
+            )
             used_label = f"{norm_prov} -> Syntezator"
 
         if raw_text and raw_text.strip():
@@ -1234,7 +1454,7 @@ class AIRouter:
                     model_name=model_name,
                     effort="medium",
                     json_mode=True,
-                    timeout_sec=65.0,
+                    timeout_sec=max(90.0, 0.5 * recommended_timeout_sec(norm_prov, model_name, effort)),
                 )
                 parsed2, err2 = self.extract_json_spec_with_error(repaired_raw)
                 if parsed2 is not None:
@@ -1247,10 +1467,10 @@ class AIRouter:
             except Exception:
                 pass
 
-            warning_msg = f"Model '{norm_prov}' zwrócił błędny JSON ({err}) — użyto lokalnego Syntezatora."
+            warning_msg = f"⛔ To NIE jest wynik modelu {model_name or norm_prov}: odpowiedź nie dała się wczytać jako BionicSpec, wstawiono szablon offline. Szczegóły: {err}"
             used_label = f"{norm_prov} -> Syntezator"
         elif warning_msg is None:
-            warning_msg = f"Model '{norm_prov}' ({model_name or 'domyślny'}) zwrócił pustą odpowiedź — użyto lokalnego Syntezatora."
+            warning_msg = f"⛔ To NIE jest wynik modelu {model_name or norm_prov}: pusta odpowiedź, wstawiono szablon offline."
             used_label = f"{norm_prov} -> Syntezator"
 
         spec = self._synthesize_bionic_spec(
@@ -1499,10 +1719,15 @@ class AIRouter:
 
         def _try_candidate(raw_str: str) -> Tuple[Optional[BionicSpec], Optional[str]]:
             objs: List[Any] = []
+            syntax_err: Optional[str] = None
             try:
                 objs.append(json.loads(raw_str))
             except Exception as exc:
                 err_msg = f"Niepoprawna składnia JSON: {exc}"
+                open_n, close_n = raw_str.count("{"), raw_str.count("}")
+                if open_n > close_n:
+                    err_msg += f" — JSON wygląda na ucięty (brakuje {open_n - close_n} nawiasów zamykających `}}`); poproś czat o całą odpowiedź"
+                syntax_err = err_msg
                 pos = 0
                 while True:
                     idx = raw_str.find("{", pos)
@@ -1521,13 +1746,19 @@ class AIRouter:
             local_err: Optional[str] = None
             for data in objs:
                 try:
+                    data, _norm_notes = normalize_chat_spec_dict(data)
                     spec = BionicSpec.model_validate(data)
+                    if _norm_notes:
+                        note = "Import z czatu: " + "; ".join(_norm_notes)
+                        spec.ai_reasoning = (f"{spec.ai_reasoning} | {note}" if spec.ai_reasoning else note)
                     if len(spec.zones) < 1 and len(spec.strokes) < 1:
                         local_err = "Specyfikacja nie zawiera ani jednej strefy (`zones`), ani jednej krzywej (`strokes`)."
                         continue
                     return spec, None
                 except Exception as exc:
                     local_err = f"Błąd walidacji Pydantic BionicSpec: {exc}"
+            if syntax_err:
+                return None, syntax_err if not local_err else f"{syntax_err}. Fragmenty: {local_err}"
             return None, local_err
 
         last_err: Optional[str] = None
@@ -1926,6 +2157,13 @@ class AIRouter:
             elif any(k in p_low for k in ["duży", "duzy", "duże", "duze", "wielki", "masywny"]):
                 base = rescale_spec_geometry(base, uniform_factor=2.2, preserve_bolt_holes=True)
 
+        if not has_existing_geometry:
+            is_bracket = base.project_name == PRESETS["femur_cantilever"].project_name and any(
+                k in p_low for k in ("wspornik", "bracket", "półk", "polk", "shelf", "konsol")
+            )
+            base, _num_notes = apply_prompt_numbers(base, prompt, rebuild_bracket=is_bracket)
+            if _num_notes:
+                base.ai_reasoning = ((base.ai_reasoning or "") + " | Offline: " + "; ".join(_num_notes)).strip(" |")
         if not has_existing_geometry or not (base.description or "").strip():
             base.description = f"Projekt bioniczny AI: {prompt.strip()}"
         if design_preferences:

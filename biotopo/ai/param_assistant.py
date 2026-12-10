@@ -1137,10 +1137,14 @@ def _build_diagnostic_fix(
     target = _to_float(cur.get("target_safety_factor")) or 1.5
     nozzle = _to_float(cur.get("nozzle_mm")) or 0.4
 
+    dfam_enforced = diag.get("dfam_enforced")
+    if dfam_enforced is None:
+        scope = cur.get("design_scope")
+        dfam_enforced = (str(scope) == "print_3d") if scope is not None else True
     sf_bad = sf is not None and sf < target
     buckling_bad = (blf is not None and blf < 1.0) or diag.get("stability_ok") is False
-    thin_bad = diag.get("wall_thickness_ok") is False or (thin_pct is not None and thin_pct > 5.0)
-    drain_bad = diag.get("drain_ok") is False
+    thin_bad = bool(dfam_enforced) and (diag.get("wall_thickness_ok") is False or (thin_pct is not None and thin_pct > 5.0))
+    drain_bad = bool(dfam_enforced) and (diag.get("drain_ok") is False)
 
     if generic and not (want_sf or want_buckling or want_thin or want_drain):
         want_sf, want_buckling, want_thin, want_drain = sf_bad, buckling_bad, thin_bad, drain_bad

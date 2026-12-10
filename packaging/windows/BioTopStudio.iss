@@ -1,8 +1,8 @@
 ; Inno Setup 6 script for BioTop Studio (Windows per-user installer & automatic upgrader)
-; Build with: iscc /DMyAppVersion=1.0.0 packaging\windows\BioTopStudio.iss
+; Build with: iscc /DMyAppVersion=1.1.0 packaging\windows\BioTopStudio.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.1.0"
 #endif
 
 #define MyAppName "BioTop Studio"
