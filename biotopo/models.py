@@ -259,6 +259,21 @@ class OptimizerSettings(BaseModel):
     ga_mutation_rate: float = Field(
         default=0.25, ge=0.05, le=0.80, description="Współczynnik mutacji genów i pola gęstości."
     )
+    final_check: Literal["off", "auto"] = Field(
+        default="off",
+        description=(
+            "Final-body check (voxel FEM on the finished mesh, incl. internal core): 'auto' runs it after every "
+            "mesh build (+2-120 s), 'off' only on demand via POST /api/final_check."
+        ),
+    )
+    sf_source: Literal["coarse", "final_body"] = Field(
+        default="coarse",
+        description=(
+            "Which safety factor drives Stage 3 reports, strength_target_met, /api/final_check and /api/ai/critique: "
+            "'coarse' = optimiser grid (fast, optimistic on thin members/cores), 'final_body' = final-body check "
+            "(forces final_check). Note: iterative AI loop (run_iterative_design) still evaluates coarse SF."
+        ),
+    )
 
     @field_validator("methods_mix", mode="before")
     @classmethod

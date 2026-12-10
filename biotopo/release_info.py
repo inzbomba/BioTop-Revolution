@@ -14,7 +14,7 @@ APP_NAME = "BioTop Studio"
 APP_ID = "BioTopStudio"
 BUNDLE_ID = "tech.quantumidea.biotopstudio"
 DEFAULT_GITHUB_REPO = "inzbomba/BioTop-Revolution"
-FALLBACK_VERSION = "1.0.0"
+FALLBACK_VERSION = "1.1.0"
 
 _VERSION_RE = re.compile(r'^\s*version\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
 

@@ -1930,11 +1930,39 @@ export function createPromptDirectorController(deps) {
           provider_label: isRef ? 'Web Chat (Refinement)' : 'Web Chat (JSON)',
           as_refinement: isRef,
           prompt_note: document.getElementById('aiPromptInput')?.value.trim() || '',
+          strict: true,
         }),
       });
       if (!resp.ok) {
         const err = await resp.json().catch(() => ({}));
-        throw new Error(err.detail || `HTTP ${resp.status}`);
+        if (resp.status === 422 && err.detail && err.detail.validation && typeof window.showInvalidSpecOverride === 'function') {
+          window.showInvalidSpecOverride(
+            {
+              endpoint: '/api/import_subscription_json',
+              payload: {
+                json_text: txt,
+                stop_at_stage: 4,
+                provider_label: isRef ? 'Web Chat (Refinement)' : 'Web Chat (JSON)',
+                as_refinement: isRef,
+                prompt_note: document.getElementById('aiPromptInput')?.value.trim() || '',
+                strict: false,
+              },
+              refitCamera: !isRef,
+              onApplied: (d) => {
+                if (d?.diff) {
+                  lastDiff = d.diff;
+                  refineExpanded = true;
+                }
+                const inp = document.getElementById('webChatUniversalInput');
+                if (inp) inp.value = '';
+              },
+            },
+            err.detail.validation
+          );
+          return;
+        }
+        const msg = (err.detail && typeof err.detail === 'object') ? (err.detail.message || JSON.stringify(err.detail)) : (err.detail || `HTTP ${resp.status}`);
+        throw new Error(msg);
       }
       const data = await resp.json();
       if (data.diff) {

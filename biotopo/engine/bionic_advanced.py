@@ -324,11 +324,13 @@ def apply_bionic_fenestration(
 ) -> Tuple[np.ndarray, bool]:
     """Feature (5): Smooth bionic windows (fenestrations) in low-stress webs with a raised reinforcing rim."""
     s = float(np.clip(strength, 0.0, 1.0))
+    apply_bionic_fenestration.last_reason = None  # type: ignore[attr-defined]
     if s <= 0.01:
         return sdf, False
 
     vm_norm = _norm_vm(vm_highres, sdf < 0.0)
     if vm_norm is None:
+        apply_bionic_fenestration.last_reason = "no_stress_field"  # type: ignore[attr-defined]
         return sdf, False
 
     # Window openings only in genuinely low-stress regions away from precision zones
@@ -355,6 +357,8 @@ def apply_bionic_fenestration(
     # Carve smooth windows where cell_field > cutoff AND low_stress_w is strong
     win_cut_mm = (cell_field - np.float32(0.82 - 0.42 * s)) * np.float32(win_scale * 0.24) * low_stress_w
     if float(np.max(win_cut_mm)) < float(voxel_mm) * 1.1:
+        # No low-stress web far enough from anchors/loads: the part is too compact or fully loaded for windows.
+        apply_bionic_fenestration.last_reason = "no_low_stress_web"  # type: ignore[attr-defined]
         return sdf, False
 
     # Raised reinforcing rim ("rant") around every carved window perimeter
@@ -369,6 +373,7 @@ def apply_bionic_fenestration(
     orig_v = max(1, int(np.count_nonzero(sdf < 0.0)))
     new_v = int(np.count_nonzero(carved < 0.0))
     if new_v < int(orig_v * 0.55):
+        apply_bionic_fenestration.last_reason = "would_remove_over_45pct"  # type: ignore[attr-defined]
         return sdf, False
     return carved, True
 

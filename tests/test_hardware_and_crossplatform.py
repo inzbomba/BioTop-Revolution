@@ -66,7 +66,8 @@ def test_solver_resolution_accepts_auto_profile() -> None:
 
 def test_packaging_metadata_and_preview_font() -> None:
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["version"] == biotopo.__version__ == "1.0.0"
+    assert pyproject["project"]["version"] == biotopo.__version__
+    assert len(biotopo.__version__.split(".")) == 3
 
     pkg_data = pyproject["tool"]["setuptools"]["package-data"]
     assert "biotopo.web" in pkg_data

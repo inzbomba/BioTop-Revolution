@@ -111,6 +111,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_stage.add_argument("--printer", default=None, help="Profil drukarki dla Etapu 4")
     p_stage.add_argument("--no-pins", action="store_true", help="Bez gniazd na kołki Ø4.2 mm przy podziale")
 
+    p_fc = sub.add_parser("final-check", parents=[common], help="Sprawdź gotową bryłę (MES na wokselach gotowej siatki)")
+    p_fc.add_argument("--h", type=float, default=None, help="Rozmiar woksela [mm] (domyślnie automatycznie)")
+
     p_run = sub.add_parser("run", parents=[common], help="Jednoetapowe wykonanie potoku (/api/pipeline/run)")
     p_run.add_argument("--spec", default=None, help="Plik JSON BionicSpec")
     p_run.add_argument("--preset", default=None, help="ID wbudowanego presetu")
@@ -321,6 +324,17 @@ def _dispatch(args: argparse.Namespace, client: BiotopoClient) -> Any:
         )
         if not args.json:
             _print_pipeline_summary(res)
+        return res
+    if cmd == "final-check":
+        res = client.final_check(h_mm=args.h)
+        if not args.json:
+            fc = res.get("final_check") or {}
+            print(
+                f"Gotowa bryła: zapas p98 {fc.get('sf_p98')} | p99.9 {fc.get('sf_p999')} | najgorszy punkt "
+                f"{fc.get('sf_max_excl')} w {fc.get('hotspot_mm')} | szacunek {fc.get('safety_factor_coarse')} | "
+                f"droga obciążenia {'OK' if fc.get('load_path_ok') else 'PRZERWANA'} | h {fc.get('h_mm')} mm | "
+                f"{fc.get('time_s')} s" + (f" | BŁĄD: {fc['error']}" if fc.get("error") else "")
+            )
         return res
     if cmd == "run":
         if args.size is not None and args.factor is not None:

@@ -5,10 +5,10 @@ type: software
 authors:
   - name: "QuantumIdea (BioTop Studio)"
     website: "https://quantumidea.tech"
-version: "1.0.0"
-date-released: "2026-12-09"
+version: "1.1.0"
+date-released: "2026-12-10"
 url: "https://quantumidea.tech"
-repository-code: "https://github.com/inzbomba/antigravity-topologia"
+repository-code: "https://github.com/inzbomba/BioTop-Revolution"
 license-url: "https://polyformproject.org/licenses/noncommercial/1.0.0/"
 keywords:
   - topology-optimization

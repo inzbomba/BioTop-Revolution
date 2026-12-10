@@ -3994,3 +3994,53 @@ body.cinema-mode #btnShowRefinementPill {
   border-radius: 8px;
   border: 1px solid var(--border);
 }
+
+/* domino/poprawki: AI model fallback banner (result is NOT from the selected model) */
+#aiWarningBanner.warn-fallback {
+  border: 1px solid #ef4444 !important;
+  background: rgba(239, 68, 68, 0.14) !important;
+  color: #fecaca;
+}
+#aiWarningBanner.warn-fallback .warn-banner-summary {
+  font-weight: 700;
+}
+
+/* domino/poprawki: final-body check (Sprawdź gotową bryłę) */
+.final-check-box { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border-soft); font-size: 0.72rem; }
+.final-check-box .fc-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.final-check-box .fc-auto { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); cursor: pointer; }
+.final-check-box .fc-result { margin-top: 6px; padding: 6px 8px; border-radius: 7px; line-height: 1.45; }
+.final-check-box .fc-result.fc-ok { background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.45); }
+.final-check-box .fc-result.fc-bad { background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.5); }
+.final-check-box .fc-main { font-size: 0.78rem; }
+.final-check-box .fc-muted { color: var(--muted); }
+
+/* Spec validation warning banner + override action (Topic 2) */
+.spec-val-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.65);
+  background: rgba(239, 68, 68, 0.13);
+  color: #fecaca;
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+.spec-val-banner .svb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 700;
+}
+.spec-val-banner ul {
+  margin: 0;
+  padding-left: 16px;
+}
+.spec-val-banner .svb-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}

@@ -519,6 +519,7 @@ export function createAiCopilotController(ctx = {}) {
     if (sm.vascular_report !== undefined) out.vascular_report = sm.vascular_report;
     else if (sm.vascular_summary !== undefined) out.vascular_report = sm.vascular_summary;
 
+    if (pr.dfam_enforced !== undefined) out.dfam_enforced = Boolean(pr.dfam_enforced);
     if (wa.thin_wall_pct !== undefined) out.thin_wall_pct = wa.thin_wall_pct;
     if (wa.wall_thickness_ok !== undefined) out.wall_thickness_ok = wa.wall_thickness_ok;
     if (wa.measured_min_wall_mm !== undefined) out.measured_min_wall_mm = wa.measured_min_wall_mm;

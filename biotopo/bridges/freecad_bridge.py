@@ -306,6 +306,76 @@ print("FREECAD_BUILD_OK")
                 "error": "Przekroczono limit czasu generowania projektu FreeCAD/STEP (120 s) dla dużego modelu.",
             }
 
+    def build_body_step(
+        self,
+        stl_path: Path,
+        output_dir: Path,
+        project_name: str = "Bionic_Part",
+        max_faces: int = 20000,
+        timeout_s: int = 180,
+    ) -> Dict[str, Any]:
+        """Export the whole printed body as a STEP solid (mesh -> faceted B-rep).
+
+        The existing `/api/download/step` only contains mechanical interface zones; CAD users usually expect the
+        body itself. Large meshes are decimated to `max_faces` first (faceted STEP grows ~1 kB per triangle).
+        """
+        output_dir.mkdir(parents=True, exist_ok=True)
+        safe_proj = re.sub(r"[^A-Za-z0-9_.-]+", "_", project_name).strip("_") or "Bionic_Part"
+        step_path = output_dir / f"{safe_proj}_body.step"
+        if step_path.exists():
+            step_path.unlink()
+        if not self.is_available():
+            return {"status": "unavailable", "message": "Brak pliku wykonywalnego freecadcmd"}
+        script_path = output_dir / "_build_body_step.py"
+        script_path.write_text(
+            f"""# Auto-generated: STL body -> STEP solid (BioTop)
+import FreeCAD, Mesh, Part
+m = Mesh.Mesh({str(stl_path)!r})
+n0 = m.CountFacets
+if n0 > {int(max_faces)}:
+    red = 1.0 - float({int(max_faces)}) / float(n0)
+    try:
+        m.decimate(0.5, red)
+    except Exception:
+        try:
+            m.decimate({int(max_faces)})
+        except Exception as exc:
+            FreeCAD.Console.PrintWarning("decimate failed: %s\\n" % exc)
+shape = Part.Shape()
+shape.makeShapeFromMesh(m.Topology, 0.05)
+try:
+    shape = shape.removeSplitter() if len(shape.Faces) < 4000 else shape
+except Exception:
+    pass
+body = shape
+solid_ok = 0
+try:
+    shells = shape.Shells or [Part.Shell(shape.Faces)]
+    solids = [Part.Solid(sh) for sh in shells if sh.isClosed()]
+    if solids:
+        body = solids[0] if len(solids) == 1 else Part.makeCompound(solids)
+        solid_ok = 1
+except Exception as exc:
+    FreeCAD.Console.PrintWarning("solid build failed, exporting shell: %s\\n" % exc)
+body.exportStep({str(step_path)!r})
+print("BODY_STEP_OK faces_in=%d faces_out=%d solid=%s solid_ok=%d" % (n0, m.CountFacets, body.ShapeType, solid_ok))
+""",
+            encoding="utf-8",
+        )
+        try:
+            proc = subprocess.run([self.freecadcmd_bin, str(script_path)], capture_output=True, text=True, timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            return {"status": "error", "step_path": None, "error": f"Przekroczono limit czasu eksportu STEP bryły ({timeout_s} s)."}
+        out = proc.stdout or ""
+        ok = proc.returncode == 0 and "BODY_STEP_OK" in out and step_path.exists()
+        info = next((ln for ln in out.splitlines() if "BODY_STEP_OK" in ln), "")
+        if ok:
+            res = {"status": "ok", "step_path": str(step_path), "info": info.replace("BODY_STEP_OK", "").strip()}
+            if "solid_ok=1" not in info:
+                res["warning"] = "Siatka nie jest zamknięta — STEP zawiera powłokę (shell), nie bryłę."
+            return res
+        return {"status": "error", "step_path": None, "error": ((proc.stderr or out) or f"kod {proc.returncode}")[-600:]}
+
     def launch_gui(self, fcstd_path: Path) -> Dict[str, Any]:
         """Launch FreeCAD 1.1 desktop application with the generated project."""
         if not os.path.exists(self.freecad_bin):

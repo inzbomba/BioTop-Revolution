@@ -228,10 +228,18 @@ def analyze_3d_printability(
         source_mode = "spec_estimate"
 
     if not dfam_enforced:
-        wall_ok = True
-        thin_wall_pct = 0.0
-        wall_status = "Tryb Koncepcyjny (bez limitu dyszy)"
-        wall_rec = "Tryb Koncepcyjny — geometria nie podlega ograniczeniom grubości ścianek dyszy FDM / DfAM."
+        if wall_ok:
+            wall_status = "Info (tryb koncepcyjny: OK)"
+            wall_rec = (
+                f"Informacyjnie: min. grubość {measured_min_wall:.2f} mm spełnia próg {min_wall_target_mm:.2f} mm "
+                f"(w Trybie Koncepcyjnym limit dyszy nie jest egzekwowany)."
+            )
+        else:
+            wall_status = "Info (tryb koncepcyjny: cienkie ścianki, nie egzekwowane)"
+            wall_rec = (
+                f"Informacyjnie: {thin_wall_pct:.1f}% ścianek ma poniżej {min_wall_target_mm:.2f} mm "
+                f"(p5={measured_min_wall:.2f} mm dla dyszy Ø{nozzle_mm:.2f} mm) — w Trybie Koncepcyjnym brak blokady."
+            )
     elif wall_ok:
         wall_status = "OK (drukowalne)"
         wall_rec = (
@@ -258,6 +266,7 @@ def analyze_3d_printability(
         "median_wall_mm": round(median_wall, 2),
         "thin_wall_pct": round(thin_wall_pct, 1),
         "wall_thickness_ok": wall_ok,
+        "enforced": dfam_enforced,
         "status_label": wall_status,
         "recommendation": wall_rec,
         "source": source_mode,
@@ -272,17 +281,23 @@ def analyze_3d_printability(
         trapped_pct_solid = float(perc_meta.get("trapped_void_pct_of_solid", 0.0))
         void_percolating = bool(perc_meta.get("void_percolating", trapped_pockets == 0))
         perc_source = "voxel_percolation_3d"
-        if not dfam_enforced:
+        if is_powder_or_resin and trapped_pockets > 0 and trapped_vol_cm3 >= 0.02:
+            drain_ok = False
+        else:
             drain_ok = True
+
+        if not dfam_enforced:
             if trapped_pockets > 0:
-                perc_status = f"Tryb Koncepcyjny (zamknięte komory: {trapped_pockets}, {trapped_vol_cm3:.2f} cm³)"
-                perc_rec = "W Trybie Koncepcyjnym zamknięte komory nie podlegają limitom drenażu SLA/SLS."
+                perc_status = (
+                    f"Info (tryb koncepcyjny: zamknięte komory: {trapped_pockets}, {trapped_vol_cm3:.2f} cm³"
+                    + (", wymagałyby drenażu w SLA/SLS)" if is_powder_or_resin else ")")
+                )
+                perc_rec = "Informacyjnie: w Trybie Koncepcyjnym zamknięte komory nie podlegają limitom drenażu SLA/SLS."
             else:
                 perc_status = "OK (otwarte kanały / pełna perkolacja)"
                 perc_rec = ""
         elif is_powder_or_resin:
-            if trapped_pockets > 0 and trapped_vol_cm3 >= 0.02:
-                drain_ok = False
+            if not drain_ok:
                 perc_status = (
                     f"Krytyczne (uwięziony proszek/żywica: {trapped_pockets} kieszeni, "
                     f"{trapped_vol_cm3:.2f} cm³)"
@@ -292,11 +307,9 @@ def analyze_3d_printability(
                     "otwartokomórkowy (Gyroid, Schwarz D, Spinodoid, Voronoi)."
                 )
             else:
-                drain_ok = True
                 perc_status = "OK (pełna perkolacja — swobodny odpływ proszku/żywicy)"
                 perc_rec = ""
         else:
-            drain_ok = True
             if trapped_pockets > 0:
                 perc_status = f"Info (zamknięte komory: {trapped_pockets}, {trapped_vol_cm3:.2f} cm³)"
                 perc_rec = "Dla FDM zamknięte komory są dopuszczalne, ale w SLS/SLA wymagałyby otworów drenażowych."
@@ -321,6 +334,7 @@ def analyze_3d_printability(
         "trapped_void_pct_of_solid": round(trapped_pct_solid, 2),
         "void_percolating": void_percolating,
         "drain_ok": drain_ok,
+        "enforced": dfam_enforced,
         "requires_drainage": bool(dfam_enforced and is_powder_or_resin),
         "status_label": perc_status,
         "recommendation": perc_rec,

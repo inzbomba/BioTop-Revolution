@@ -206,6 +206,8 @@ STATE: Dict[str, Any] = {
     "active_project_id": None,
     "active_project_name": None,
     "ai_warning": None,
+    "ai_fallback": False,
+    "last_validation": None,
     "stl_url": None,
     "stress_ply_url": None,
     "fem_preview_url": None,
@@ -357,7 +359,8 @@ def _fem_cache_key(spec: BionicSpec) -> str:
         "strokes": [st.model_dump() for st in spec.strokes],
         "material": spec.material,
         "loads": spec.loads.model_dump(),
-        "optimizer": spec.optimizer.model_dump(),
+        # final-body check options do not change the optimisation itself (only the post-mesh check)
+        "optimizer": spec.optimizer.model_dump(exclude={"final_check", "sf_source"}),
         "archetype": spec.bionic.archetype,
         "bio_pattern": spec.bionic.bio_pattern,
         "bio_patterns_mix": list(getattr(spec.bionic, "bio_patterns_mix", []) or []),
@@ -398,6 +401,7 @@ def _mesh_cache_key(spec: BionicSpec) -> str:
         "fem_key": _fem_cache_key(spec),
         "bionic": bionic_data,
         "print_material": spec.print_material,
+        "final_check": [getattr(spec.optimizer, "final_check", "off"), getattr(spec.optimizer, "sf_source", "coarse")],
     }
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
     return hashlib.sha1(raw).hexdigest()
@@ -411,14 +415,9 @@ def _is_dfam_enforced(spec: BionicSpec) -> bool:
 
 def _apply_conceptual_bed_fit(spec: BionicSpec, bed_fit: Dict[str, Any]) -> Dict[str, Any]:
     out = dict(bed_fit)
-    if not _is_dfam_enforced(spec):
-        out["conceptual_unconstrained"] = True
-        out["fits_on_bed"] = True
-        out["overflow_axes"] = []
-        out["recommended_cuts"] = [1, 1, 1]
-        out["total_parts_needed"] = 1
-    else:
-        out["conceptual_unconstrained"] = False
+    enforced = _is_dfam_enforced(spec)
+    out["conceptual_unconstrained"] = not enforced
+    out["bed_limit_enforced"] = enforced
     return out
 
 
@@ -432,6 +431,15 @@ def _cleanup_stale_formwork_zip() -> None:
     try:
         if fw_zip.is_file():
             fw_zip.unlink()
+    except OSError:
+        pass
+
+
+def _cleanup_stale_tensegrity_zip() -> None:
+    t_zip = OUTPUT_DIR / "tensegrity_dual_material.zip"
+    try:
+        if t_zip.is_file():
+            t_zip.unlink()
     except OSError:
         pass
 
@@ -503,8 +511,11 @@ def _quick_bbox_bed_fit(spec: BionicSpec) -> Dict[str, Any]:
 
 def _invalidate_for_spec(spec: BionicSpec) -> None:
     """Update current_spec and precisely mark downstream stages stale based on FEM & Mesh hashes."""
+    val = validate_bionic_spec(spec)
+    val["formatted"] = format_validation_feedback(val)
     with STATE_LOCK:
         STATE["current_spec"] = spec
+        STATE["last_validation"] = val
         STATE["stage_status"]["layout"] = "ready"
         new_fem_key = _fem_cache_key(spec)
         new_mesh_key = _mesh_cache_key(spec)
@@ -544,11 +555,15 @@ def _run_stage1_layout(
     """Etap 1: Instant layout, dimensions & boundary conditions blueprint."""
     with PIPELINE_LOCK:
         t0 = time.perf_counter()
+        val = validate_bionic_spec(spec)
+        val["formatted"] = format_validation_feedback(val)
         with STATE_LOCK:
             STATE["current_spec"] = spec
+            STATE["last_validation"] = val
             if provider_label is not None:
                 STATE["last_provider"] = provider_label
             STATE["ai_warning"] = ai_warning
+            STATE["ai_fallback"] = bool(provider_label and "-> Syntezator" in str(provider_label))
 
             if force_reset:
                 STATE["cached_fem"] = None
@@ -568,6 +583,7 @@ def _run_stage1_layout(
                 STATE["blender_files"] = {}
                 STATE["stage_status"] = {"layout": "ready", "fem": "pending", "mesh": "pending", "print_prep": "pending"}
                 _cleanup_stale_formwork_zip()
+                _cleanup_stale_tensegrity_zip()
             else:
                 _invalidate_for_spec(spec)
                 if STATE["stage_status"]["fem"] != "ready":
@@ -662,7 +678,63 @@ def _run_stage3_mesh(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
             STATE["active_stage"] = 3
             STATE["stage_timings"]["mesh"] = round(time.perf_counter() - t0, 2)
             STATE["state_version"] += 1
+        if _final_check_wanted(active_spec):
+            try:
+                _run_final_check_locked(active_spec, mesh)
+            except Exception as exc:  # never break the mesh stage because of the optional check
+                with STATE_LOCK:
+                    STATE["solver_meta"]["final_check"] = {"error": f"{type(exc).__name__}: {exc}"}
         return _state_response()
+
+
+def _final_check_wanted(spec: BionicSpec) -> bool:
+    opt = spec.optimizer
+    env = os.getenv("BIOTOPO_FINAL_CHECK", "").strip().lower()
+    return env == "auto" or getattr(opt, "final_check", "off") == "auto" or getattr(opt, "sf_source", "coarse") == "final_body"
+
+
+def _apply_sf_source(spec: BionicSpec, solver_meta: Dict[str, Any], fc: Dict[str, Any]) -> None:
+    """Option C: let the final-body SF drive the reported safety factor (coarse value kept for comparison)."""
+    solver_meta.setdefault("safety_factor_coarse", solver_meta.get("safety_factor"))
+    wants_final = getattr(spec.optimizer, "sf_source", "coarse") == "final_body"
+    solver_meta["sf_source_requested"] = "final_body" if wants_final else "coarse"
+    if wants_final and fc.get("sf_p98") is not None and not fc.get("error"):
+        solver_meta["safety_factor"] = fc["sf_p98"]
+        # never report the target as met when some load types were not modelled in the final-body check
+        solver_meta["strength_target_met"] = bool(fc.get("meets_target")) and not fc.get("not_modelled")
+        solver_meta["sf_source"] = "final_body"
+    elif wants_final:
+        # requested final-body SF is unavailable: do not silently fall back to the optimistic coarse SF
+        solver_meta["sf_source"] = "coarse"
+        solver_meta["strength_target_met"] = False
+
+
+def _run_final_check_locked(spec: BionicSpec, mesh: Any, h_mm: Optional[float] = None) -> Dict[str, Any]:
+    """Run the final-body FEM check on `mesh` and store it in STATE (caller holds PIPELINE_LOCK)."""
+    from biotopo.engine.final_check import run_final_check
+
+    _record_activity("🧪 Sprawdzanie gotowej bryły (MES na wokselach)...", state="running", source="fem")
+    try:
+        fc = run_final_check(spec, mesh, h_mm=h_mm)
+    except MemoryError:
+        fc = {"error": "Za mało pamięci na sprawdzenie gotowej bryły — podaj większe h_mm."}
+    except Exception as exc:  # report, never leave the activity panel in 'running'
+        fc = {"error": f"{type(exc).__name__}: {exc}"}
+    with STATE_LOCK:
+        sm = STATE.get("solver_meta") or {}
+        fc["safety_factor_coarse"] = sm.get("safety_factor_coarse", sm.get("safety_factor"))
+        sm["final_check"] = fc
+        _apply_sf_source(spec, sm, fc)
+        STATE["solver_meta"] = sm
+        STATE["state_version"] += 1
+    msg = (
+        f"✅ Gotowa bryła: zapas {fc.get('sf_p98')} (szacunek {fc.get('safety_factor_coarse')}), "
+        f"najgorszy punkt {fc.get('sf_max_excl')}, {fc.get('time_s')} s"
+        if not fc.get("error")
+        else f"⚠️ Sprawdzenie gotowej bryły: {fc['error']}"
+    )
+    _record_activity(msg, state="ready" if not fc.get("error") else "error", source="fem")
+    return fc
 
 
 def _run_stage4_print_prep(
@@ -875,12 +947,16 @@ def _tools_status_dict() -> Dict[str, Any]:
 def _state_response() -> Dict[str, Any]:
     with STATE_LOCK:
         spec: BionicSpec = STATE["current_spec"]
+        last_val = STATE.get("last_validation")
+        invalid_spec = isinstance(last_val, dict) and not bool(last_val.get("ok", True))
         return {
             "spec": spec.model_dump(),
             "state_version": STATE["state_version"],
             "active_stage": STATE["active_stage"],
             "stage_status": dict(STATE["stage_status"]),
             "stage_timings": dict(STATE["stage_timings"]),
+            "validation": last_val,
+            "result_flag": "invalid_spec" if invalid_spec else "ok",
             "solver_meta": STATE["solver_meta"],
             "print_report": STATE["print_report"],
             "bed_fit": STATE["bed_fit"],
@@ -889,6 +965,7 @@ def _state_response() -> Dict[str, Any]:
             "active_project_id": STATE.get("active_project_id"),
             "active_project_name": STATE.get("active_project_name"),
             "ai_warning": STATE["ai_warning"],
+            "ai_fallback": bool(STATE.get("ai_fallback")),
             "presets": {k: v.project_name for k, v in PRESETS.items()},
             "preset_meta": PRESET_CATEGORIES,
             "printer_presets": list_all_printer_profiles(WORKSPACE_DIR / "workspace"),
@@ -1093,6 +1170,8 @@ def reset_state(run_pipeline: bool = False) -> None:
                     "split_report": None,
                     "last_provider": startup_provider,
                     "ai_warning": None,
+                    "ai_fallback": False,
+                    "last_validation": None,
                     "stl_url": None,
                     "stress_ply_url": None,
                     "fem_preview_url": None,
@@ -1115,6 +1194,7 @@ def reset_state(run_pipeline: bool = False) -> None:
                 }
             )
             _cleanup_stale_formwork_zip()
+            _cleanup_stale_tensegrity_zip()
         if run_pipeline:
             _run_to_stage(
                 startup_spec,
@@ -1175,6 +1255,7 @@ class PromptRequest(BaseModel):
     stop_at_stage: int = 4
     reference_ids: List[str] = Field(default_factory=list)
     design_preferences: Optional[Dict[str, Any]] = None
+    allow_invalid_spec: bool = False
 
 
 class StartAIJobRequest(BaseModel):
@@ -1212,6 +1293,10 @@ class CompleteTaskRequest(BaseModel):
     status: str = "completed"
     notes: str = ""
     critic_review: Optional[Dict[str, Any]] = None
+    strict: bool = Field(
+        default=True,
+        description="True: odrzuć specyfikację niespełniającą walidacji kodem HTTP 422 zamiast liczyć dalej.",
+    )
     assistant_name: Optional[str] = None
 
 
@@ -1228,6 +1313,10 @@ class AIExchangeImportRequest(BaseModel):
     task_status: str = "completed"
     notes: str = ""
     critic_review: Optional[Dict[str, Any]] = None
+    strict: bool = Field(
+        default=True,
+        description="True: odrzuć specyfikację niespełniającą walidacji kodem HTTP 422 zamiast liczyć dalej.",
+    )
 
 
 class AIExchangeTaskRequest(BaseModel):
@@ -1334,6 +1423,7 @@ class ImportJsonRequest(BaseModel):
     provider_label: str = "Most Subskrypcyjny (Antigravity / Web JSON)"
     as_refinement: bool = False
     prompt_note: str = ""
+    strict: bool = False
 
 
 class PipelineRunRequest(BaseModel):
@@ -1363,6 +1453,10 @@ class PipelineRunRequest(BaseModel):
     export_freecad: bool = False
     export_blender: bool = False
     include_full_state: bool = False
+    strict: bool = Field(
+        default=True,
+        description="True: stop with HTTP 422 when the spec fails validation (validation.ok=false) instead of computing it anyway.",
+    )
 
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
@@ -1783,7 +1877,7 @@ def get_schema() -> Dict[str, Any]:
             "design_scopes": ["conceptual", "print_3d"],
             "print_structure_modes": ["auto", "solid_slicer", "bionic_infill", "hollow_shell", "formwork_fill"],
             "formwork_modes": ["stay_in_place", "peel_away", "removable_mold"],
-            "download_formats": ["stl", "obj", "ply", "step", "blend", "split_zip", "formwork_zip"],
+            "download_formats": ["stl", "obj", "ply", "step", "step_body", "blend", "split_zip", "formwork_zip", "tensegrity_zip"],
             "stage_numbers": [1, 2, 3, 4],
         },
     }
@@ -1884,6 +1978,8 @@ def clear_project_model() -> Dict[str, Any]:
             STATE["active_project_id"] = None
             STATE["active_project_name"] = None
             STATE["ai_warning"] = None
+            STATE["ai_fallback"] = False
+            STATE["last_validation"] = None
             STATE["stl_url"] = None
             STATE["stress_ply_url"] = None
             STATE["fem_preview_url"] = None
@@ -1897,6 +1993,7 @@ def clear_project_model() -> Dict[str, Any]:
             STATE["last_auto_plan"] = None
             STATE["generation_stages"] = []
             _cleanup_stale_formwork_zip()
+            _cleanup_stale_tensegrity_zip()
         with VARIANTS_LOCK:
             VARIANT_BATCHES.clear()
     _record_activity("🧹 Wyczyszczono pole modelu — gotowe pod nowy projekt / szybki draft", state="ready", source="ui")
@@ -1940,6 +2037,15 @@ def generate_ai(req: PromptRequest) -> Dict[str, Any]:
         design_preferences=req.design_preferences,
     )
     target = max(1, min(4, req.stop_at_stage))
+    val = validate_bionic_spec(spec)
+    val["formatted"] = format_validation_feedback(val)
+    if not bool(val.get("ok", True)) and not req.allow_invalid_spec:
+        target = 1
+        first_err = "; ".join(str(e) for e in (val.get("errors") or [])[:2])
+        val_warn = (
+            f"⚠️ Specyfikacja zawiera błędy walidacji (zatrzymano na Etapie 1 — popraw lub kliknij 'Licz mimo błędów'). {first_err}"
+        )
+        warn = f"{val_warn} | {warn}" if warn else val_warn
     with STATE_LOCK:
         STATE["ai_last_history"] = []
         STATE["last_auto_plan"] = None
@@ -2168,6 +2274,55 @@ def api_stage_print_prep(req: PrintPrepRequest) -> Dict[str, Any]:
         raise
 
 
+class FinalCheckRequest(BaseModel):
+    h_mm: Optional[float] = Field(
+        default=None, ge=0.3, le=10.0, description="Voxel size [mm]; omit for automatic (thinnest member / 3, 0.5-3 mm)."
+    )
+
+
+class FinalCheckConfigRequest(BaseModel):
+    final_check: Literal["off", "auto"] = "off"
+
+
+@app.post("/api/final_check/config", tags=["Rurociąg 4-Etapowy"])
+def api_final_check_config(req: FinalCheckConfigRequest) -> Dict[str, Any]:
+    """Przełącza `optimizer.final_check` ('off' | 'auto') w aktywnej specyfikacji bez utraty gotowej siatki."""
+    with STATE_LOCK:
+        spec = STATE["current_spec"].model_copy(deep=True)
+        spec.optimizer.final_check = req.final_check
+        STATE["current_spec"] = spec
+        STATE["state_version"] += 1
+        ver = STATE["state_version"]
+    return {"status": "ok", "final_check": req.final_check, "state_version": ver}
+
+
+@app.post("/api/final_check", tags=["Rurociąg 4-Etapowy"])
+def api_final_check(req: Optional[FinalCheckRequest] = None) -> Dict[str, Any]:
+    """Sprawdź gotową bryłę: MES na wokselach gotowej siatki (z wnętrzem), warunki brzegowe ze stref spec.
+
+    Nie zmienia `safety_factor`, chyba że spec ma `optimizer.sf_source = "final_body"`. Wynik w
+    `solver_meta.final_check` (sf_p98, sf_p999, sf_max_excl, hotspot_mm, load_path_ok, loose_parts, h_mm, time_s).
+    """
+    req = req or FinalCheckRequest()
+    with PIPELINE_LOCK:
+        with STATE_LOCK:
+            need_mesh, _ = _mesh_needs_rebuild_locked()
+        if need_mesh:
+            _run_stage3_mesh()
+        with STATE_LOCK:
+            spec: BionicSpec = STATE["current_spec"].model_copy(deep=True)
+            mesh = STATE.get("latest_mesh")
+        if mesh is None:
+            raise HTTPException(status_code=409, detail="Brak gotowej siatki — uruchom Etap 3.")
+        with STATE_LOCK:
+            fresh = (STATE.get("solver_meta") or {}).get("final_check") if need_mesh else None
+        if fresh and req.h_mm is None and not fresh.get("error"):
+            fc = fresh  # Stage 3 just ran the check (option B/C) — do not compute it twice
+        else:
+            fc = _run_final_check_locked(spec, mesh, h_mm=req.h_mm)
+    return {"status": "ok" if not fc.get("error") else "error", "final_check": fc, "state": _state_response()}
+
+
 @app.post("/api/pipeline/run", tags=["Automatyzacja & Batch"])
 def api_pipeline_run(req: PipelineRunRequest) -> Dict[str, Any]:
     """Jednoetapowe uruchomienie pełnego lub częściowego potoku BIOTOP dla programów zewnętrznych."""
@@ -2225,6 +2380,15 @@ def api_pipeline_run(req: PipelineRunRequest) -> Dict[str, Any]:
 
         val = validate_bionic_spec(base_spec)
         val["formatted"] = format_validation_feedback(val)
+        invalid_spec = not bool(val.get("ok", True))
+        if invalid_spec and req.strict:
+            raise HTTPException(status_code=422, detail={"message": "Specyfikacja nie przeszła walidacji (strict).", "validation": val})
+        if invalid_spec:
+            first_err = "; ".join(str(e) for e in (val.get("errors") or [])[:2])
+            ai_warn = (
+                f"⚠️ Wynik ze specyfikacji z błędami walidacji — nie traktuj liczb jako wiarygodnych. {first_err}"
+                + (f" | {ai_warn}" if ai_warn else "")
+            )
 
         stage = max(1, min(4, int(req.stop_at_stage)))
         _run_stage1_layout(base_spec, provider_label=resolved_label, ai_warning=ai_warn, force_reset=reset_needed)
@@ -2270,6 +2434,7 @@ def api_pipeline_run(req: PipelineRunRequest) -> Dict[str, Any]:
             "stage_status": state["stage_status"],
             "stage_timings": state["stage_timings"],
             "validation": val,
+            "result_flag": "invalid_spec" if invalid_spec else "ok",
             "solver_meta": state["solver_meta"],
             "print_report": state["print_report"],
             "bed_fit": state["bed_fit"],
@@ -2281,6 +2446,7 @@ def api_pipeline_run(req: PipelineRunRequest) -> Dict[str, Any]:
                 "obj": "/api/download/obj",
                 "ply": "/api/download/ply",
                 "step": "/api/download/step",
+                "step_body": "/api/download/step_body",
                 "blend": "/api/download/blend",
                 "field_npz": "/api/download/field_npz",
                 "wolff_json": "/api/download/wolff_json",
@@ -3170,6 +3336,17 @@ def api_ai_exchange_import(req: AIExchangeImportRequest) -> Dict[str, Any]:
             "validation": val,
         }
 
+    invalid_spec = not bool(val.get("ok", True))
+    if invalid_spec and req.strict:
+        raise HTTPException(
+            status_code=422,
+            detail={"message": "Specyfikacja nie przeszła walidacji (strict).", "validation": val},
+        )
+    ai_warn: Optional[str] = None
+    if invalid_spec:
+        first_err = "; ".join(str(e) for e in (val.get("errors") or [])[:2])
+        ai_warn = f"⚠️ Wynik ze specyfikacji z błędami walidacji — nie traktuj liczb jako wiarygodnych. {first_err}"
+
     stage = max(1, min(4, int(req.stop_at_stage)))
     provider_label = f"AI Exchange ({assistant})"
     src = _source_from_provider_label(assistant)
@@ -3183,6 +3360,7 @@ def api_ai_exchange_import(req: AIExchangeImportRequest) -> Dict[str, Any]:
             candidate,
             target_stage=stage,
             provider_label=provider_label,
+            ai_warning=ai_warn,
             force_reset=(applied_mode == "spec"),
         )
     except Exception as exc:
@@ -3218,6 +3396,8 @@ def api_ai_exchange_import(req: AIExchangeImportRequest) -> Dict[str, Any]:
             "applied_mode": applied_mode,
             "assistant_name": assistant,
             "task_completed": task_completed,
+            "validation": val,
+            "result_flag": "invalid_spec" if invalid_spec else "ok",
         }
     )
     return out
@@ -3316,6 +3496,7 @@ def _apply_iter_result_to_state(
             STATE["current_spec"] = spec
             STATE["last_provider"] = provider_label
             STATE["ai_warning"] = warning_msg
+            STATE["ai_fallback"] = bool(provider_label and "-> Syntezator" in str(provider_label))
             STATE["ai_last_history"] = list(history)
             STATE["bed_fit"] = _apply_conceptual_bed_fit(spec, bed_fit) if isinstance(bed_fit, dict) else bed_fit
             STATE["split_report"] = None
@@ -3323,6 +3504,8 @@ def _apply_iter_result_to_state(
             STATE["blender_files"] = {}
             if not _is_removable_mold_active(spec):
                 _cleanup_stale_formwork_zip()
+            if not bool(getattr(spec.bionic, "tensegrity_dual_material", False)):
+                _cleanup_stale_tensegrity_zip()
             if preview_path:
                 STATE["preview_render_path"] = preview_path
             if preview_url:
@@ -4291,15 +4474,31 @@ def api_server_shutdown() -> Dict[str, Any]:
 
 @app.post("/api/import_subscription_json", tags=["Specyfikacja & Presety"])
 def api_import_subscription_json(req: ImportJsonRequest) -> Dict[str, Any]:
-    spec = ai_router.extract_json_spec(req.json_text)
+    spec, parse_err = ai_router.extract_json_spec_with_error(req.json_text)
     if spec is None:
-        raise HTTPException(status_code=400, detail="Nie udało się odczytać poprawnego JSON BionicSpec")
+        raise HTTPException(
+            status_code=400,
+            detail=f"Nie udało się odczytać poprawnego JSON BionicSpec: {parse_err or 'brak obiektu JSON'}",
+        )
     with STATE_LOCK:
         prev_vid = STATE.get("current_version_id")
         prev_spec = STATE["current_spec"].model_copy(deep=True) if (req.as_refinement and prev_vid) else None
         prev_meta = dict(STATE.get("solver_meta") or {}) if (req.as_refinement and prev_vid) else None
 
     spec = _enforce_active_inbox_preferences(spec, is_patch=bool(req.as_refinement), provider_label=req.provider_label)
+    val = validate_bionic_spec(spec)
+    val["formatted"] = format_validation_feedback(val)
+    invalid_spec = not bool(val.get("ok", True))
+    if invalid_spec and req.strict:
+        raise HTTPException(
+            status_code=422,
+            detail={"message": "Specyfikacja nie przeszła walidacji (strict).", "validation": val},
+        )
+    ai_warn: Optional[str] = None
+    if invalid_spec:
+        first_err = "; ".join(str(e) for e in (val.get("errors") or [])[:2])
+        ai_warn = f"⚠️ Wynik ze specyfikacji z błędami walidacji — nie traktuj liczb jako wiarygodnych. {first_err}"
+
     stage = max(1, min(4, req.stop_at_stage))
     src = _source_from_provider_label(req.provider_label)
     _record_activity(
@@ -4312,6 +4511,7 @@ def api_import_subscription_json(req: ImportJsonRequest) -> Dict[str, Any]:
             spec,
             target_stage=stage,
             provider_label=req.provider_label,
+            ai_warning=ai_warn,
             force_reset=not req.as_refinement,
         )
         with STATE_LOCK:
@@ -4721,7 +4921,7 @@ def api_download(fmt: str) -> FileResponse:
         return api_download_organ_recipe_zip()
     if fmt == "calibration_coupons_stl":
         return api_download_calibration_coupons_stl()
-    if fmt not in ("stl", "obj", "ply", "step", "blend", "split_zip", "formwork_zip"):
+    if fmt not in ("stl", "obj", "ply", "step", "step_body", "blend", "split_zip", "formwork_zip", "tensegrity_zip"):
         raise HTTPException(status_code=400, detail="Nieznany format pliku")
 
     with STATE_LOCK:
@@ -4757,6 +4957,11 @@ def api_download(fmt: str) -> FileResponse:
             return FileResponse(fw_zip, media_type="application/zip", filename=f"{safe_stem}_formwork_mold.zip")
 
     if fmt == "tensegrity_zip":
+        if not bool(getattr(spec.bionic, "tensegrity_dual_material", False)):
+            raise HTTPException(
+                status_code=404,
+                detail="Tryb dwumateriałowy 'Mięsień+Kość' (tensegrity_dual_material) nie jest aktywny dla bieżącego projektu.",
+            )
         with PIPELINE_LOCK:
             with STATE_LOCK:
                 need_mesh, _ = _mesh_needs_rebuild_locked()
@@ -4813,6 +5018,22 @@ def api_download(fmt: str) -> FileResponse:
                     detail=res.get("error") or res.get("message") or "Eksport STEP (FreeCAD) nie powiódł się.",
                 )
             return FileResponse(Path(step_raw), filename=f"{safe_stem}_interfaces.step")
+        if fmt == "step_body":
+            # Whole printed body as a faceted STEP solid ("step" = mechanical interface zones only).
+            res = freecad_bridge.build_body_step(stl_path, OUTPUT_DIR, project_name=spec.project_name)
+            body_raw = res.get("step_path")
+            if res.get("status") != "ok" or not body_raw or not Path(body_raw).is_file():
+                status_code = 503 if res.get("status") == "unavailable" else 500
+                raise HTTPException(
+                    status_code=status_code,
+                    detail=res.get("error") or res.get("message") or "Eksport STEP bryły (FreeCAD) nie powiódł się.",
+                )
+            resp_headers: Dict[str, str] = {}
+            if res.get("warning"):
+                _record_activity(f"⚠️ STEP bryła: {res['warning']}", state="ready", source="cad")
+                ascii_warn = str(res["warning"]).encode("ascii", errors="replace").decode("ascii")
+                resp_headers["X-Biotopo-Warning"] = ascii_warn
+            return FileResponse(Path(body_raw), filename=f"{safe_stem}_body.step", headers=resp_headers)
         if fmt == "blend":
             res = blender_bridge.build_blender_scene(spec, stl_path, OUTPUT_DIR)
             blend_raw = res.get("blend_path")
