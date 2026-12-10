@@ -4756,6 +4756,20 @@ def api_download(fmt: str) -> FileResponse:
                 )
             return FileResponse(fw_zip, media_type="application/zip", filename=f"{safe_stem}_formwork_mold.zip")
 
+    if fmt == "tensegrity_zip":
+        with PIPELINE_LOCK:
+            with STATE_LOCK:
+                need_mesh, _ = _mesh_needs_rebuild_locked()
+            if need_mesh:
+                _run_stage3_mesh()
+            t_zip = OUTPUT_DIR / "tensegrity_dual_material.zip"
+            if not t_zip.is_file():
+                raise HTTPException(
+                    status_code=404,
+                    detail="Brak paczki dwumateriałowej Mięsień+Kość. Włącz tryb Tensegrity i uruchom Etap 3.",
+                )
+            return FileResponse(t_zip, media_type="application/zip", filename=f"{safe_stem}_tensegrity_dual_stl.zip")
+
     with PIPELINE_LOCK:
         with STATE_LOCK:
             need_mesh, _ = _mesh_needs_rebuild_locked()
@@ -5051,6 +5065,27 @@ def api_ai_refine_model(req: RefineModelRequest) -> Dict[str, Any]:
             base_spec = STATE["current_spec"].model_copy(deep=True)
             parent_vid = STATE.get("current_version_id")
             old_meta = dict(STATE.get("solver_meta") or {})
+        if not base_spec.zones and not base_spec.strokes:
+            raise HTTPException(
+                status_code=400,
+                detail="Brak aktywnego obiektu do poprawy — najpierw wygeneruj lub wczytaj model.",
+            )
+        if base_ver is None and not STATE.get("version_history"):
+            cur_rep = dict(STATE.get("print_report") or {})
+            baseline_entry = {
+                "version_id": "v1",
+                "parent_version_id": None,
+                "created_at": datetime.now(timezone.utc).strftime("%H:%M:%S"),
+                "kind": "baseline",
+                "prompt": base_spec.project_name or "Model bazowy",
+                "spec": base_spec.model_dump(),
+                "auto_plan": STATE.get("last_auto_plan"),
+                "diff_from_parent": None,
+                "metrics": _compact_version_metrics(old_meta, cur_rep),
+            }
+            STATE["version_history"] = [baseline_entry]
+            STATE["current_version_id"] = "v1"
+            parent_vid = "v1"
         STATE["generation_stages"] = _default_generation_stages(active_idx=1, completed_up_to=0)
 
     refined_spec, used_provider, warn = apply_targeted_refinement(

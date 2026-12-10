@@ -9,7 +9,7 @@ import { createMorphoLabController } from './morpho_lab.js';
 import { createAiCopilotController } from './ai_copilot.js';
 import { initTooltips, toggleTooltips, refreshTooltipLanguage } from './tooltips.js?v=20261209';
 import { createRenderStudio } from './render_studio.js';
-import { createPromptDirectorController } from './prompt_director.js?v=20261209';
+import { createPromptDirectorController } from './prompt_director.js?v=20261210';
 
 let scene, camera, renderer, controls, mainMesh, femPreviewMesh;
 let interfacesGroup, bedGroup, splitGroup, clipPlane, gridHelper, renderStudio;
@@ -541,6 +541,7 @@ const I18N_TEXT_PAIRS = [
   ['Przekrój:', 'Section:'],
   ['✂️ Półwidok', '✂️ Half-Cut'],
   ['Naprężenia Von Misesa (MES)', 'Von Mises Stress (FEM)'],
+  ['Legenda', 'Legend'],
   ['Podpora / Uchwyt', 'Anchor / Support'],
   ['Styk z podłożem', 'Ground Contact'],
   ['Siła Zewnętrzna', 'External Load'],
@@ -870,7 +871,7 @@ window.setLanguage = (lang) => {
   });
 
   // Handle labels/divs/spans that contain mixed checkbox/dot/badge + text node
-  document.querySelectorAll('label, label > span, .bio-mix-header > span, .legend-box > div, .sidebar-right strong').forEach(el => {
+  document.querySelectorAll('label, label > span, .bio-mix-header > span, .legend-box > div, .legend-body > div, .sidebar-right strong').forEach(el => {
     for (const node of el.childNodes) {
       if (node.nodeType === Node.TEXT_NODE) {
         const raw = (node.textContent || '').trim();
@@ -2235,11 +2236,38 @@ window.cancelActiveProcess = async () => {
 
 function updateMaterialSpecBar(mat) {
   if (!mat) return;
+  const isEn = window.currentLang === 'en';
+  const futureBadge = mat.is_future_material
+    ? `<div style="display:inline-flex; align-items:center; gap:5px; margin-bottom:4px; padding:2px 7px; border-radius:999px; font-size:0.68rem; font-weight:800; letter-spacing:0.03em; color:#e9d5ff; background:linear-gradient(90deg, rgba(147,51,234,0.45), rgba(14,165,233,0.40)); border:1px solid rgba(192,132,252,0.55);">` +
+      `🚀 ${isEn ? 'FUTURE MATERIAL' : 'MATERIAŁ PRZYSZŁOŚCI'}${mat.future_horizon ? ' • ' + escapeHtml(mat.future_horizon) : ''}</div><br/>`
+    : '';
   document.getElementById('matSpecInfo').innerHTML =
+    futureBadge +
     `<strong>${escapeHtml(mat.name)}</strong> (${escapeHtml(mat.process)}) — E = <strong>${(mat.E_mpa/1000).toFixed(2)} GPa</strong> | ` +
     `Re = <strong>${escapeHtml(mat.yield_mpa)} MPa</strong> | ρ = <strong>${escapeHtml(mat.density_kg_m3)} kg/m³</strong>` +
     (mat.note ? `<br/><span style="color:var(--text-soft);">ℹ️ ${escapeHtml(mat.note)}</span>` : '');
 }
+
+window.updateCoreFillFutureBadge = () => {
+  const sel = document.getElementById('coreFillMaterialSelect');
+  const badge = document.getElementById('coreFillFutureBadge');
+  if (!sel || !badge) return;
+  const val = sel.value || 'same';
+  const matObj = currentState?.materials?.[val];
+  const isFuture = Boolean(
+    matObj?.is_future_material ||
+    ['cmf_steel_foam', 'cmf_titanium_foam', 'graphene_aerogel_foam', 'niti_shape_memory_foam',
+     'bulk_metallic_glass', 'cnt_buckypaper_composite', 'diamond_nanothread_matrix',
+     'spider_silk_biocomposite', 'self_healing_bionic_ceramic', 'mycelium_bio_concrete_living',
+     'auxetic_metamaterial_alloy'].includes(val)
+  );
+  badge.style.display = isFuture ? '' : 'none';
+};
+
+window.onCoreFillMaterialChanged = () => {
+  window.updateCoreFillFutureBadge();
+  scheduleRebuild();
+};
 
 function updateStepperUI(data) {
   const active = data.active_stage || 1;
@@ -2546,6 +2574,95 @@ window.onBionicFlairInput = (source = 'bionic') => {
   notifyPromptDirectorControlsChanged();
 };
 
+window.onCoreExpansionInput = () => {
+  const el = document.getElementById('rngCoreExpansion');
+  const v = Math.max(0, Math.min(1, parseFloat(el?.value || '0') || 0));
+  const badge = document.getElementById('valCoreExpansion');
+  if (badge) {
+    const pct = Math.round(v * 100);
+    badge.innerText = pct > 0 ? `${pct}% • Gąbczasta` : '0%';
+  }
+  notifyPromptDirectorControlsChanged();
+};
+
+window.onAvianReinforcementInput = () => {
+  const el = document.getElementById('rngAvianReinforcement');
+  const v = Math.max(0, Math.min(1, parseFloat(el?.value || '0') || 0));
+  const badge = document.getElementById('valAvianReinforcement');
+  if (badge) {
+    badge.innerText = `${Math.round(v * 100)}%`;
+  }
+  notifyPromptDirectorControlsChanged();
+};
+
+window.activateAvianPneumaticPreset = () => {
+  if (typeof window.setInternalCoreMode === 'function') {
+    window.setInternalCoreMode('avian_pneumatic');
+  } else {
+    const coreSel = document.getElementById('conceptualCoreSelect');
+    if (coreSel) coreSel.value = 'avian_pneumatic';
+  }
+  const elExp = document.getElementById('rngCoreExpansion');
+  const elMode = document.getElementById('coreExpansionMode');
+  const elAv = document.getElementById('rngAvianReinforcement');
+  const elEpi = document.getElementById('chkEpiphysisGradient');
+  const elAniso = document.getElementById('chkAnisoExpansion');
+  const elPor = document.getElementById('rngPorosity');
+  if (elExp) elExp.value = '0.55';
+  if (elMode) elMode.value = 'iso_mass';
+  if (elAv) elAv.value = '0.65';
+  if (elEpi) elEpi.checked = true;
+  if (elAniso) elAniso.checked = true;
+  if (elPor) {
+    elPor.value = '0.60';
+    const valPor = document.getElementById('valPorosity');
+    if (valPor) valPor.innerText = '60%';
+  }
+  window.onCoreExpansionInput();
+  window.onAvianReinforcementInput();
+  updateConceptMorphSummary();
+  notifyPromptDirectorControlsChanged();
+  window.scheduleRebuild(false);
+};
+
+window.activateOrganicBionicPreset = () => {
+  const setRng = (id, valId, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = String(val);
+    const vEl = document.getElementById(valId);
+    if (vEl) vEl.innerText = `${Math.round(val * 100)}%`;
+  };
+  setRng('rngBioFillet', 'valBioFillet', 0.70);
+  setRng('rngMultiscale', 'valMultiscale', 0.60);
+  setRng('rngStreamlineRibs', 'valStreamlineRibs', 0.65);
+  setRng('rngOrganicWarp', 'valOrganicWarp', 0.45);
+  setRng('rngFenestration', 'valFenestration', 0.45);
+  const elEpi = document.getElementById('chkEpiphysisGradient');
+  if (elEpi) elEpi.checked = true;
+  notifyPromptDirectorControlsChanged();
+  window.scheduleRebuild(false);
+};
+
+window.activateMetalFoamCompositePreset = () => {
+  const matSel = document.getElementById('materialSelect');
+  if (matSel) matSel.value = 'alsi10mg';
+  if (typeof window.setInternalCoreMode === 'function') {
+    window.setInternalCoreMode('fiber_reinforced_foam');
+  }
+  const coreMatSel = document.getElementById('coreFillMaterialSelect');
+  if (coreMatSel) coreMatSel.value = 'cmf_steel_foam';
+  if (typeof window.updateCoreFillFutureBadge === 'function') window.updateCoreFillFutureBadge();
+  const elFib = document.getElementById('rngFoamFiber');
+  if (elFib) elFib.value = '0.65';
+  const valFib = document.getElementById('valFoamFiber');
+  if (valFib) valFib.innerText = '65%';
+  const elExp = document.getElementById('rngCoreExpansion');
+  if (elExp) elExp.value = '0.45';
+  if (typeof window.onCoreExpansionInput === 'function') window.onCoreExpansionInput();
+  notifyPromptDirectorControlsChanged();
+  window.scheduleRebuild(false);
+};
+
 window.activateHyperSpatialMode = () => {
   const bioMode = document.getElementById('constructionMode');
   const bioSp = document.getElementById('rngSpatialFreedom');
@@ -2619,21 +2736,33 @@ window.getSelectedOptMethodsMix = () => {
   return Array.from(seen);
 };
 
-window.syncMixCheckboxesUI = (patternsMix = [], methodsMix = [], modesMix = null) => {
-  const patSet = new Set(Array.isArray(patternsMix) ? patternsMix : []);
-  const optSet = new Set(Array.isArray(methodsMix) ? methodsMix : []);
-  document.querySelectorAll('.chk-bio-mix').forEach(el => {
-    el.checked = patSet.has(el.dataset.pattern);
+window.getSelectedCoreModesMix = () => {
+  const seen = new Set();
+  document.querySelectorAll('.chk-core-mix:checked').forEach(el => {
+    if (el.dataset && el.dataset.core) seen.add(el.dataset.core);
   });
-  document.querySelectorAll('.chk-opt-mix').forEach(el => {
-    el.checked = optSet.has(el.dataset.opt);
-  });
-  document.querySelectorAll('.bio-mix-count').forEach(el => {
-    el.innerText = `(${patSet.size})`;
-  });
-  document.querySelectorAll('.opt-mix-count').forEach(el => {
-    el.innerText = `(${optSet.size})`;
-  });
+  return Array.from(seen);
+};
+
+window.syncMixCheckboxesUI = (patternsMix = null, methodsMix = null, modesMix = null, coreMix = null) => {
+  if (patternsMix !== null) {
+    const patSet = new Set(Array.isArray(patternsMix) ? patternsMix : []);
+    document.querySelectorAll('.chk-bio-mix').forEach(el => {
+      el.checked = patSet.has(el.dataset.pattern);
+    });
+    document.querySelectorAll('.bio-mix-count').forEach(el => {
+      el.innerText = `(${patSet.size})`;
+    });
+  }
+  if (methodsMix !== null) {
+    const optSet = new Set(Array.isArray(methodsMix) ? methodsMix : []);
+    document.querySelectorAll('.chk-opt-mix').forEach(el => {
+      el.checked = optSet.has(el.dataset.opt);
+    });
+    document.querySelectorAll('.opt-mix-count').forEach(el => {
+      el.innerText = `(${optSet.size})`;
+    });
+  }
   if (modesMix !== null) {
     const modeSet = new Set(Array.isArray(modesMix) ? modesMix : []);
     document.querySelectorAll('.chk-mode-mix').forEach(el => {
@@ -2641,6 +2770,15 @@ window.syncMixCheckboxesUI = (patternsMix = [], methodsMix = [], modesMix = null
     });
     document.querySelectorAll('.mode-mix-count').forEach(el => {
       el.innerText = `(${modeSet.size})`;
+    });
+  }
+  if (coreMix !== null) {
+    const coreSet = new Set(Array.isArray(coreMix) ? coreMix : []);
+    document.querySelectorAll('.chk-core-mix').forEach(el => {
+      el.checked = coreSet.has(el.dataset.core);
+    });
+    document.querySelectorAll('.core-mix-count').forEach(el => {
+      el.innerText = `(${coreSet.size})`;
     });
   }
 };
@@ -2816,6 +2954,43 @@ window.clearOptMixCheckboxes = (triggerRebuild = true) => {
   if (triggerRebuild) window.scheduleRebuild(false);
 };
 
+window.onCoreMixCheckboxesChanged = (changedEl) => {
+  if (changedEl && changedEl.dataset && changedEl.dataset.core) {
+    document.querySelectorAll('.chk-core-mix').forEach(el => {
+      if (el.dataset.core === changedEl.dataset.core) {
+        el.checked = changedEl.checked;
+      }
+    });
+  }
+  const mix = window.getSelectedCoreModesMix();
+  document.querySelectorAll('.core-mix-count').forEach(el => {
+    el.innerText = `(${mix.length})`;
+  });
+  const cur = manufacturingCtrl.getInternalCoreMode ? manufacturingCtrl.getInternalCoreMode() : 'auto';
+  let targetCore = cur;
+  if (mix.length >= 2) {
+    targetCore = 'hybrid_mix';
+  } else if (mix.length === 1) {
+    targetCore = mix[0];
+  } else if (targetCore === 'hybrid_mix') {
+    targetCore = 'auto';
+  }
+  manufacturingCtrl.setInternalCoreMode(targetCore, false, true);
+  window.refreshConceptMorphSummary();
+  window.scheduleRebuild(false);
+};
+
+window.clearCoreMixCheckboxes = (triggerRebuild = true) => {
+  document.querySelectorAll('.chk-core-mix').forEach(el => { el.checked = false; });
+  document.querySelectorAll('.core-mix-count').forEach(el => { el.innerText = '(0)'; });
+  const cur = manufacturingCtrl.getInternalCoreMode ? manufacturingCtrl.getInternalCoreMode() : 'auto';
+  if (triggerRebuild && cur === 'hybrid_mix') {
+    manufacturingCtrl.setInternalCoreMode('auto', false, true);
+  }
+  window.refreshConceptMorphSummary();
+  if (triggerRebuild) window.scheduleRebuild(false);
+};
+
 window.activateAutoSupremeStrategy = () => {
   const bioPat = document.getElementById('bioPattern');
   const bioMode = document.getElementById('constructionMode');
@@ -2921,6 +3096,7 @@ function getDesignPreferencesFromControls(refine = false) {
     design_scope: manufacturingCtrl.getDesignScope(),
     print_structure_mode: manufacturingCtrl.getPrintMode(),
     internal_core_mode: manufacturingCtrl.getInternalCoreMode(),
+    internal_core_modes_mix: window.getSelectedCoreModesMix ? window.getSelectedCoreModesMix() : [],
     nozzle_mm: parseFloat(document.getElementById('nozzleSelect')?.value) || 0.4,
     preserve_character: true,
   };
@@ -3182,6 +3358,25 @@ function buildSpecFromControls(skipDimensionRescale = false) {
   spec.bionic.construction_mode = document.getElementById('constructionMode')?.value || 'solid_shell';
   spec.bionic.construction_modes_mix = window.getSelectedConstructionModesMix ? window.getSelectedConstructionModesMix() : [];
   spec.bionic.spatial_freedom = parseFloat(document.getElementById('rngSpatialFreedom')?.value || '0') || 0.0;
+  const rawCoreExp = parseFloat(document.getElementById('rngCoreExpansion')?.value || '0');
+  spec.bionic.internal_core_expansion = Number.isFinite(rawCoreExp) ? Math.max(0.0, Math.min(1.0, rawCoreExp)) : 0.0;
+  spec.bionic.core_expansion_mode = document.getElementById('coreExpansionMode')?.value || 'stress_adaptive';
+  const rawAvReinf = parseFloat(document.getElementById('rngAvianReinforcement')?.value || '0');
+  spec.bionic.avian_core_reinforcement = Number.isFinite(rawAvReinf) ? Math.max(0.0, Math.min(1.0, rawAvReinf)) : 0.0;
+  spec.bionic.epiphysis_diaphysis_gradient = Boolean(document.getElementById('chkEpiphysisGradient')?.checked);
+  spec.bionic.anisotropic_bending_expansion = Boolean(document.getElementById('chkAnisoExpansion')?.checked);
+  spec.bionic.core_fill_material = document.getElementById('coreFillMaterialSelect')?.value || 'same';
+  const read01 = (id) => {
+    const v = parseFloat(document.getElementById(id)?.value || '0');
+    return Number.isFinite(v) ? Math.max(0.0, Math.min(1.0, v)) : 0.0;
+  };
+  spec.bionic.foam_fiber_reinforcement = read01('rngFoamFiber');
+  spec.bionic.mattheck_bio_fillet = read01('rngBioFillet');
+  spec.bionic.multiscale_hierarchy = read01('rngMultiscale');
+  spec.bionic.stress_streamline_ribs = read01('rngStreamlineRibs');
+  spec.bionic.organic_warp_strength = read01('rngOrganicWarp');
+  spec.bionic.bionic_fenestration = read01('rngFenestration');
+  spec.bionic.tensegrity_dual_material = Boolean(document.getElementById('chkTensegrityDual')?.checked);
   const rawFlSpec = document.getElementById('rngBionicFlair')?.value;
   spec.bionic.bionic_flair = (rawFlSpec !== undefined && rawFlSpec !== '' && Number.isFinite(parseFloat(rawFlSpec))) ? parseFloat(rawFlSpec) : 0.55;
   spec.bionic.bio_pattern = document.getElementById('bioPattern')?.value || 'trabecular_bone';
@@ -3411,7 +3606,17 @@ function updateConceptMorphSummary(spec = null) {
       : (isEn ? '🖨️ 3D Print' : '🖨️ Druk 3D'))
     : (isEn ? '🌌 Conceptual (Free Physics)' : '🌌 Koncepcyjny (Swobodna fizyka)');
 
-  const coreSuffix = coreModeVal && coreModeVal !== 'auto' ? ` · ${coreModeVal}` : '';
+  const checkedCores = window.getSelectedCoreModesMix ? window.getSelectedCoreModesMix() : [];
+  let coreSuffix = '';
+  if (coreModeVal && coreModeVal !== 'auto') {
+    if (coreModeVal === 'hybrid_mix') {
+      const cnt = checkedCores.length || (Array.isArray(b.internal_core_modes_mix) ? b.internal_core_modes_mix.length : 0);
+      const mixLbl = isEn ? 'Core mix' : 'Miks rdzeni';
+      coreSuffix = cnt > 0 ? ` · ${mixLbl} (${cnt})` : ` · ${mixLbl}`;
+    } else {
+      coreSuffix = ` · ${coreModeVal}`;
+    }
+  }
   box.innerHTML = isEn
     ? `<strong>${escapeHtml(modeLbl)}</strong> • ${escapeHtml(patLbl)} • FEM: ${escapeHtml(optLbl)} • Expression: ${flairPct}%<br/><span style="color:var(--muted);">Scope: ${escapeHtml(scopeLbl)}${escapeHtml(coreSuffix)}</span>`
     : `<strong>${escapeHtml(modeLbl)}</strong> • ${escapeHtml(patLbl)} • MES: ${escapeHtml(optLbl)} • Ekspresja: ${flairPct}%<br/><span style="color:var(--muted);">Tryb: ${escapeHtml(scopeLbl)}${escapeHtml(coreSuffix)}</span>`;
@@ -3515,7 +3720,10 @@ function renderCoreEfficiencyUI(solverMeta) {
         micro_truss: 'Structural Micro-Truss',
         fgm_field: 'Continuous FGM Gradient',
         fractal_vascular: 'Fractal Murray Vascular',
+        structural_foam: 'Structural / Metal Foam',
+        fiber_reinforced_foam: 'Fiber-Reinforced Foam',
         monolithic_solid: 'Solid Monolith',
+        hybrid_mix: 'Spatial Core Mix',
       }
     : {
         trabecular_bone: 'Rdzeń kostny (Wolff)',
@@ -3526,22 +3734,35 @@ function renderCoreEfficiencyUI(solverMeta) {
         micro_truss: 'Mikrokratownica',
         fgm_field: 'Ciągły gradient FGM',
         fractal_vascular: 'Fraktalno-naczyniowy (Murray)',
+        structural_foam: 'Piana strukturalna / metaliczna (CMF)',
+        fiber_reinforced_foam: 'Piana zbrojona włóknami',
         monolithic_solid: 'Lity monolit',
+        hybrid_mix: 'Miks struktur wewnętrznych',
       };
   const mEl = document.getElementById('coreEffMode');
   const sEl = document.getElementById('coreEffMassSave');
   const kEl = document.getElementById('coreEffStiffness');
   const iEl = document.getElementById('coreEffIndex');
   const dEl = document.getElementById('dfamCoreEffVal');
+  const expRow = document.getElementById('coreEffExpansionRow');
+  const expVal = document.getElementById('coreEffExpansionVal');
+  const buckRow = document.getElementById('coreEffBucklingRow');
+  const buckVal = document.getElementById('coreEffBucklingVal');
   if (!eff) {
     if (mEl) mEl.textContent = '-';
     if (sEl) sEl.textContent = '-';
     if (kEl) kEl.textContent = '-';
     if (iEl) iEl.textContent = '-';
     if (dEl) dEl.textContent = '-';
+    if (expRow) expRow.style.display = 'none';
+    if (buckRow) buckRow.style.display = 'none';
     return;
   }
-  const cName = modeNames[eff.core_mode] || eff.core_mode || '-';
+  let cName = modeNames[eff.core_mode] || eff.core_mode || '-';
+  const mixCount = (eff.core_modes_mix || solverMeta?.internal_core_modes_mix || []).length;
+  if (eff.core_mode === 'hybrid_mix' && mixCount > 0) {
+    cName = `${cName} (${mixCount})`;
+  }
   const saveTxt = eff.mass_saving_vs_monolith_pct > 0 ? `-${eff.mass_saving_vs_monolith_pct}%` : '0%';
   const stiffTxt = `${eff.retained_bending_stiffness_pct}%`;
   const idxTxt = `${eff.bone_efficiency_index}×${eff.wolff_aligned ? ' (Wolff)' : ''}`;
@@ -3549,6 +3770,67 @@ function renderCoreEfficiencyUI(solverMeta) {
   if (sEl) sEl.textContent = saveTxt;
   if (kEl) kEl.textContent = stiffTxt;
   if (iEl) iEl.textContent = idxTxt;
+  if (expRow && expVal) {
+    const expMm = Number(eff.section_expansion_mm || 0);
+    const airPct = Number(eff.core_air_fraction_pct || 0);
+    const inertiaX = Number(eff.inertia_gain_factor || 1);
+    if (expMm > 0.05 || airPct > 5) {
+      const parts = [];
+      if (expMm > 0.05) parts.push(`+${expMm.toFixed(1)} mm`);
+      if (airPct > 0.5) parts.push(isEn ? `${airPct}% air` : `${airPct}% powietrza`);
+      if (inertiaX > 1.02) parts.push(`${inertiaX}× I`);
+      expVal.textContent = parts.join(' • ');
+      expRow.style.display = '';
+    } else {
+      expRow.style.display = 'none';
+    }
+  }
+  if (buckRow && buckVal) {
+    const tr = Number(eff.shell_t_over_r || 0);
+    const risk = String(eff.buckling_risk || 'low');
+    if (tr > 0 && eff.core_mode !== 'monolithic_solid') {
+      const riskLabel = isEn
+        ? (risk === 'high' ? 'HIGH (add avian septa!)' : risk === 'moderate' ? 'MODERATE' : 'SAFE')
+        : (risk === 'high' ? 'WYSOKIE (zwiększ przegrody!)' : risk === 'moderate' ? 'UMIARKOWANE' : 'BEZPIECZNE');
+      buckVal.textContent = `t/R=${tr.toFixed(2)} • ${riskLabel}`;
+      buckVal.style.color = risk === 'high' ? '#f87171' : (risk === 'moderate' ? '#fbbf24' : '#34d399');
+      buckRow.style.display = '';
+    } else {
+      buckRow.style.display = 'none';
+    }
+  }
+  const compRow = document.getElementById('coreEffCompositeRow');
+  const compVal = document.getElementById('coreEffCompositeVal');
+  const comp = eff.composite_skin_core || solverMeta?.composite_skin_core;
+  if (compRow && compVal) {
+    if (comp) {
+      const tierTag = comp.core_material_tier === 'future_conceptual'
+        ? (isEn ? '🚀 [FUTURE MATERIAL] ' : '🚀 [MATERIAŁ PRZYSZŁOŚCI] ')
+        : '';
+      compVal.textContent = isEn
+        ? `${tierTag}${comp.total_composite_mass_g} g (-${comp.mass_saving_vs_monolith_skin_pct}% vs solid skin) • ${comp.specific_stiffness_gain_x}× spec. stiffness`
+        : `${tierTag}${comp.total_composite_mass_g} g (-${comp.mass_saving_vs_monolith_skin_pct}% vs lita powłoka) • ${comp.specific_stiffness_gain_x}× sztyw. wł.`;
+      compRow.style.display = '';
+    } else {
+      compRow.style.display = 'none';
+    }
+  }
+  const tensRow = document.getElementById('coreEffTensegrityRow');
+  const tensVal = document.getElementById('coreEffTensegrityVal');
+  const btnTensZip = document.getElementById('btnDownloadTensegrityZip');
+  const tens = solverMeta?.tensegrity_report;
+  if (tensRow && tensVal) {
+    if (tens && tens.enabled) {
+      tensVal.textContent = isEn
+        ? `Bone ${tens.skeleton_volume_pct}% / TPU Tendons ${tens.tendon_volume_pct}%`
+        : `Kość ${tens.skeleton_volume_pct}% / Ścięgna TPU ${tens.tendon_volume_pct}%`;
+      tensRow.style.display = '';
+      if (btnTensZip) btnTensZip.style.display = tens.zip_available ? '' : 'none';
+    } else {
+      tensRow.style.display = 'none';
+      if (btnTensZip) btnTensZip.style.display = 'none';
+    }
+  }
   if (dEl) {
     dEl.textContent = isEn
       ? `${cName}: ${saveTxt} mass / ${stiffTxt} stiffness (${eff.bone_efficiency_index}×)`
@@ -3576,12 +3858,25 @@ function applyStateToUI(data, refitCamera = false) {
     if (matSel.options.length === 0 || matSel.dataset.matSig !== matSig) {
       matSel.dataset.matSig = matSig;
       matSel.innerHTML = '';
+      const isEn = window.currentLang === 'en';
+      const grpExisting = document.createElement('optgroup');
+      grpExisting.label = isEn ? '🏭 Existing Materials (3D Print / Metal / Concrete / Foams)' : '🏭 Materiały istniejące (Druk 3D / Metal / Beton / Piany)';
+      const grpFuture = document.createElement('optgroup');
+      grpFuture.label = isEn ? '🚀 FUTURE MATERIALS (Conceptual / Future Tech)' : '🚀 MATERIAŁY PRZYSZŁOŚCI (Koncepcyjne / Future Tech)';
+      let hasFuture = false;
       for (const [mId, mObj] of Object.entries(data.materials)) {
         const optEl = document.createElement('option');
         optEl.value = mId;
         optEl.textContent = `${mObj.name} [${mObj.process} | E=${(mObj.E_mpa/1000).toFixed(1)} GPa]`;
-        matSel.appendChild(optEl);
+        if (mObj.is_future_material) {
+          grpFuture.appendChild(optEl);
+          hasFuture = true;
+        } else {
+          grpExisting.appendChild(optEl);
+        }
       }
+      matSel.appendChild(grpExisting);
+      if (hasFuture) matSel.appendChild(grpFuture);
     }
   }
   matSel.value = spec.material || 'pla';
@@ -3800,10 +4095,47 @@ function applyStateToUI(data, refitCamera = false) {
   const elBioMode = document.getElementById('constructionMode');
   const elBioSp = document.getElementById('rngSpatialFreedom');
   const elBioFl = document.getElementById('rngBionicFlair');
+  const elCoreExp = document.getElementById('rngCoreExpansion');
+  const elCoreExpMode = document.getElementById('coreExpansionMode');
+  const elAvReinf = document.getElementById('rngAvianReinforcement');
   if (elBioPat) elBioPat.value = bPat;
   if (elBioMode) elBioMode.value = bMode;
   if (elBioSp) elBioSp.value = bSp;
   if (elBioFl) elBioFl.value = bFl;
+  const bCoreExp = Math.max(0, Math.min(1, parseFloat(b.internal_core_expansion ?? 0) || 0));
+  const bAvReinf = Math.max(0, Math.min(1, parseFloat(b.avian_core_reinforcement ?? 0) || 0));
+  if (elCoreExp) elCoreExp.value = bCoreExp;
+  if (elCoreExpMode) elCoreExpMode.value = b.core_expansion_mode || 'stress_adaptive';
+  if (elAvReinf) elAvReinf.value = bAvReinf;
+  const elVCoreExp = document.getElementById('valCoreExpansion');
+  if (elVCoreExp) {
+    const cPct = Math.round(bCoreExp * 100);
+    elVCoreExp.innerText = cPct > 0 ? `${cPct}% • Gąbczasta` : '0%';
+  }
+  const elVAvReinf = document.getElementById('valAvianReinforcement');
+  if (elVAvReinf) elVAvReinf.innerText = `${Math.round(bAvReinf * 100)}%`;
+  const elEpi = document.getElementById('chkEpiphysisGradient');
+  if (elEpi) elEpi.checked = Boolean(b.epiphysis_diaphysis_gradient);
+  const elAniso = document.getElementById('chkAnisoExpansion');
+  if (elAniso) elAniso.checked = Boolean(b.anisotropic_bending_expansion);
+  const elCoreMat = document.getElementById('coreFillMaterialSelect');
+  if (elCoreMat) elCoreMat.value = b.core_fill_material || 'same';
+  if (typeof window.updateCoreFillFutureBadge === 'function') window.updateCoreFillFutureBadge();
+  const syncRngPct = (id, valId, rawVal) => {
+    const nv = Math.max(0, Math.min(1, parseFloat(rawVal ?? 0) || 0));
+    const el = document.getElementById(id);
+    if (el) el.value = nv;
+    const vEl = document.getElementById(valId);
+    if (vEl) vEl.innerText = `${Math.round(nv * 100)}%`;
+  };
+  syncRngPct('rngFoamFiber', 'valFoamFiber', b.foam_fiber_reinforcement);
+  syncRngPct('rngBioFillet', 'valBioFillet', b.mattheck_bio_fillet);
+  syncRngPct('rngMultiscale', 'valMultiscale', b.multiscale_hierarchy);
+  syncRngPct('rngStreamlineRibs', 'valStreamlineRibs', b.stress_streamline_ribs);
+  syncRngPct('rngOrganicWarp', 'valOrganicWarp', b.organic_warp_strength);
+  syncRngPct('rngFenestration', 'valFenestration', b.bionic_fenestration);
+  const elTens = document.getElementById('chkTensegrityDual');
+  if (elTens) elTens.checked = Boolean(b.tensegrity_dual_material);
   const pctSp = Math.round(bSp * 100) + '%';
   const elVSp = document.getElementById('valSpatial');
   if (elVSp) elVSp.innerText = pctSp;
@@ -3811,7 +4143,12 @@ function applyStateToUI(data, refitCamera = false) {
   const elVFl = document.getElementById('valBionicFlair');
   if (elVFl) elVFl.innerText = badgeFl;
   if (window.syncMixCheckboxesUI) {
-    window.syncMixCheckboxesUI(b.bio_patterns_mix || [], opt.methods_mix || [], b.construction_modes_mix || []);
+    window.syncMixCheckboxesUI(
+      b.bio_patterns_mix || [],
+      opt.methods_mix || [],
+      b.construction_modes_mix || [],
+      b.internal_core_modes_mix || []
+    );
   }
   window.updateHomogenHint(bPat, bMode, opt.method || 'simp');
 
@@ -4538,6 +4875,9 @@ window.onProviderChange = () => {
       btnRefine.textContent = '🔧 Zmień Obecny';
     }
   }
+  if (typeof promptDirector !== 'undefined' && promptDirector && typeof promptDirector.refreshWizardMeta === 'function') {
+    promptDirector.refreshWizardMeta();
+  }
 };
 
 window.onModelChange = () => {
@@ -4589,6 +4929,9 @@ function renderSelectedRefThumbnails() {
   const wrap = document.getElementById('refThumbWrap');
   if (!wrap) return;
   if (typeof _updateAssistRefBadge === 'function') _updateAssistRefBadge();
+  if (typeof promptDirector !== 'undefined' && promptDirector && typeof promptDirector.refreshWizardMeta === 'function') {
+    promptDirector.refreshWizardMeta();
+  }
   if (!wrap.dataset.boundClick) {
     wrap.dataset.boundClick = '1';
     wrap.addEventListener('click', (e) => {
@@ -6549,9 +6892,14 @@ window.onMurrayVascularToggle = () => {
 
 window.undoSpecChange = () => historyMgr.undo();
 window.redoSpecChange = () => historyMgr.redo();
-window.setDesignScope = (scope, trig = true) => manufacturingCtrl.setDesignScope(scope, trig);
+window.setDesignScope = (scope, trig = true) => {
+  manufacturingCtrl.setDesignScope(scope, trig);
+  if (typeof promptDirector !== 'undefined' && promptDirector && typeof promptDirector.refreshWizardMeta === 'function') {
+    promptDirector.refreshWizardMeta();
+  }
+};
 window.setPrintStructureMode = (mode, trig = true) => manufacturingCtrl.setPrintStructureMode(mode, trig);
-window.setInternalCoreMode = (mode, trig = true) => manufacturingCtrl.setInternalCoreMode(mode, trig);
+window.setInternalCoreMode = (mode, trig = true, preserveMixCheckboxes = false) => manufacturingCtrl.setInternalCoreMode(mode, trig, preserveMixCheckboxes);
 window.applyPerimetersPreset = (cnt) => manufacturingCtrl.applyPerimetersPreset(cnt);
 window.onPrintWallManualChange = () => manufacturingCtrl.onPrintWallManualChange();
 window.onApplicatorPresetChanged = () => manufacturingCtrl.onApplicatorPresetChanged();
@@ -6807,6 +7155,11 @@ const ASSIST_PARAM_LABELS = {
   bio_pattern: ['Wzór bioniczny', 'Bionic pattern'],
   construction_mode: ['Forma konstrukcyjna', 'Structural form'],
   spatial_freedom: ['Ekspansja 3D', '3D spatial freedom'],
+  internal_core_expansion: ['Ekspansja struktur wewn.', 'Internal core expansion'],
+  core_expansion_mode: ['Tryb ekspansji rdzenia', 'Core expansion mode'],
+  avian_core_reinforcement: ['Wzmocnienie ptasim rdzeniem', 'Avian core reinforcement'],
+  epiphysis_diaphysis_gradient: ['Gradient Epifiza–Trzon', 'Epiphysis-diaphysis gradient'],
+  anisotropic_bending_expansion: ['Kierunkowa ekspansja zginania', 'Anisotropic bending expansion'],
   bionic_flair: ['Ekspresja bioniczna', 'Bionic flair'],
   optimizer_method: ['Algorytm MES', 'FEM method'],
   target_safety_factor: ['Współczynnik SF', 'Safety factor SF'],
@@ -7064,6 +7417,11 @@ window.gatherAssistCurrentParams = () => {
     bio_pattern: document.getElementById('bioPattern')?.value || 'trabecular_bone',
     construction_mode: document.getElementById('constructionMode')?.value || 'solid_shell',
     spatial_freedom: num('rngSpatialFreedom', 0),
+    internal_core_expansion: num('rngCoreExpansion', 0),
+    core_expansion_mode: document.getElementById('coreExpansionMode')?.value || 'stress_adaptive',
+    avian_core_reinforcement: num('rngAvianReinforcement', 0),
+    epiphysis_diaphysis_gradient: Boolean(document.getElementById('chkEpiphysisGradient')?.checked),
+    anisotropic_bending_expansion: Boolean(document.getElementById('chkAnisoExpansion')?.checked),
     bionic_flair: num('rngBionicFlair', 0.55),
     optimizer_method: document.getElementById('optMethod')?.value || 'auto_supreme',
     target_safety_factor: num('rngSafetyFactor', 2.0),
@@ -7700,6 +8058,48 @@ function _applyControlValuesBatch(patchObj, highlight = true) {
   if (patchObj.spatial_freedom !== undefined) {
     const bsf = document.getElementById('rngSpatialFreedom');
     if (bsf) { bsf.value = patchObj.spatial_freedom; mark('rngSpatialFreedom'); }
+  }
+  if (patchObj.internal_core_expansion !== undefined) {
+    const bce = document.getElementById('rngCoreExpansion');
+    if (bce) { bce.value = patchObj.internal_core_expansion; mark('rngCoreExpansion'); }
+    if (typeof window.onCoreExpansionInput === 'function') window.onCoreExpansionInput();
+  }
+  if (patchObj.core_expansion_mode !== undefined) {
+    const bcem = document.getElementById('coreExpansionMode');
+    if (bcem) { bcem.value = patchObj.core_expansion_mode; mark('coreExpansionMode'); }
+  }
+  if (patchObj.avian_core_reinforcement !== undefined) {
+    const bav = document.getElementById('rngAvianReinforcement');
+    if (bav) { bav.value = patchObj.avian_core_reinforcement; mark('rngAvianReinforcement'); }
+    if (typeof window.onAvianReinforcementInput === 'function') window.onAvianReinforcementInput();
+  }
+  if (patchObj.epiphysis_diaphysis_gradient !== undefined) {
+    const bepi = document.getElementById('chkEpiphysisGradient');
+    if (bepi) { bepi.checked = Boolean(patchObj.epiphysis_diaphysis_gradient); mark('chkEpiphysisGradient'); }
+  }
+  if (patchObj.anisotropic_bending_expansion !== undefined) {
+    const bani = document.getElementById('chkAnisoExpansion');
+    if (bani) { bani.checked = Boolean(patchObj.anisotropic_bending_expansion); mark('chkAnisoExpansion'); }
+  }
+  const patchRngMap = [
+    ['foam_fiber_reinforcement', 'rngFoamFiber', 'valFoamFiber'],
+    ['mattheck_bio_fillet', 'rngBioFillet', 'valBioFillet'],
+    ['multiscale_hierarchy', 'rngMultiscale', 'valMultiscale'],
+    ['stress_streamline_ribs', 'rngStreamlineRibs', 'valStreamlineRibs'],
+    ['organic_warp_strength', 'rngOrganicWarp', 'valOrganicWarp'],
+    ['bionic_fenestration', 'rngFenestration', 'valFenestration'],
+  ];
+  for (const [key, rId, vId] of patchRngMap) {
+    if (patchObj[key] !== undefined) {
+      const el = document.getElementById(rId);
+      if (el) { el.value = patchObj[key]; mark(rId); }
+      const vEl = document.getElementById(vId);
+      if (vEl) vEl.innerText = `${Math.round(Number(patchObj[key] || 0) * 100)}%`;
+    }
+  }
+  if (patchObj.tensegrity_dual_material !== undefined) {
+    const bt = document.getElementById('chkTensegrityDual');
+    if (bt) { bt.checked = Boolean(patchObj.tensegrity_dual_material); mark('chkTensegrityDual'); }
   }
   if (patchObj.bionic_flair !== undefined) {
     const bfl = document.getElementById('rngBionicFlair');
@@ -8911,6 +9311,31 @@ window.toggleReasoningBox = (forceCollapsed) => {
   return nextCollapsed;
 };
 
+const LEGEND_COLLAPSED_KEY = 'biotop_legend_collapsed';
+
+window.toggleLegendBox = (forceCollapsed) => {
+  const box = document.getElementById('legendBox');
+  const btn = document.getElementById('btnToggleLegend');
+  if (!box) return false;
+  const nextCollapsed = typeof forceCollapsed === 'boolean'
+    ? forceCollapsed
+    : !box.classList.contains('collapsed');
+  box.classList.toggle('collapsed', nextCollapsed);
+  if (btn) btn.setAttribute('aria-expanded', nextCollapsed ? 'false' : 'true');
+  try {
+    localStorage.setItem(LEGEND_COLLAPSED_KEY, nextCollapsed ? '1' : '0');
+  } catch (_e) {}
+  return nextCollapsed;
+};
+
+function initLegendUI() {
+  let collapsed = false;
+  try {
+    collapsed = localStorage.getItem(LEGEND_COLLAPSED_KEY) === '1';
+  } catch (_e) {}
+  if (collapsed) window.toggleLegendBox(true);
+}
+
 const ONBOARDING_SEEN_KEY = 'biotop_onboarding_v1_seen';
 
 function initOnboardingUI() {
@@ -9109,6 +9534,7 @@ window.toggleTooltips = toggleTooltips;
 window.applyTheme(window.currentTheme);
 window.setLanguage(window.currentLang);
 window.updateRebuildModeUI();
+initLegendUI();
 initOnboardingUI();
 initTooltips();
 init3D();

@@ -15,7 +15,7 @@ A clear and concise description of what went wrong.
 - Preset or custom `BionicSpec` summary:
 
 ## Steps to Reproduce / Kroki reprodukcji
-1. Start Studio (`./run_studio.sh` or `BiotopoClient`)
+1. Start Studio (`python3 start.py`, `start_windows.bat`, `./start_mac_linux.sh`, `./run_studio.sh`, or `BiotopoClient`)
 2. Load preset / configure parameters:
 3. Run stage (`1` / `2` / `3` / `4`):
 4. Observed error or unexpected output:

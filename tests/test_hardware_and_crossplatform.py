@@ -123,8 +123,11 @@ def test_bilingual_start_doctor_webui_and_readme_en() -> None:
     help_html = (REPO_ROOT / "biotopo" / "web" / "static" / "help.html").read_text(encoding="utf-8")
     assert "navigator.language" in help_html and "biotop_lang" in help_html
 
-    readme_en = (REPO_ROOT / "README_EN.md").read_text(encoding="utf-8")
-    assert "(README.md)" in readme_en and "(docs/USER_GUIDE_EN.md)" in readme_en
+    readme_en = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "(README_PL.md)" in readme_en and "(docs/USER_GUIDE_EN.md)" in readme_en
+
+    readme_pl = (REPO_ROOT / "README_PL.md").read_text(encoding="utf-8")
+    assert "(README.md)" in readme_pl and "(docs/INSTRUKCJA_UZYTKOWNIKA.md)" in readme_pl
 
     index_html = (REPO_ROOT / "biotopo" / "web" / "static" / "index.html").read_text(encoding="utf-8")
     assert 'id="aiIntegrationModal"' in index_html

@@ -17,6 +17,7 @@ import httpx
 from biotopo.materials import MATERIALS
 from biotopo.models import (
     BASE_CONSTRUCTION_MODES,
+    BASE_INTERNAL_CORE_MODES,
     BionicParameters,
     BionicSpec,
     FunctionalZone,
@@ -347,9 +348,22 @@ def apply_design_preferences(
                         out.bionic.bio_pattern = "hybrid_mix"
         icm = design_preferences.get("internal_core_mode")
         if isinstance(icm, str):
-            icm_norm = _INTERNAL_CORE_MODE_ALIASES.get(icm.lower().strip(), icm.lower().strip())
-            if icm_norm in INTERNAL_CORE_MODES:
+            icm_key = icm.lower().strip().replace("-", "_").replace(" ", "_")
+            icm_norm = _INTERNAL_CORE_MODE_ALIASES.get(icm_key, icm_key)
+            if icm_norm in INTERNAL_CORE_MODES or icm_norm == "hybrid_mix":
                 out.bionic.internal_core_mode = icm_norm  # type: ignore[assignment]
+        icm_mix = design_preferences.get("internal_core_modes_mix")
+        if isinstance(icm_mix, list):
+            valid_icm = set(BASE_INTERNAL_CORE_MODES)
+            cleaned_icm: List[str] = []
+            for item in icm_mix:
+                k = str(item).lower().strip().replace("-", "_").replace(" ", "_")
+                mapped = _INTERNAL_CORE_MODE_ALIASES.get(k, k)
+                if mapped in valid_icm and mapped not in cleaned_icm:
+                    cleaned_icm.append(mapped)
+            out.bionic.internal_core_modes_mix = cleaned_icm
+            if len(cleaned_icm) >= 2 and out.bionic.internal_core_mode in ("auto", "hybrid_mix"):
+                out.bionic.internal_core_mode = "hybrid_mix"
         vf_pref = design_preferences.get("volume_fraction")
         if vf_pref is not None:
             try:
@@ -978,7 +992,10 @@ class AIRouter:
         ctx = ""
         if refine and current_spec is not None:
             ctx = (
-                f"\nTRYB MODYFIKACJI istniejącego projektu. Aktualny JSON `BionicSpec`:\n"
+                f"\nTRYB MODYFIKACJI istniejącego projektu. ZACHOWAJ bezwzględnie tożsamość obiektu "
+                f"(`project_name`, `bounding_box_mm`, `material`, `zones`, `strokes` oraz obciążenia), "
+                f"chyba że użytkownik wyraźnie poprosi o ich zmianę — NIGDY nie podmieniaj modelu na inny obiekt lub preset.\n"
+                f"Aktualny JSON `BionicSpec`:\n"
                 f"{current_spec.model_dump_json(indent=2)}\n"
             )
         else:
@@ -1087,8 +1104,7 @@ class AIRouter:
                 )
             else:
                 prompt_with_imgs = prompt
-            cmd.append(prompt_with_imgs)
-            return self._call_cli(cmd, timeout_sec=max(90.0, timeout_sec))
+            return self._call_cli(cmd, timeout_sec=max(90.0, timeout_sec), stdin_text=prompt_with_imgs)
 
         if norm_prov == "claude_api":
             model = model_name or os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
@@ -1298,9 +1314,10 @@ class AIRouter:
         resp.raise_for_status()
         return resp.json().get("response", "")
 
-    def _call_cli(self, cmd: List[str], timeout_sec: float = 120.0) -> str:
+    def _call_cli(self, cmd: List[str], timeout_sec: float = 120.0, stdin_text: Optional[str] = None) -> str:
         proc = subprocess.run(
             cmd,
+            input=stdin_text,
             capture_output=True,
             text=True,
             timeout=timeout_sec,
@@ -1543,8 +1560,11 @@ class AIRouter:
     ) -> BionicSpec:
         """Rule-based biomimetic parser supporting Character-First prefs, stress/SF keywords & 3D presets."""
         p_low = prompt.lower()
+        has_existing_geometry = current_spec is not None and bool(current_spec.zones or current_spec.strokes)
 
-        if any(k in p_low for k in ["wazon", "kielich", "vase", "chalice", "vessel", "flakon", "puchar"]):
+        if has_existing_geometry:
+            base = current_spec.model_copy(deep=True)
+        elif any(k in p_low for k in ["wazon", "kielich", "vase", "chalice", "vessel", "flakon", "puchar"]):
             base = BionicSpec(
                 project_name="Bioniczny Wazon / Kielich",
                 description="Bioniczny wazon kielichowy o falującym profilu i lekkiej strukturze wewnętrznej.",
@@ -1712,7 +1732,7 @@ class AIRouter:
             base.bionic.flat_base_cut = True
         elif any(k in p_low for k in ["krzesł", "krzesl", "fotel", "chair", "taboret", "siedzisk", "mebel", "ławka", "lawka", "stół", "stol", "stolik", "table"]):
             base = PRESETS["bionic_chair"].model_copy(deep=True)
-        elif any(k in p_low for k in ["altan", "pawilon", "gazebo", "pergola", "kolumn", "liść", "lisc", "wiktori", "roślin", "roslin", "bambus", "drzew", "kielich"]):
+        elif any(k in p_low for k in ["altan", "pawilon", "pavilion", "gazebo", "pergola", "wiata", "zadaszen"]):
             base = PRESETS["bionic_gazebo_5p"].model_copy(deep=True)
         elif any(k in p_low for k in ["dom", "house", "pokój", "pokoj", "łazien", "lazien", "salon", "mieszk", "kopuł", "schron", "budyn"]):
             base = PRESETS["bionic_house_1p_bath"].model_copy(deep=True)
@@ -1749,39 +1769,65 @@ class AIRouter:
         else:
             base = (current_spec or PRESETS["femur_cantilever"]).model_copy(deep=True)
 
+        matched_pattern: Optional[str] = None
         if any(k in p_low for k in ["auto-supreme", "auto supreme", "wszystko co najlepsze", "najlepsze ze wszystkich"]):
+            matched_pattern = "auto_supreme"
+        elif any(k in p_low for k in ["mieszan", "hybryd", "mix"]):
+            matched_pattern = "hybrid_mix"
+        elif any(k in p_low for k in ["plaster miodu", "okrzemk", "honeycomb", "diatom"]):
+            matched_pattern = "honeycomb_diatom"
+        elif any(k in p_low for k in ["nautilus", "spirala", "spiral"]):
+            matched_pattern = "nautilus_spiral"
+        elif any(k in p_low for k in ["euplectella", "gąbk", "gabk", "koszyk wenery", "szklist"]):
+            matched_pattern = "euplectella_glass"
+        elif any(k in p_low for k in ["bouligand", "helikoid", "rawk", "mantis"]):
+            matched_pattern = "bouligand_helicoid"
+        elif any(k in p_low for k in ["voronoi", "komórkow", "gąbczast"]):
+            matched_pattern = "voronoi_truss"
+        elif any(k in p_low for k in ["liść", "lisc", "wiktori", "unerwien", "żyłk", "roślin", "roslin"]):
+            matched_pattern = "plant_venation"
+        elif any(k in p_low for k in ["bambus", "łodyg", "lodyg", "traw", "fibonacc"]):
+            matched_pattern = "bamboo_nodes"
+        elif any(k in p_low for k in ["drzew", "korze", "gałą", "konar", "dendryt"]):
+            matched_pattern = "arboreal_canopy"
+        elif any(k in p_low for k in ["spinod", "gauss"]):
+            matched_pattern = "spinodoid"
+        elif any(k in p_low for k in ["aukset", "auxetic", "poisson", "ujemny"]):
+            matched_pattern = "auxetic"
+        elif any(k in p_low for k in ["schwarz d", "schwarz_d", "diament", "diamond"]):
+            matched_pattern = "schwarz_d"
+        elif any(k in p_low for k in ["gyroid", "tpms", "minimaln"]):
+            matched_pattern = "gyroid"
+        elif any(k in p_low for k in ["schwarz", "komórk"]):
+            matched_pattern = "schwarz_p"
+        elif any(k in p_low for k in ["kość", "kosc", "trabekul", "udow", "wolff"]):
+            matched_pattern = "trabecular_bone"
+
+        if matched_pattern == "auto_supreme":
             base.bionic.bio_pattern = "auto_supreme"
             base.optimizer.method = "auto_supreme"
-        elif any(k in p_low for k in ["mieszan", "hybryd", "mix"]):
+        elif matched_pattern == "hybrid_mix":
             base.bionic.bio_pattern = "hybrid_mix"
-        elif any(k in p_low for k in ["plaster miodu", "okrzemk", "honeycomb", "diatom"]):
-            base.bionic.bio_pattern = "honeycomb_diatom"
-        elif any(k in p_low for k in ["nautilus", "spirala", "spiral"]):
-            base.bionic.bio_pattern = "nautilus_spiral"
-        elif any(k in p_low for k in ["euplectella", "gąbk", "gabk", "koszyk wenery", "szklist"]):
-            base.bionic.bio_pattern = "euplectella_glass"
-        elif any(k in p_low for k in ["bouligand", "helikoid", "rawk", "mantis"]):
-            base.bionic.bio_pattern = "bouligand_helicoid"
-        elif any(k in p_low for k in ["voronoi", "komórkow", "gąbczast"]):
-            base.bionic.bio_pattern = "voronoi_truss"
-        elif any(k in p_low for k in ["liść", "lisc", "wiktori", "unerwien", "żyłk", "roślin", "roslin"]):
-            base.bionic.bio_pattern = "plant_venation"
-        elif any(k in p_low for k in ["bambus", "łodyg", "lodyg", "traw", "fibonacc"]):
-            base.bionic.bio_pattern = "bamboo_nodes"
-        elif any(k in p_low for k in ["drzew", "korze", "gałą", "konar", "dendryt"]):
-            base.bionic.bio_pattern = "arboreal_canopy"
-        elif any(k in p_low for k in ["spinod", "gauss"]):
-            base.bionic.bio_pattern = "spinodoid"
-        elif any(k in p_low for k in ["aukset", "auxetic", "poisson", "ujemny"]):
-            base.bionic.bio_pattern = "auxetic"
-        elif any(k in p_low for k in ["schwarz d", "schwarz_d", "diament", "diamond"]):
-            base.bionic.bio_pattern = "schwarz_d"
-        elif any(k in p_low for k in ["gyroid", "tpms", "minimaln"]):
-            base.bionic.bio_pattern = "gyroid"
-        elif any(k in p_low for k in ["schwarz", "komórk"]):
-            base.bionic.bio_pattern = "schwarz_p"
-        elif any(k in p_low for k in ["kość", "kosc", "trabekul", "udow", "wolff"]):
-            base.bionic.bio_pattern = "trabecular_bone"
+        elif matched_pattern is not None:
+            if has_existing_geometry and base.bionic.strategy_weights:
+                weights = {
+                    str(k): max(0.0, float(v))
+                    for k, v in base.bionic.strategy_weights.items()
+                    if float(v) > 0
+                }
+                weights[matched_pattern] = weights.get(matched_pattern, 0.0) + 0.25
+                total_w = sum(weights.values())
+                if total_w > 0:
+                    weights = {k: round(v / total_w, 4) for k, v in weights.items()}
+                base.bionic.strategy_weights = weights
+                mix = list(dict.fromkeys([*(base.bionic.bio_patterns_mix or []), *weights.keys()]))
+                base.bionic.bio_patterns_mix = mix
+                if len(mix) >= 2 and base.bionic.bio_pattern != "auto_supreme":
+                    base.bionic.bio_pattern = "hybrid_mix"
+                else:
+                    base.bionic.bio_pattern = matched_pattern
+            else:
+                base.bionic.bio_pattern = matched_pattern
 
         if any(k in p_low for k in ["hiper", "hyper", "poza obrys", "wykracz", "awangar", "futuryst"]):
             base.bionic.construction_mode = "hyper_spatial"
@@ -1880,7 +1926,8 @@ class AIRouter:
             elif any(k in p_low for k in ["duży", "duzy", "duże", "duze", "wielki", "masywny"]):
                 base = rescale_spec_geometry(base, uniform_factor=2.2, preserve_bolt_holes=True)
 
-        base.description = f"Projekt bioniczny AI: {prompt.strip()}"
+        if not has_existing_geometry or not (base.description or "").strip():
+            base.description = f"Projekt bioniczny AI: {prompt.strip()}"
         if design_preferences:
             base = apply_design_preferences(base, design_preferences)
         return base

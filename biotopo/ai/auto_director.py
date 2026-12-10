@@ -24,6 +24,7 @@ from biotopo.models import (
     BASE_CONSTRUCTION_MODES,
     BionicSpec,
     INTERNAL_CORE_MODES,
+    PRESETS,
     _CONSTRUCTION_MODE_ALIASES,
     _INTERNAL_CORE_MODE_ALIASES,
     _PATTERN_ALIASES,
@@ -872,7 +873,32 @@ def apply_targeted_refinement(
                 refine=True,
                 effort="high",
             )
-            refined = cand_spec
+            prov_low = (used_provider or "").strip().lower()
+            fell_back_to_synth = "syntezator" in prov_low or prov_low == "heuristic_bionic"
+            is_antigravity_inbox = "antigravity inbox" in prov_low
+            if fell_back_to_synth:
+                # Provider failed and fell back to local synthesizer; run targeted offline rules instead.
+                refined = None
+            elif is_antigravity_inbox:
+                refined = cand_spec
+            else:
+                preset_names = {p.project_name.strip().lower() for p in PRESETS.values() if p.project_name}
+                cur_name = (current_spec.project_name or "").strip().lower()
+                cand_name = (cand_spec.project_name or "").strip().lower()
+                if (not cand_spec.zones and not cand_spec.strokes) or (
+                    cand_name in preset_names
+                    and cand_name != cur_name
+                    and cand_name not in (refine_prompt or "").lower()
+                ):
+                    hijack_warn = (
+                        f"Dostawca '{used_provider}' zwrócił niepowiązany preset/pusty model ({cand_spec.project_name}) — zastosowano bezpieczną poprawkę lokalną."
+                        if lang == "pl"
+                        else f"Provider '{used_provider}' returned an unrelated preset/empty model ({cand_spec.project_name}) — applied safe local refinement instead."
+                    )
+                    warning = f"{warning}; {hijack_warn}" if warning else hijack_warn
+                    refined = None
+                else:
+                    refined = cand_spec
         except Exception as exc:
             warning = f"{used_provider} refine fallback ({exc})"
             used_provider = "heuristic_bionic"

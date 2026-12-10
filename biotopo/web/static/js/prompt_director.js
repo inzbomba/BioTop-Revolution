@@ -72,6 +72,25 @@ const QUICK_REFINE_CHIPS = [
   },
 ];
 
+const WIZARD_BALANCE_PRESETS = {
+  organic: { trabecular_bone: 0.55, plant_venation: 0.45 },
+  hybrid: { trabecular_bone: 0.5, gyroid: 0.5 },
+  math: { gyroid: 0.6, voronoi_truss: 0.4 },
+  openwork: { voronoi_truss: 0.55, euplectella_glass: 0.45 },
+};
+
+const QUICK_PICKER_STRATEGIES = [
+  'trabecular_bone',
+  'plant_venation',
+  'nautilus_spiral',
+  'gyroid',
+  'voronoi_truss',
+  'schwarz_p',
+  'honeycomb_diatom',
+  'auxetic',
+  'euplectella_glass',
+];
+
 export function createPromptDirectorController(deps) {
   const {
     apiFetch,
@@ -89,11 +108,28 @@ export function createPromptDirectorController(deps) {
 
   let autoMode = true;
   let wizardMode = false;
+  try {
+    wizardMode = localStorage.getItem('biotop_wizard_mode') === '1';
+  } catch (_e) {}
   let wizardStep = 1; // 1 | 2 | 3
+  let lastAutoPlannedPrompt = '';
+  let lastStateData = null;
+  let isAnalyzingPlan = false;
+  let wizardStep3DockRequested = false;
   let aiWorkflowMode = 'auto_api'; // 'auto_api' | 'webchat'
   let wcTaskType = 'new_3d'; // 'new_3d' | 'refine_3d' | 'image_2d'
   let stepperPinnedOpen = false;
   let refineExpanded = false;
+  let refineManuallyOpened = false;
+
+  function hasActiveObject() {
+    if (versions.length > 0) return true;
+    const spec = lastStateData?.spec || window.getCurrentStudioSpec?.();
+    if (!spec) return false;
+    const zones = Array.isArray(spec.zones) ? spec.zones.length : 0;
+    const strokes = Array.isArray(spec.strokes) ? spec.strokes.length : 0;
+    return zones > 0 || strokes > 0 || Boolean(lastStateData?.stl_url);
+  }
   let refineDockPrefs = { mode: 'bottom', left: null, top: null, width: null };
   try {
     const rawPrefs = localStorage.getItem('biotop_refine_dock_prefs');
@@ -135,6 +171,42 @@ export function createPromptDirectorController(deps) {
     } catch (_e) {}
   }
 
+  function refreshWizardMeta() {
+    const en = isEn();
+    const mainProv = document.getElementById('aiProviderSelect');
+    const wizProv = document.getElementById('wizStep1ProviderSelect');
+    if (mainProv && wizProv) {
+      const sig = Array.from(mainProv.options).map(o => `${o.value}:${o.textContent}`).join('|');
+      if (wizProv.dataset.provSig !== sig) {
+        wizProv.dataset.provSig = sig;
+        wizProv.innerHTML = '';
+        Array.from(mainProv.options).forEach(o => {
+          const opt = document.createElement('option');
+          opt.value = o.value;
+          opt.textContent = o.textContent;
+          wizProv.appendChild(opt);
+        });
+      }
+      if (mainProv.value) wizProv.value = mainProv.value;
+    }
+
+    const curScope = window.getCurrentStudioSpec?.()?.bionic?.design_scope || 'conceptual';
+    document.getElementById('btnWizScopeConcept')?.classList.toggle('active', curScope !== 'print_3d');
+    document.getElementById('btnWizScopePrint3d')?.classList.toggle('active', curScope === 'print_3d');
+
+    const refBadge = document.getElementById('wizRefCountBadge');
+    if (refBadge) {
+      const cnt = getSelectedRefIds ? getSelectedRefIds().length : 0;
+      refBadge.textContent = cnt > 0 ? `(${cnt})` : '';
+    }
+    const addRefBtn = document.getElementById('btnWizAddRef');
+    if (addRefBtn) {
+      const cnt = getSelectedRefIds ? getSelectedRefIds().length : 0;
+      const lbl = en ? '📷 Reference' : '📷 Referencja';
+      addRefBtn.innerHTML = `${lbl} <span id="wizRefCountBadge">${cnt > 0 ? `(${cnt})` : ''}</span>`;
+    }
+  }
+
   function renderModeControls() {
     const autoChk = document.getElementById('chkAutoDirectorMode');
     if (autoChk) autoChk.checked = autoMode;
@@ -149,15 +221,199 @@ export function createPromptDirectorController(deps) {
     }
     if (wizBar) {
       wizBar.style.display = wizardMode ? 'flex' : 'none';
+      const stepLabels = en
+        ? { 1: '1. Prompt', 2: '2. Strategies & AI', 3: '3. Model & Refine' }
+        : { 1: '1. Słowo', 2: '2. Strategie & AI', 3: '3. Model & Poprawki' };
       wizBar.querySelectorAll('.wiz-step-pill').forEach(btn => {
         const st = Number(btn.dataset.step || 1);
         btn.classList.toggle('active', st === wizardStep);
         btn.classList.toggle('done', st < wizardStep);
+        if (stepLabels[st]) btn.textContent = stepLabels[st];
       });
     }
 
-    // 2-mode switcher: Auto / API vs Regular Web Chat
+    const tabAi = document.getElementById('tabAI');
+    if (tabAi) {
+      tabAi.classList.toggle('wizard-active', wizardMode);
+      tabAi.classList.toggle('wizard-step-1', wizardMode && wizardStep === 1);
+      tabAi.classList.toggle('wizard-step-2', wizardMode && wizardStep === 2);
+      tabAi.classList.toggle('wizard-step-3', wizardMode && wizardStep === 3);
+    }
+
+    const genBtn = document.getElementById('btnAutoGenerate');
+    if (genBtn) {
+      if (wizardMode) {
+        genBtn.textContent = en ? '⚡ Quick 1-Click Generate' : '⚡ Generuj od razu (1-klik)';
+      } else {
+        genBtn.innerHTML = en
+          ? '✨ Create with Auto-Params <span class="kbd-hint">Ctrl+↵</span>'
+          : '✨ Stwórz z Auto-Parametrami <span class="kbd-hint">Ctrl+↵</span>';
+      }
+    }
+
     const isWc = aiWorkflowMode === 'webchat';
+    const navBar = document.getElementById('wizardStepNavBar');
+    if (navBar) {
+      navBar.style.display = wizardMode ? 'flex' : 'none';
+      const hintEl = document.getElementById('wizardStepHint');
+      if (hintEl) {
+        if (wizardStep === 1) {
+          hintEl.textContent = en
+            ? 'Step 1/3: Describe what you want to create, then review AI strategies or jump straight to 3D.'
+            : 'Krok 1/3: Opisz co chcesz stworzyć, a następnie przejdź do doboru strategii AI.';
+        } else if (wizardStep === 2) {
+          hintEl.textContent = isWc
+            ? (en ? 'Step 2/3: Tune strategies, then copy the enriched prompt into your web chat.' : 'Krok 2/3: Dopasuj strategie, a następnie skopiuj wzbogacony prompt do Czatu AI.')
+            : (en ? 'Step 2/3: Tune nature strategies & key parameters, then build the 3D model.' : 'Krok 2/3: Dopasuj strategie natury i parametry, a potem zbuduj model 3D.');
+        } else {
+          hintEl.textContent = en
+            ? 'Step 3/3: Inspect metrics & interior (X-Ray/CT), refine or export STL/STEP.'
+            : 'Krok 3/3: Sprawdź metryki i wnętrze (RTG/CT), wprowadź poprawki lub eksportuj STL/STEP.';
+        }
+      }
+      const btnPrev = document.getElementById('btnWizPrev');
+      if (btnPrev) {
+        btnPrev.style.display = wizardStep > 1 ? 'inline-flex' : 'none';
+        btnPrev.textContent = wizardStep === 2
+          ? (en ? '← 1. Prompt' : '← 1. Słowo')
+          : (en ? '← 2. Strategies & AI' : '← 2. Strategie & AI');
+      }
+      const btnNext = document.getElementById('btnWizNext');
+      if (btnNext) {
+        btnNext.style.display = wizardStep < 3 ? 'inline-flex' : 'none';
+        if (wizardStep === 1) {
+          btnNext.textContent = en ? 'Next: Pick AI Strategies →' : 'Dalej: 2. Strategie & AI →';
+        } else if (wizardStep === 2) {
+          btnNext.textContent = isWc
+            ? (en ? '📋 Copy Prompt with Strategies →' : '📋 Kopiuj prompt ze strategiami →')
+            : (en ? '🚀 Build 3D Model →' : '🚀 Zbuduj model 3D →');
+        }
+      }
+      const btnSkip3 = document.getElementById('btnWizSkipToStep3');
+      if (btnSkip3) {
+        const hasModel = hasActiveObject();
+        btnSkip3.style.display = (wizardStep === 2 && !isWc && hasModel) ? 'inline-flex' : 'none';
+        btnSkip3.textContent = en ? '3D View →' : 'Podgląd 3D →';
+      }
+    }
+
+    const promptBanner = document.getElementById('wizStep2PromptBanner');
+    const promptQuote = document.getElementById('wizStep2PromptQuote');
+    const rawPrompt = document.getElementById('aiPromptInput')?.value.trim() || '';
+    if (promptBanner && promptQuote) {
+      const showBanner = wizardMode && wizardStep === 2 && rawPrompt.length > 0;
+      promptBanner.style.display = showBanner ? 'flex' : 'none';
+      if (showBanner) {
+        promptQuote.textContent = rawPrompt.length > 72 ? `${rawPrompt.slice(0, 70)}…` : rawPrompt;
+        promptQuote.title = rawPrompt;
+      }
+    }
+    const loadingRow = document.getElementById('wizStep2LoadingRow');
+    if (loadingRow) {
+      loadingRow.style.display = (wizardMode && wizardStep === 2 && isAnalyzingPlan) ? 'block' : 'none';
+      loadingRow.textContent = en
+        ? '⏳ Analyzing prompt and selecting nature strategies...'
+        : '⏳ Analizuję prompt i dobieram strategie natury...';
+    }
+
+    const step3Card = document.getElementById('wizardStep3Card');
+    if (step3Card) {
+      const titleEl = document.getElementById('wizStep3Title');
+      if (titleEl) {
+        titleEl.textContent = en ? '🛠️ Step 3: 3D Model & Targeted Refinements' : '🛠️ Krok 3: Model 3D & Celowane Poprawki';
+      }
+      const badgeEl = document.getElementById('wizStep3VersionBadge');
+      if (badgeEl) {
+        badgeEl.textContent = currentVersionId || (hasActiveObject()
+          ? (en ? 'Current model' : 'Bieżący model')
+          : (en ? 'No versions yet' : 'Brak wersji'));
+      }
+
+      const st = lastStateData;
+      const spec = st?.spec || window.getCurrentStudioSpec?.();
+      const sfVal = st?.fem_report?.safety_factor;
+      const matId = spec?.material || 'pla';
+      const massVal = st?.print_report?.mass_estimates_g?.[matId];
+      const coreVal = st?.solver_meta?.effective_core_mode || spec?.bionic?.internal_core_mode || '-';
+      const boneIdx = st?.solver_meta?.core_efficiency?.bone_efficiency_index;
+      const massSave = st?.solver_meta?.core_efficiency?.mass_saving_vs_monolith_pct;
+
+      const elSf = document.getElementById('wizMetSf');
+      const elMass = document.getElementById('wizMetMass');
+      const elCore = document.getElementById('wizMetCore');
+      const elBone = document.getElementById('wizMetBoneIdx');
+      if (elSf) elSf.textContent = sfVal != null ? `${Number(sfVal).toFixed(2)}×` : '-';
+      if (elMass) elMass.textContent = massVal != null ? `${Math.round(Number(massVal))} g` : '-';
+      if (elCore) {
+        elCore.textContent = String(coreVal);
+        elCore.title = String(coreVal);
+      }
+      if (elBone) {
+        elBone.textContent = boneIdx != null
+          ? `${boneIdx}×${massSave > 0 ? ` (-${massSave}%)` : ''}`
+          : '-';
+      }
+
+      const sumEl = document.getElementById('wizStep3Summary');
+      if (sumEl) {
+        sumEl.textContent = en
+          ? 'Inspect the 3D result, use a quick chip or describe a refinement without starting from scratch.'
+          : 'Sprawdź wynik 3D, użyj szybkiego chipa lub opisz poprawkę bez zaczynania od zera.';
+      }
+      const refInp = document.getElementById('wizStep3RefineInput');
+      if (refInp) {
+        refInp.placeholder = en ? 'Describe model refinement (Enter)...' : 'Opisz poprawkę modelu (Enter)...';
+      }
+      const applyRefBtn = document.getElementById('btnWizApplyRefine');
+      if (applyRefBtn) applyRefBtn.textContent = en ? '✨ Refine' : '✨ Popraw';
+
+      const curVer = versions.find(v => v.version_id === currentVersionId);
+      const revBtn = document.getElementById('btnWizRevertVer');
+      if (revBtn) {
+        revBtn.disabled = !(curVer && curVer.parent_version_id);
+        revBtn.textContent = en ? '↩️ Undo' : '↩️ Cofnij';
+      }
+      const cmpBtn = document.getElementById('btnWizCompareVer');
+      if (cmpBtn) {
+        cmpBtn.disabled = versions.length < 2;
+        cmpBtn.textContent = en ? '📊 Compare' : '📊 Porównaj';
+      }
+
+      const openDockBtn = document.getElementById('btnWizOpenRefineDock');
+      if (openDockBtn) {
+        openDockBtn.textContent = en ? '🛠️ Scene dock' : '🛠️ Pasek na scenie';
+      }
+      const critBtn = document.getElementById('btnWizRunCritique');
+      if (critBtn) {
+        critBtn.textContent = en ? '🧐 3D Critique' : '🧐 Krytyk 3D';
+      }
+      const newBtn = document.getElementById('btnWizStartNew');
+      if (newBtn) {
+        newBtn.textContent = en ? '✨ Start fresh' : '✨ Nowy od zera';
+      }
+      const wizChipsEl = document.getElementById('wizStep3QuickChips');
+      if (wizChipsEl) {
+        wizChipsEl.innerHTML = QUICK_REFINE_CHIPS.map(c =>
+          `<button type="button" class="refine-chip" data-wiz-chip-id="${esc(c.id)}">${esc(en ? c.en : c.pl)}</button>`
+        ).join('');
+        wizChipsEl.querySelectorAll('[data-wiz-chip-id]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const found = QUICK_REFINE_CHIPS.find(x => x.id === btn.dataset.wizChipId);
+            if (!found) return;
+            const txt = en ? found.text_en : found.text_pl;
+            const inp = document.getElementById('refinePromptInput');
+            if (inp) inp.value = txt;
+            const wizInp = document.getElementById('wizStep3RefineInput');
+            if (wizInp) wizInp.value = txt;
+            runTargetedRefinement();
+          });
+        });
+      }
+    }
+
+    refreshWizardMeta();
+
+    // 2-mode switcher: Auto / API vs Regular Web Chat
     document.getElementById('btnModeAutoApi')?.classList.toggle('active', !isWc);
     document.getElementById('btnModeWebChat')?.classList.toggle('active', isWc);
     document.getElementById('tabAI')?.classList.toggle('webchat-mode-active', isWc);
@@ -177,13 +433,40 @@ export function createPromptDirectorController(deps) {
       btnStp.textContent = en ? '🪜 Stages 1–4' : '🪜 Etapy 1–4';
     }
 
-    // Highlight / dim sections softly in wizard mode so user stays focused
+    // Highlight active section in wizard mode
     const heroCard = document.getElementById('mainPromptHeroCard');
     const decCard = document.getElementById('aiDecisionsCard');
     const refDock = document.getElementById('refinementDockCard');
     if (heroCard) heroCard.classList.toggle('wiz-focus', wizardMode && wizardStep === 1);
     if (decCard) decCard.classList.toggle('wiz-focus', wizardMode && wizardStep === 2);
     if (refDock) refDock.classList.toggle('wiz-focus', wizardMode && wizardStep === 3);
+    if (step3Card) step3Card.classList.toggle('wiz-focus', wizardMode && wizardStep === 3);
+
+    applyRefinementDockPlacement();
+  }
+
+  function goToWizardStep(step, opts = {}) {
+    wizardStep = Math.max(1, Math.min(3, Number(step) || 1));
+    if (wizardStep !== 3) {
+      wizardStep3DockRequested = false;
+    }
+    renderModeControls();
+    const tabAi = document.getElementById('tabAI');
+    if (tabAi) tabAi.scrollTop = 0;
+
+    if (wizardMode && wizardStep === 2) {
+      renderDecisionsCard(currentAutoPlan);
+      if (!opts.skipAutoPreview && aiWorkflowMode !== 'webchat') {
+        const prompt = document.getElementById('aiPromptInput')?.value.trim() || '';
+        if (prompt && prompt !== lastAutoPlannedPrompt) {
+          previewAutoPlan();
+        }
+      }
+    } else if (wizardMode && wizardStep === 3) {
+      const assistCard = document.getElementById('assistCard');
+      if (assistCard) assistCard.open = false;
+      renderRefinementDock();
+    }
   }
 
   function renderWebChatControls() {
@@ -311,14 +594,53 @@ export function createPromptDirectorController(deps) {
     return currentAutoPlan;
   }
 
+  function applyManualStrategyWeights(rawWeights) {
+    const entries = Object.entries(rawWeights || {}).filter(([, v]) => Number(v) > 0);
+    if (!entries.length) return;
+    const sum = entries.reduce((acc, [, v]) => acc + Number(v), 0) || 1;
+    const nextW = {};
+    for (const [k, v] of entries) {
+      nextW[k] = Math.round((Number(v) / sum) * 1000) / 1000;
+    }
+    const nextBalance = computeStrategyBalance(nextW);
+    manualOverrides.strategy_weights = nextW;
+    const activePlan = ensureEditablePlan();
+    currentAutoPlan = {
+      ...activePlan,
+      strategy_weights: nextW,
+      balance: nextBalance,
+      params: { ...activePlan.params, strategy_weights: nextW },
+      manual_keys: Array.from(new Set([...(activePlan.manual_keys || []), 'strategy_weights'])),
+    };
+    renderDecisionsCard(currentAutoPlan);
+  }
+
   function renderDecisionsCard(plan = currentAutoPlan, opts = {}) {
     const card = document.getElementById('aiDecisionsCard');
     if (!card) return;
     const en = isEn();
-    const effective = plan || buildPlanFromCurrentSpec();
+    let effective = plan || buildPlanFromCurrentSpec();
     if (!effective) {
-      card.style.display = 'none';
-      return;
+      if (wizardMode && wizardStep === 2) {
+        effective = {
+          strategy_weights: { trabecular_bone: 0.5, gyroid: 0.5 },
+          balance: { organic: 0.5, mathematical: 0.5, structural: 0 },
+          manual_keys: Object.keys(manualOverrides || {}),
+          params: {
+            bounding_box_mm: [120, 80, 80],
+            material: 'pla',
+            design_scope: 'conceptual',
+            construction_mode: 'solid_shell',
+            bionic_flair: 0.55,
+            target_safety_factor: 2.0,
+          },
+          rationale_pl: 'Wpisz opis w Kroku 1 (Słowo) i kliknij „Decyzje AI” albo dostosuj parametry ręcznie poniżej.',
+          rationale_en: 'Enter a prompt in Step 1 and click "AI Decisions", or tune parameters manually below.',
+        };
+      } else {
+        card.style.display = 'none';
+        return;
+      }
     }
     card.style.display = 'flex';
 
@@ -346,6 +668,32 @@ export function createPromptDirectorController(deps) {
           <strong>${pct}%</strong>
         </span>`;
       }).join('');
+    }
+
+    const pickerEl = document.getElementById('wizStrategyChipPicker');
+    if (pickerEl) {
+      pickerEl.innerHTML = QUICK_PICKER_STRATEGIES.map(k => {
+        const meta = strategyCatalog[k] || DEFAULT_STRATEGY_META[k] || { label_pl: k, label_en: k };
+        const isActive = Number(weights[k] || 0) > 0;
+        const lbl = en ? meta.label_en : meta.label_pl;
+        return `<button type="button" class="wiz-strat-chip ${isActive ? 'active' : ''}" data-pick-strategy="${esc(k)}">${isActive ? '✓ ' : '+ '}${esc(lbl)}</button>`;
+      }).join('');
+      pickerEl.querySelectorAll('[data-pick-strategy]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const st = btn.dataset.pickStrategy;
+          if (!st) return;
+          const activePlan = ensureEditablePlan();
+          const nextW = { ...(activePlan?.strategy_weights || weights || {}) };
+          if (Number(nextW[st] || 0) > 0) {
+            const activeKeys = Object.keys(nextW).filter(k => Number(nextW[k]) > 0);
+            if (activeKeys.length <= 1) return;
+            delete nextW[st];
+          } else {
+            nextW[st] = 0.25;
+          }
+          applyManualStrategyWeights(nextW);
+        });
+      });
     }
 
     const p = effective.params || {};
@@ -414,6 +762,7 @@ export function createPromptDirectorController(deps) {
         material: spec.material || 'pla',
         design_scope: b.design_scope || 'conceptual',
         construction_mode: b.construction_mode || 'solid_shell',
+        internal_core_mode: b.internal_core_mode || 'auto',
         bionic_flair: b.bionic_flair ?? 0.55,
         target_safety_factor: opt.target_safety_factor ?? 2.0,
       },
@@ -439,6 +788,18 @@ export function createPromptDirectorController(deps) {
     if (sfEl && p.target_safety_factor !== undefined) {
       sfEl.value = p.target_safety_factor;
       if (sfVal) sfVal.textContent = Number(p.target_safety_factor).toFixed(1);
+    }
+    const coreEl = document.getElementById('ovCoreModeSelect');
+    if (coreEl && p.internal_core_mode) {
+      coreEl.value = p.internal_core_mode;
+    }
+    if (Array.isArray(p.bounding_box_mm) && p.bounding_box_mm.length >= 3) {
+      const dxEl = document.getElementById('ovDimX');
+      const dyEl = document.getElementById('ovDimY');
+      const dzEl = document.getElementById('ovDimZ');
+      if (dxEl && document.activeElement !== dxEl) dxEl.value = Math.round(Number(p.bounding_box_mm[0]) || 150);
+      if (dyEl && document.activeElement !== dyEl) dyEl.value = Math.round(Number(p.bounding_box_mm[1]) || 100);
+      if (dzEl && document.activeElement !== dzEl) dzEl.value = Math.round(Number(p.bounding_box_mm[2]) || 62);
     }
 
     const weightSlidersEl = document.getElementById('ovStrategySliders');
@@ -561,11 +922,12 @@ export function createPromptDirectorController(deps) {
     const sideSlot = document.getElementById('sideRefinementSlot');
     if (!dock || !overlayBottom) return;
 
-    const hasModelVersions = versions.length > 0;
+    const hasObject = hasActiveObject();
     const mode = refineDockPrefs.mode || 'bottom';
 
-    // Hide full dock before 1st generation unless user explicitly opened/docked it
-    const isHidden = (!hasModelVersions && mode === 'bottom') || mode === 'min';
+    // Show dock whenever an object is loaded (or user opened it), unless minimized
+    const forceWizardStep3 = wizardMode && wizardStep === 3 && wizardStep3DockRequested && mode !== 'min';
+    const isHidden = (!hasObject && !refineManuallyOpened && mode === 'bottom' && !forceWizardStep3) || mode === 'min';
     if (isHidden) {
       dock.style.display = 'none';
       if (pill) {
@@ -653,7 +1015,9 @@ export function createPromptDirectorController(deps) {
     const timelineEl = document.getElementById('versionTimelineBar');
     if (timelineEl) {
       if (!versions.length) {
-        timelineEl.innerHTML = `<span class="muted-note">${en ? 'Versions (v1 → v2...) appear here after generation.' : 'Oś wersji (v1 → v2...) pojawi się po wygenerowaniu modelu.'}</span>`;
+        timelineEl.innerHTML = hasActiveObject()
+          ? `<span class="muted-note">${en ? 'First refinement will save baseline v1 and new v2.' : 'Pierwsza poprawka zapisze bazową wersję v1 oraz nową v2.'}</span>`
+          : `<span class="muted-note">${en ? 'Versions (v1 → v2...) appear here after generation.' : 'Oś wersji (v1 → v2...) pojawi się po wygenerowaniu modelu.'}</span>`;
       } else {
         timelineEl.innerHTML = versions.map(v => {
           const active = v.version_id === currentVersionId;
@@ -716,7 +1080,9 @@ export function createPromptDirectorController(deps) {
     if (!prompt) return;
     const provider = getActiveProvider ? getActiveProvider() : 'heuristic_bionic';
     const model_name = getActiveModel ? getActiveModel() : null;
+    isAnalyzingPlan = true;
     setStatusPill('aiDecisionsStatusPill', isEn() ? 'Analyzing...' : 'Analizuję...');
+    renderModeControls();
     try {
       const resp = await apiFetch('/api/ai/auto_plan', {
         method: 'POST',
@@ -733,17 +1099,20 @@ export function createPromptDirectorController(deps) {
       const data = await resp.json();
       if (data.strategy_catalog) strategyCatalog = { ...DEFAULT_STRATEGY_META, ...data.strategy_catalog };
       currentAutoPlan = data.auto_plan;
+      lastAutoPlannedPrompt = prompt;
       generationStages = data.generation_stages || [];
       setStatusPill('aiDecisionsStatusPill', isEn() ? 'AI Ready' : 'AI Gotowe');
       renderDecisionsCard(currentAutoPlan);
       renderGenerationStages(generationStages);
       if (wizardMode && wizardStep === 1) {
-        wizardStep = 2;
-        renderModeControls();
+        goToWizardStep(2, { skipAutoPreview: true });
       }
     } catch (err) {
       setStatusPill('aiDecisionsStatusPill', isEn() ? 'Fallback' : 'Tryb lokalny');
       showToast?.(err.message || 'Auto-plan failed');
+    } finally {
+      isAnalyzingPlan = false;
+      renderModeControls();
     }
   }
 
@@ -787,12 +1156,12 @@ export function createPromptDirectorController(deps) {
       }
       const data = await resp.json();
       if (data.auto_plan) currentAutoPlan = data.auto_plan;
+      lastAutoPlannedPrompt = prompt;
       if (data.generation_stages) generationStages = data.generation_stages;
       lastDiff = data.version_entry?.diff_from_parent || null;
       applyStateToUI(data, true);
       if (wizardMode) {
-        wizardStep = 3;
-        renderModeControls();
+        goToWizardStep(3);
       }
       const refineEl = document.getElementById('refinePromptInput');
       if (refineEl) refineEl.placeholder = isEn() ? 'Describe a targeted refinement for this model...' : 'Opisz celowaną poprawkę dla tego modelu (np. więcej matematyki, wygładź przejścia)...';
@@ -837,6 +1206,8 @@ export function createPromptDirectorController(deps) {
       if (data.generation_stages) generationStages = data.generation_stages;
       applyStateToUI(data, false);
       if (inp) inp.value = '';
+      const wizInp = document.getElementById('wizStep3RefineInput');
+      if (wizInp) wizInp.value = '';
     } catch (err) {
       alert(err.message || 'Refinement error');
     } finally {
@@ -923,10 +1294,10 @@ export function createPromptDirectorController(deps) {
   function startFreshProjectPrompt() {
     manualOverrides = {};
     currentAutoPlan = null;
+    lastAutoPlannedPrompt = '';
     lastDiff = null;
     if (wizardMode) {
-      wizardStep = 1;
-      renderModeControls();
+      goToWizardStep(1);
     }
     const promptEl = document.getElementById('aiPromptInput');
     if (promptEl) {
@@ -961,7 +1332,16 @@ export function createPromptDirectorController(deps) {
 
     document.getElementById('btnToggleWizardMode')?.addEventListener('click', () => {
       wizardMode = !wizardMode;
-      renderModeControls();
+      try {
+        localStorage.setItem('biotop_wizard_mode', wizardMode ? '1' : '0');
+      } catch (_e) {}
+      if (wizardMode) {
+        goToWizardStep(wizardStep, { skipAutoPreview: false });
+      } else {
+        wizardStep3DockRequested = false;
+        renderModeControls();
+        renderDecisionsCard(currentAutoPlan);
+      }
     });
 
     // Refinement dock controls: expand, bottom, side, float, minimize, and restore pill
@@ -970,26 +1350,31 @@ export function createPromptDirectorController(deps) {
       applyRefinementDockPlacement();
     });
     document.getElementById('btnRefDockBottom')?.addEventListener('click', () => {
+      refineManuallyOpened = true;
       refineDockPrefs.mode = 'bottom';
       saveDockPrefs();
       applyRefinementDockPlacement();
     });
     document.getElementById('btnRefDockSide')?.addEventListener('click', () => {
+      refineManuallyOpened = true;
       refineDockPrefs.mode = 'side';
       saveDockPrefs();
       applyRefinementDockPlacement();
     });
     document.getElementById('btnRefDockFloat')?.addEventListener('click', () => {
+      refineManuallyOpened = true;
       refineDockPrefs.mode = 'float';
       saveDockPrefs();
       applyRefinementDockPlacement();
     });
     document.getElementById('btnRefDockMin')?.addEventListener('click', () => {
+      refineManuallyOpened = false;
       refineDockPrefs.mode = 'min';
       saveDockPrefs();
       applyRefinementDockPlacement();
     });
     document.getElementById('btnShowRefinementPill')?.addEventListener('click', () => {
+      refineManuallyOpened = true;
       refineDockPrefs.mode = 'bottom';
       saveDockPrefs();
       applyRefinementDockPlacement();
@@ -1086,10 +1471,92 @@ export function createPromptDirectorController(deps) {
 
     document.querySelectorAll('.wiz-step-pill').forEach(btn => {
       btn.addEventListener('click', () => {
-        wizardStep = Number(btn.dataset.step || 1);
-        renderModeControls();
+        goToWizardStep(Number(btn.dataset.step || 1));
       });
     });
+    document.getElementById('btnWizPrev')?.addEventListener('click', () => {
+      goToWizardStep(wizardStep - 1);
+    });
+    document.getElementById('btnWizNext')?.addEventListener('click', () => {
+      if (wizardStep === 1) {
+        goToWizardStep(2);
+      } else if (wizardStep === 2) {
+        if (aiWorkflowMode === 'webchat') {
+          copyUnifiedWebChatPacket(null, { includeStrategies: true });
+        } else {
+          const prompt = document.getElementById('aiPromptInput')?.value.trim() || '';
+          if (prompt) {
+            runAutoGenerate();
+          } else {
+            goToWizardStep(3);
+          }
+        }
+      }
+    });
+    document.getElementById('btnWizSkipToStep3')?.addEventListener('click', () => {
+      goToWizardStep(3);
+    });
+    document.getElementById('btnWizEditPrompt')?.addEventListener('click', () => {
+      goToWizardStep(1);
+      document.getElementById('aiPromptInput')?.focus();
+    });
+    document.getElementById('wizStep1ProviderSelect')?.addEventListener('change', (e) => {
+      const mainProv = document.getElementById('aiProviderSelect');
+      if (mainProv) {
+        mainProv.value = e.target.value;
+        window.onProviderChange?.();
+      }
+    });
+    document.getElementById('btnWizScopeConcept')?.addEventListener('click', () => {
+      window.setDesignScope?.('conceptual');
+      refreshWizardMeta();
+    });
+    document.getElementById('btnWizScopePrint3d')?.addEventListener('click', () => {
+      window.setDesignScope?.('print_3d');
+      refreshWizardMeta();
+    });
+    document.getElementById('btnWizAddRef')?.addEventListener('click', () => {
+      document.getElementById('refFileInput')?.click();
+    });
+    document.querySelectorAll('[data-wiz-preset]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.wizPreset;
+        if (key && WIZARD_BALANCE_PRESETS[key]) {
+          applyManualStrategyWeights({ ...WIZARD_BALANCE_PRESETS[key] });
+        }
+      });
+    });
+    document.getElementById('btnWizApplyRefine')?.addEventListener('click', () => {
+      const wizInp = document.getElementById('wizStep3RefineInput');
+      const mainInp = document.getElementById('refinePromptInput');
+      if (wizInp && mainInp && wizInp.value.trim()) {
+        mainInp.value = wizInp.value.trim();
+      }
+      runTargetedRefinement();
+    });
+    document.getElementById('wizStep3RefineInput')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        document.getElementById('btnWizApplyRefine')?.click();
+      }
+    });
+    document.getElementById('btnWizRevertVer')?.addEventListener('click', revertToParent);
+    document.getElementById('btnWizCompareVer')?.addEventListener('click', compareLatestVersions);
+    document.getElementById('btnWizOpenRefineDock')?.addEventListener('click', () => {
+      wizardStep3DockRequested = true;
+      refineManuallyOpened = true;
+      if (refineDockPrefs.mode === 'min') {
+        refineDockPrefs.mode = 'bottom';
+        saveDockPrefs();
+      }
+      refineExpanded = true;
+      applyRefinementDockPlacement();
+      document.getElementById('refinePromptInput')?.focus();
+    });
+    document.getElementById('btnWizRunCritique')?.addEventListener('click', () => {
+      window.runCurrentModelCritique?.();
+    });
+    document.getElementById('btnWizStartNew')?.addEventListener('click', startFreshProjectPrompt);
 
     document.getElementById('btnPreviewAutoPlan')?.addEventListener('click', previewAutoPlan);
     document.getElementById('btnAutoGenerate')?.addEventListener('click', runAutoGenerate);
@@ -1139,6 +1606,30 @@ export function createPromptDirectorController(deps) {
       activePlan.manual_keys = Array.from(new Set([...(activePlan.manual_keys || []), 'target_safety_factor']));
       renderDecisionsCard(currentAutoPlan);
     });
+
+    document.getElementById('ovCoreModeSelect')?.addEventListener('change', (e) => {
+      const val = e.target.value;
+      manualOverrides.internal_core_mode = val;
+      const activePlan = ensureEditablePlan();
+      activePlan.params.internal_core_mode = val;
+      activePlan.manual_keys = Array.from(new Set([...(activePlan.manual_keys || []), 'internal_core_mode']));
+      renderDecisionsCard(currentAutoPlan);
+    });
+
+    const onOvDimChange = () => {
+      const dx = Math.max(20, parseFloat(document.getElementById('ovDimX')?.value) || 150);
+      const dy = Math.max(20, parseFloat(document.getElementById('ovDimY')?.value) || 100);
+      const dz = Math.max(20, parseFloat(document.getElementById('ovDimZ')?.value) || 62);
+      const bbox = [dx, dy, dz];
+      manualOverrides.bounding_box_mm = bbox;
+      const activePlan = ensureEditablePlan();
+      activePlan.params.bounding_box_mm = bbox;
+      activePlan.manual_keys = Array.from(new Set([...(activePlan.manual_keys || []), 'bounding_box_mm']));
+      renderDecisionsCard(currentAutoPlan);
+    };
+    document.getElementById('ovDimX')?.addEventListener('change', onOvDimChange);
+    document.getElementById('ovDimY')?.addEventListener('change', onOvDimChange);
+    document.getElementById('ovDimZ')?.addEventListener('change', onOvDimChange);
 
     document.getElementById('aiPromptInput')?.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
@@ -1333,9 +1824,23 @@ export function createPromptDirectorController(deps) {
     }
   }
 
-  async function copyUnifiedWebChatPacket(openTargetKey = null) {
+  async function copyUnifiedWebChatPacket(openTargetKey = null, opts = {}) {
     const en = isEn();
-    const prompt = document.getElementById('aiPromptInput')?.value.trim() || '';
+    let prompt = document.getElementById('aiPromptInput')?.value.trim() || '';
+    if (opts.includeStrategies) {
+      const effPlan = currentAutoPlan || buildPlanFromCurrentSpec();
+      if (effPlan) {
+        const wStr = Object.entries(effPlan.strategy_weights || {})
+          .map(([k, w]) => `${k}=${Math.round(Number(w) * 100)}%`)
+          .join(', ');
+        const p = effPlan.params || {};
+        const dims = Array.isArray(p.bounding_box_mm) ? p.bounding_box_mm.join('x') : '120x80x80';
+        const stratNote = en
+          ? `[Target strategies: ${wStr}; material=${p.material || 'pla'}; scope=${p.design_scope || 'conceptual'}; internal_core=${p.internal_core_mode || 'auto'}; dimensions_mm=${dims}]`
+          : `[Docelowe strategie: ${wStr}; materiał=${p.material || 'pla'}; tryb=${p.design_scope || 'conceptual'}; struktura_wew=${p.internal_core_mode || 'auto'}; wymiary_mm=${dims}]`;
+        prompt = prompt ? `${prompt}\n${stratNote}` : stratNote;
+      }
+    }
     let textToCopy = '';
     if (wcTaskType === 'image_2d') {
       const resp = await apiFetch('/api/ai/chat_image_prompt', {
@@ -1475,6 +1980,7 @@ export function createPromptDirectorController(deps) {
 
   function syncFromState(data) {
     if (!data) return;
+    lastStateData = data;
     if (Array.isArray(data.versions)) versions = data.versions;
     if (data.current_version_id !== undefined) currentVersionId = data.current_version_id;
     if (Object.prototype.hasOwnProperty.call(data, 'last_auto_plan')) {
@@ -1523,6 +2029,7 @@ export function createPromptDirectorController(deps) {
     syncFromState,
     syncFromLiveControls,
     refreshLanguage,
+    refreshWizardMeta,
     previewAutoPlan,
     runAutoGenerate,
     runTargetedRefinement,

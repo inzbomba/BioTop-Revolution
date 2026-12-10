@@ -388,6 +388,22 @@ INTERNAL_CORE_MODES: Tuple[str, ...] = (
     "micro_truss",
     "fgm_field",
     "fractal_vascular",
+    "structural_foam",
+    "fiber_reinforced_foam",
+    "monolithic_solid",
+)
+
+BASE_INTERNAL_CORE_MODES: Tuple[str, ...] = (
+    "trabecular_bone",
+    "tpms_minimal",
+    "cellular_spinodoid",
+    "avian_pneumatic",
+    "hollow_shell",
+    "micro_truss",
+    "fgm_field",
+    "fractal_vascular",
+    "structural_foam",
+    "fiber_reinforced_foam",
     "monolithic_solid",
 )
 
@@ -446,11 +462,27 @@ _INTERNAL_CORE_MODE_ALIASES: Dict[str, str] = {
     "murray": "fractal_vascular",
     "fractal": "fractal_vascular",
     "naczynia": "fractal_vascular",
+    "structural_foam": "structural_foam",
+    "piana_strukturalna": "structural_foam",
+    "piana_metaliczna": "structural_foam",
+    "metal_foam": "structural_foam",
+    "cmf": "structural_foam",
+    "pu_foam": "structural_foam",
+    "pianka": "structural_foam",
+    "fiber_reinforced_foam": "fiber_reinforced_foam",
+    "piana_zbrojona": "fiber_reinforced_foam",
+    "fiber_foam": "fiber_reinforced_foam",
+    "reinforced_foam": "fiber_reinforced_foam",
+    "piana_z_wloknami": "fiber_reinforced_foam",
     "solid": "monolithic_solid",
     "monolith": "monolithic_solid",
     "monolit": "monolithic_solid",
     "lity": "monolithic_solid",
     "beton": "monolithic_solid",
+    "hybrid_mix": "hybrid_mix",
+    "mix": "hybrid_mix",
+    "hybrid": "hybrid_mix",
+    "miks": "hybrid_mix",
 }
 
 
@@ -728,7 +760,10 @@ class BionicParameters(BaseModel):
         "micro_truss",
         "fgm_field",
         "fractal_vascular",
+        "structural_foam",
+        "fiber_reinforced_foam",
         "monolithic_solid",
+        "hybrid_mix",
     ] = Field(
         default="auto",
         description=(
@@ -736,8 +771,103 @@ class BionicParameters(BaseModel):
             "'tpms_minimal' (Gyroid/Schwarz/Neovius), 'cellular_spinodoid' (spinodoid/Voronoi), "
             "'avian_pneumatic' (kość ptasia z przegrodami), 'hollow_shell' (pusta powłoka/rura), "
             "'micro_truss' (Octet/Auxetic), 'fgm_field' (ciągły gradient FGM), "
-            "'fractal_vascular' (rdzeń + kanały Murraya), 'monolithic_solid' (lity monolit)."
+            "'fractal_vascular' (rdzeń + kanały Murraya), 'structural_foam' (piana PU/metaliczna CMF), "
+            "'fiber_reinforced_foam' (piana zbrojona włóknami CF/GF/CNT), 'monolithic_solid' (lity monolit), "
+            "'hybrid_mix' (strefowy miks zaznaczonych struktur wewnętrznych)."
         ),
+    )
+    internal_core_modes_mix: List[str] = Field(
+        default_factory=list,
+        description="List of checked internal core architectures to blend spatially across zones (when internal_core_mode='hybrid_mix' or >=2 checked).",
+    )
+    internal_core_expansion: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Ekspansja struktur wewnętrznych (0.0 = standardowy przekrój, 1.0 = maksymalne przestrzenne "
+            "pogrubienie obiektu przez silnie napowietrzony / gąbczasty rdzeń o zwiększonym momencie bezwładności)."
+        ),
+    )
+    core_expansion_mode: Literal["stress_adaptive", "uniform", "iso_mass"] = Field(
+        default="stress_adaptive",
+        description=(
+            "Tryb ekspansji rdzenia: 'stress_adaptive' (pogrubia mocniej strefy naprężeń z ochroną gniazd), "
+            "'uniform' (równomierne pogrubienie całego przekroju), "
+            "'iso_mass' (ekspansja izomasowa — stała masa, większy przekrój i napowietrzenie dla maks. sztywności)."
+        ),
+    )
+    avian_core_reinforcement: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Zwiększenie roli ptasiego rdzenia pneumatycznego (0.0 = brak dodatkowych przegród, "
+            "1.0 = intensywne ukośne przegrody antywyboczeniowe i komory powietrzne kości ptasiej)."
+        ),
+    )
+    epiphysis_diaphysis_gradient: bool = Field(
+        default=False,
+        description=(
+            "Biomimetyczny gradient kości (Epifiza–Trzon): gęstsza gąbka beleczkowa przy nasadach/gniazdach "
+            "montażowych płynnie przechodząca w lekki, pneumatyczny trzon z przegrodami w środku rozpiętości."
+        ),
+    )
+    anisotropic_bending_expansion: bool = Field(
+        default=False,
+        description=(
+            "Kierunkowa ekspansja przekroju w płaszczyźnie działania głównego obciążenia (tworzy owalny / "
+            "dwuteowy profil o maksymalnym momencie bezwładności zginania zamiast izotropowego pogrubiania)."
+        ),
+    )
+    # --- Zaawansowana Organiczność & Bionika (1-6) ---
+    mattheck_bio_fillet: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description="Bio-Fillet / Root Flare Matthecka: adaptacyjne zaokrąglenia węzłów sterowane naprężeniami (redukcja Kt).",
+    )
+    multiscale_hierarchy: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description="Hierarchia wieloskalowa 2-poziomowa: makro-łuki nośne + mezo-żebra/pory wtórne.",
+    )
+    stress_streamline_ribs: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description="Ciągłe żebra/ścięgna prowadzone wzdłuż linii naprężeń głównych (Nervi / kolagen).",
+    )
+    organic_warp_strength: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description="Organiczny Domain Warping 3D & tropizm wzrostu łamiący matematyczną powtarzalność.",
+    )
+    bionic_fenestration: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description="Bioniczne fenestracje (okna w strefach niskich naprężeń z pogrubionym rantem wzmacniającym).",
+    )
+    tensegrity_dual_material: bool = Field(
+        default=False,
+        description="Tryb dwumateriałowy Mięsień+Kość (Tensegrity): sztywny szkielet ściskany + elastyczne ścięgna rozciągane (osobne STL).",
+    )
+    # --- Kompozyt Powłoka + Rdzeń & Zbrojenie Piany ---
+    core_fill_material: str = Field(
+        default="same",
+        description=(
+            "Materiał wypełnienia rdzenia w kompozycie powłoka+rdzeń ('same' = jak materiał zewnętrzny, "
+            "lub np. 'pu_foam_structural', 'pu_foam_cf_reinforced', 'al_foam_closed_cell', 'cmf_steel_foam', 'graphene_aerogel_foam')."
+        ),
+    )
+    foam_fiber_reinforcement: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description="Intensywność zbrojenia włóknami kierunkowymi (CF/GF/CNT) wewnątrz struktur pianowych (0..1).",
     )
     wall_perimeters: Optional[int] = Field(
         default=None,
@@ -801,6 +931,46 @@ class BionicParameters(BaseModel):
             key = v.lower().strip().replace("-", "_").replace(" ", "_")
             return _INTERNAL_CORE_MODE_ALIASES.get(key, key)
         return v
+
+    @field_validator("core_expansion_mode", mode="before")
+    @classmethod
+    def _alias_core_expansion_mode(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            key = v.lower().strip().replace("-", "_").replace(" ", "_")
+            aliases = {
+                "adaptive": "stress_adaptive",
+                "adaptacyjna": "stress_adaptive",
+                "stress": "stress_adaptive",
+                "naprezenia": "stress_adaptive",
+                "naprężenia": "stress_adaptive",
+                "wolff": "stress_adaptive",
+                "uniform": "uniform",
+                "rownomierna": "uniform",
+                "równomierna": "uniform",
+                "equal": "uniform",
+                "iso_mass": "iso_mass",
+                "isomass": "iso_mass",
+                "izomasowa": "iso_mass",
+                "stala_masa": "iso_mass",
+                "stała_masa": "iso_mass",
+                "constant_mass": "iso_mass",
+            }
+            return aliases.get(key, key)
+        return v
+
+    @field_validator("internal_core_modes_mix", mode="before")
+    @classmethod
+    def _clean_internal_core_modes_mix(cls, v: Any) -> List[str]:
+        if not isinstance(v, (list, tuple)):
+            return []
+        valid = set(BASE_INTERNAL_CORE_MODES)
+        out: List[str] = []
+        for item in v:
+            key = str(item).lower().strip().replace("-", "_").replace(" ", "_")
+            s = _INTERNAL_CORE_MODE_ALIASES.get(key, key)
+            if s in valid and s not in out:
+                out.append(s)
+        return out
 
     @field_validator("construction_mode", mode="before")
     @classmethod

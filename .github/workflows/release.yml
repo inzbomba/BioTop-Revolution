@@ -80,7 +80,19 @@ jobs:
         run: |
           chmod +x packaging/linux/build_deb.sh install_mac_linux.sh uninstall_mac_linux.sh start_mac_linux.sh
           ./packaging/linux/build_deb.sh dist
-          tar -C . --exclude='.git' --exclude='dist' --exclude='workspace' --exclude='.venv' \
+          tar -C . \
+            --exclude='.git' \
+            --exclude='.github' \
+            --exclude='.agents' \
+            --exclude='.env' \
+            --exclude='.env.*' \
+            --exclude='dist' \
+            --exclude='workspace' \
+            --exclude='.venv' \
+            --exclude='venv' \
+            --exclude='.pytest_cache' \
+            --exclude='__pycache__' \
+            --exclude='*.webm' \
             -czf "dist/BioTopStudio-${{ needs.version.outputs.version }}-linux.tar.gz" .
       - uses: actions/upload-artifact@v4
         with:

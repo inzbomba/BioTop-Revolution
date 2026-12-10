@@ -80,7 +80,7 @@ _PRIMARY_LOAD_DIR_ENUM = [
 _MESH_QUALITY_ENUM = ["draft", "standard", "high", "ultra"]
 _DESIGN_SCOPE_ENUM = ["conceptual", "print_3d"]
 _PRINT_STRUCTURE_MODE_ENUM = ["auto", "solid_slicer", "bionic_infill", "hollow_shell", "formwork_fill"]
-_INTERNAL_CORE_MODE_ENUM = list(INTERNAL_CORE_MODES)
+_INTERNAL_CORE_MODE_ENUM = [*INTERNAL_CORE_MODES, "hybrid_mix"]
 
 PARAM_SCHEMA: Dict[str, Dict[str, Any]] = {
     "bounding_box_mm": {
@@ -239,6 +239,79 @@ PARAM_SCHEMA: Dict[str, Dict[str, Any]] = {
         "type": "enum",
         "values": _INTERNAL_CORE_MODE_ENUM,
         "description": "Internal core architecture (Conceptual & 3D Print bionic infill): auto, trabecular_bone, tpms_minimal, cellular_spinodoid, avian_pneumatic, hollow_shell, micro_truss, fgm_field, fractal_vascular, monolithic_solid",
+    },
+    "internal_core_expansion": {
+        "type": "float",
+        "min": 0.0,
+        "max": 1.0,
+        "precision": 2,
+        "description": "Internal core spatial expansion & sponginess (0=standard cross-section, 1=maximum aerated/spongy outward cross-section thickening)",
+    },
+    "core_expansion_mode": {
+        "type": "enum",
+        "values": ["stress_adaptive", "uniform", "iso_mass"],
+        "description": "Internal core expansion mode: stress_adaptive (thicken high-stress/buckling zones), uniform (uniform pneumatic inflation), iso_mass (constant-mass max bending inertia)",
+    },
+    "avian_core_reinforcement": {
+        "type": "float",
+        "min": 0.0,
+        "max": 1.0,
+        "precision": 2,
+        "description": "Avian pneumatic septa reinforcement strength inside the internal core (0=off, 1=strong bird-bone anti-buckling septa & air chambers)",
+    },
+    "epiphysis_diaphysis_gradient": {
+        "type": "bool",
+        "description": "Long-bone epiphysis-diaphysis density gradient: denser cancellous trabeculae near joints/anchors transitioning to an airy pneumatic shaft mid-span",
+    },
+    "anisotropic_bending_expansion": {
+        "type": "bool",
+        "description": "Directional cross-section expansion aligned to primary bending load plane (oval / I-beam cross-section for max bending inertia)",
+    },
+    "mattheck_bio_fillet": {
+        "type": "float",
+        "min": 0.0,
+        "max": 1.0,
+        "precision": 2,
+        "description": "Mattheck Bio-Fillet / Root Flare adaptive stress-driven smooth blending at joints (0..1)",
+    },
+    "multiscale_hierarchy": {
+        "type": "float",
+        "min": 0.0,
+        "max": 1.0,
+        "precision": 2,
+        "description": "2-level multiscale hierarchy (Macro arches + Meso secondary ribs) (0..1)",
+    },
+    "stress_streamline_ribs": {
+        "type": "float",
+        "min": 0.0,
+        "max": 1.0,
+        "precision": 2,
+        "description": "Continuous organic ribs/tendons traced along FEM principal stress streamlines (0..1)",
+    },
+    "organic_warp_strength": {
+        "type": "float",
+        "min": 0.0,
+        "max": 1.0,
+        "precision": 2,
+        "description": "Low-frequency 3D organic domain warping & growth tropism (0..1)",
+    },
+    "bionic_fenestration": {
+        "type": "float",
+        "min": 0.0,
+        "max": 1.0,
+        "precision": 2,
+        "description": "Bionic windows/fenestrations carved in low-stress zones with reinforced rims (0..1)",
+    },
+    "tensegrity_dual_material": {
+        "type": "bool",
+        "description": "Dual-material Muscle+Bone (Tensegrity) mode exporting rigid skeleton STL + flexible tendon STL",
+    },
+    "foam_fiber_reinforcement": {
+        "type": "float",
+        "min": 0.0,
+        "max": 1.0,
+        "precision": 2,
+        "description": "Directional fiber reinforcement density inside structural foam cores (0..1)",
     },
     "flat_base_cut": {
         "type": "bool",
@@ -1306,12 +1379,68 @@ def parse_local_studio_command(
             core_match = ("fgm_field", "ciągły gradient FGM", "continuous FGM field")
         elif re.search(r"\b(fractal[\s_]*vascular|fraktaln\w*\s+naczyn\w*)\b", c):
             core_match = ("fractal_vascular", "hierarchia fraktalno-naczyniowa", "fractal vascular core")
+        elif re.search(r"\b(pian\w*\s+zbrojon\w*|pian\w*\s+z\s+wlokn\w*|fiber[\s_]*reinforced[\s_]*foam|fiber[\s_]*foam)\b", c):
+            core_match = ("fiber_reinforced_foam", "piana zbrojona włóknami", "fiber-reinforced structural foam")
+        elif re.search(r"\b(pian\w*\s+(metaliczn\w*|strukturaln\w*|poliuretan\w*|pu|cmf|aluminiow\w*)|metal[\s_]*foam|structural[\s_]*foam)\b", c):
+            core_match = ("structural_foam", "piana strukturalna / metaliczna", "structural / metal foam")
         elif re.search(r"\b(lit\w*\s+monolit\w*|lit\w*\s+beton\w*|lit\w*\s+zelbet\w*|lit\w*\s+metal\w*|monolithic[\s_]*solid)\b", c):
             core_match = ("monolithic_solid", "lity monolit (bez szalunku w koncepcyjnym)", "solid monolith")
         if core_match is not None:
             cm_val, cm_pl, cm_en = core_match
             params["internal_core_mode"] = cm_val
             labels.append(f"struktura wnętrza: {cm_pl}" if not is_en else f"internal core: {cm_en}")
+
+        # internal_core_expansion & avian_core_reinforcement & core_expansion_mode
+        if re.search(r"\b(ekspansj\w*\s+(struktur\w*|rdzeni\w*|wewnetrz\w*)|gabczast\w*|napowietrz\w*|pneumatyczn\w*\s+pogrub\w*|pogrub\w*\s+przez\s+(struktur\w*|rdzen\w*)|core[\s_]*expansion|spongy\s+expansion|aerated\s+core)\b", c):
+            m_pct = re.search(r"(\d{1,3})\s*%", c)
+            exp_val = round(min(1.0, max(0.0, int(m_pct.group(1)) / 100.0)), 2) if m_pct else 0.55
+            params["internal_core_expansion"] = exp_val
+            labels.append(
+                f"ekspansja struktur wewnętrznych: {int(round(exp_val * 100))}%"
+                if not is_en
+                else f"internal core expansion: {int(round(exp_val * 100))}%"
+            )
+        if re.search(r"\b(izomasow\w*|iso[\s_]*mass|stal\w*\s+mas\w*)\b", c):
+            params["core_expansion_mode"] = "iso_mass"
+            labels.append("tryb ekspansji: izomasowa" if not is_en else "expansion mode: iso-mass")
+        elif re.search(r"\b(rownomiern\w*\s+ekspansj\w*|uniform\s+expansion)\b", c):
+            params["core_expansion_mode"] = "uniform"
+            labels.append("tryb ekspansji: równomierna" if not is_en else "expansion mode: uniform")
+        if re.search(r"\b(wzmocn\w*\s+ptasi\w*|rol\w*\s+ptasi\w*|przegrod\w*\s+ptasi\w*|avian[\s_]*reinf\w*)\b", c):
+            m_apct = re.search(r"(\d{1,3})\s*%", c)
+            av_val = round(min(1.0, max(0.0, int(m_apct.group(1)) / 100.0)), 2) if m_apct else 0.65
+            params["avian_core_reinforcement"] = av_val
+            labels.append(
+                f"wzmocnienie ptasim rdzeniem: {int(round(av_val * 100))}%"
+                if not is_en
+                else f"avian core reinforcement: {int(round(av_val * 100))}%"
+            )
+        if re.search(r"\b(epifiz\w*|trzon\w*\s+kosc\w*|nasad\w*\s+kosc\w*|epiphysis|diaphysis)\b", c):
+            val_epi = False if polarity is False else True
+            params["epiphysis_diaphysis_gradient"] = val_epi
+            labels.append("gradient Epifiza–Trzon" if not is_en else "epiphysis-diaphysis gradient")
+        if re.search(r"\b(kierunkow\w*\s+ekspansj\w*|anizotropow\w*\s+ekspansj\w*|przekroj\w*\s+(owaln\w*|dwuteow\w*)|anisotropic\s+expansion|bending\s+oval)\b", c):
+            val_aniso = False if polarity is False else True
+            params["anisotropic_bending_expansion"] = val_aniso
+            labels.append("kierunkowa ekspansja zginania (owal/dwuteownik)" if not is_en else "anisotropic bending expansion")
+        if re.search(r"\b(bio[\s_-]*fillet|root[\s_-]*flare|mattheck\w*\s+wezl\w*|zaokraglen\w*\s+wezl\w*)\b", c):
+            params["mattheck_bio_fillet"] = 0.0 if polarity is False else 0.7
+            labels.append("Bio-Fillet Matthecka" if not is_en else "Mattheck Bio-Fillet")
+        if re.search(r"\b(wieloskalow\w*|multiscale|makro[\s+]*mezo)\b", c):
+            params["multiscale_hierarchy"] = 0.0 if polarity is False else 0.65
+            labels.append("hierarchia wieloskalowa" if not is_en else "multiscale hierarchy")
+        if re.search(r"\b(lin\w*\s+sil\w*|streamline\w*|zebr\w*\s+nerv\w*|sciegn\w*\s+sil\w*)\b", c):
+            params["stress_streamline_ribs"] = 0.0 if polarity is False else 0.65
+            labels.append("żebra po liniach sił głównych" if not is_en else "principal stress streamline ribs")
+        if re.search(r"\b(domain[\s_-]*warp\w*|tropizm\w*|organiczn\w*\s+skret\w*|organic[\s_-]*warp\w*)\b", c):
+            params["organic_warp_strength"] = 0.0 if polarity is False else 0.55
+            labels.append("organiczny domain warping & tropizm" if not is_en else "organic domain warp & tropism")
+        if re.search(r"\b(fenestracj\w*|bioniczn\w*\s+okn\w*|okn\w*\s+z\s+rant\w*|fenestration)\b", c):
+            params["bionic_fenestration"] = 0.0 if polarity is False else 0.6
+            labels.append("bioniczne fenestracje (okna z rantem)" if not is_en else "bionic fenestrations")
+        if re.search(r"\b(tensegrity|miesien\s*\+\s*kosc|dwumaterialow\w*|dual[\s_-]*material)\b", c):
+            params["tensegrity_dual_material"] = False if polarity is False else True
+            labels.append("dwumateriałowy Mięsień+Kość (Tensegrity)" if not is_en else "dual-material Muscle+Bone (Tensegrity)")
 
         # design scope
         if _SCOPE_CONTEXT_RE.search(c):

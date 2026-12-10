@@ -187,6 +187,13 @@
             Opisz obiekt, funkcję lub metaforę natury i matematyki — AI automatycznie dobierze autofuzję strategii oraz komplet parametrów.
           </div>
 
+          <div id="wizStep1QuickBar" class="wiz-step1-quick-bar">
+            <select id="wizStep1ProviderSelect" class="wiz-mini-select" title="Silnik AI"></select>
+            <button type="button" id="btnWizScopeConcept" class="wiz-mini-pill active" data-wiz-scope="conceptual" title="Tryb Koncepcyjny (bez limitów produkcji)">🌌 Koncept</button>
+            <button type="button" id="btnWizScopePrint3d" class="wiz-mini-pill" data-wiz-scope="print_3d" title="Tryb Druku 3D (DfAM)">🖨️ Druk 3D</button>
+            <button type="button" id="btnWizAddRef" class="wiz-mini-pill" title="Dodaj zdjęcie lub wideo referencyjne">📷 Referencja <span id="wizRefCountBadge"></span></button>
+          </div>
+
           <div>
             <textarea id="aiPromptInput" rows="3" placeholder="Wpisz dowolny przedmiot lub konstrukcję (Ctrl+Enter aby wygenerować), np.:&#10;• Rzeźbiarski wazon kielichowy łączący spiralę Nautilusa i Gyroid TPMS&#10;• Geometryczna podstawka z kratownicy Voronoi do druku 3D z PETG&#10;• Organiczna lampka / osłona stołowa o płynnych żebrach koralowca"></textarea>
           </div>
@@ -284,6 +291,14 @@
             <span class="status-pill" id="aiDecisionsStatusPill">Auto</span>
           </div>
 
+          <div id="wizStep2PromptBanner" class="wiz-prompt-banner" style="display:none;">
+            <span id="wizStep2PromptQuote" class="wiz-prompt-quote"></span>
+            <button type="button" id="btnWizEditPrompt" class="btn btn-sm">✏️ Zmień</button>
+          </div>
+          <div id="wizStep2LoadingRow" class="wiz-loading-row" style="display:none;">
+            ⏳ Analizuję prompt i dobieram strategie natury...
+          </div>
+
           <div class="fusion-header-row">
             <span id="aiBalanceLabel" class="ai-balance-label">Organiczność · Matematyka</span>
             <button type="button" class="btn btn-sm" onclick="switchTab('tabBionic')">🎛️ Edytuj w Bionice</button>
@@ -291,6 +306,16 @@
 
           <div id="strategyFusionBar" class="strategy-fusion-bar" aria-label="Proporcje autofuzji strategii natury"></div>
           <div id="strategyFusionPills" class="strategy-fusion-pills"></div>
+
+          <div id="wizStep2QuickTools" class="wiz-step2-quick-tools">
+            <div class="wiz-preset-row">
+              <button type="button" class="wiz-mini-pill" data-wiz-preset="organic">🌿 Organiczne</button>
+              <button type="button" class="wiz-mini-pill" data-wiz-preset="hybrid">⚖️ Hybryda 50/50</button>
+              <button type="button" class="wiz-mini-pill" data-wiz-preset="math">🔷 Matematyczne</button>
+              <button type="button" class="wiz-mini-pill" data-wiz-preset="openwork">🪶 Ażurowe</button>
+            </div>
+            <div id="wizStrategyChipPicker" class="wiz-strategy-chip-picker"></div>
+          </div>
 
           <div id="aiDecisionParamChips" class="ai-decision-param-chips"></div>
           <div id="aiDecisionRationale" class="ai-decision-rationale"></div>
@@ -320,6 +345,27 @@
                   <label for="ovSfRange">Wsp. bezpieczeństwa (SF): <strong id="ovSfVal">2.0</strong></label>
                   <input type="range" id="ovSfRange" min="1.0" max="5.0" step="0.1" value="2.0" />
                 </div>
+                <div style="grid-column: 1 / -1;">
+                  <label for="ovCoreModeSelect">Struktura wewnętrzna (rdzeń):</label>
+                  <select id="ovCoreModeSelect">
+                    <option value="auto">🌟 Auto (Wg wzorca)</option>
+                    <option value="hybrid_mix">☑️ Własny Miks Struktur</option>
+                    <option value="trabecular_bone">🦴 Rdzeń kostny (Wolff)</option>
+                    <option value="tpms_minimal">🌀 TPMS (Gyroid / Schwarz)</option>
+                    <option value="cellular_spinodoid">🫧 Spinodoid &amp; Voronoi</option>
+                    <option value="avian_pneumatic">🪶 Rdzeń ptasi z przegrodami</option>
+                    <option value="hollow_shell">⭕ Pusta powłoka / rura</option>
+                    <option value="micro_truss">🔺 Mikrokratownica (Octet)</option>
+                    <option value="fgm_field">🧬 Gradient FGM</option>
+                    <option value="fractal_vascular">🌿 Naczynia Murraya</option>
+                    <option value="monolithic_solid">🪨 Lity monolit</option>
+                  </select>
+                </div>
+              </div>
+              <div class="ov-dims-row">
+                <div><label for="ovDimX">X [mm]</label><input type="number" id="ovDimX" min="20" max="20000" step="5" value="150" /></div>
+                <div><label for="ovDimY">Y [mm]</label><input type="number" id="ovDimY" min="20" max="20000" step="5" value="100" /></div>
+                <div><label for="ovDimZ">Z [mm]</label><input type="number" id="ovDimZ" min="20" max="20000" step="5" value="62" /></div>
               </div>
               <div class="ov-weights-title">Proporcje autofuzji strategii natury:</div>
               <div id="ovStrategySliders" class="ov-strategy-sliders"></div>
@@ -332,6 +378,52 @@
           <div class="decisions-actions-row">
             <button type="button" id="btnCardAutoGenerate" class="btn btn-primary btn-sm" style="flex:1; justify-content:center;">🚀 Generuj z tym planem</button>
             <button type="button" id="btnSaveRecipe" class="btn btn-sm">💾 Zapisz recepturę</button>
+          </div>
+        </div>
+
+        <div id="wizardStep3Card" class="card wizard-step3-card" style="display:none;">
+          <div class="card-title">
+            <span id="wizStep3Title">🛠️ Krok 3: Model 3D &amp; Celowane Poprawki</span>
+            <span class="status-pill" id="wizStep3VersionBadge">Brak wersji</span>
+          </div>
+          <div id="wizStep3MetricsGrid" class="wiz-step3-metrics">
+            <div class="wiz-step3-metric"><span>SF</span><strong id="wizMetSf">-</strong></div>
+            <div class="wiz-step3-metric"><span>Masa</span><strong id="wizMetMass">-</strong></div>
+            <div class="wiz-step3-metric"><span>Rdzeń</span><strong id="wizMetCore">-</strong></div>
+            <div class="wiz-step3-metric"><span>Indeks Kości</span><strong id="wizMetBoneIdx">-</strong></div>
+          </div>
+          <div class="decisions-actions-row" style="flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" onclick="toggleXrayMode()" data-i18n="btnQuickXray">🦴 Podgląd RTG</button>
+            <button type="button" class="btn btn-sm" onclick="toggleCtScan()" data-i18n="btnQuickCt">🔬 Skan CT</button>
+            <button type="button" id="btnWizRunCritique" class="btn btn-sm api-only-control">🧐 Krytyk 3D</button>
+          </div>
+          <div id="wizStep3Summary" class="prompt-hero-subtitle">
+            Sprawdź wynik w widoku 3D, a następnie użyj szybkiego chipa lub opisz poprawkę bez zaczynania od zera.
+          </div>
+          <div class="wiz-step3-refine-row">
+            <input type="text" id="wizStep3RefineInput" placeholder="Opisz poprawkę modelu (Enter)..." />
+            <button type="button" id="btnWizApplyRefine" class="btn btn-primary btn-sm">✨ Popraw</button>
+          </div>
+          <div id="wizStep3QuickChips" class="refine-quick-chips"></div>
+          <div class="decisions-actions-row" style="flex-wrap:wrap;">
+            <button type="button" id="btnWizRevertVer" class="btn btn-sm" disabled>↩️ Cofnij</button>
+            <button type="button" id="btnWizCompareVer" class="btn btn-sm" disabled>📊 Porównaj</button>
+            <button type="button" id="btnWizOpenRefineDock" class="btn btn-sm">🛠️ Pasek na scenie</button>
+          </div>
+          <div class="wiz-step3-export-row">
+            <a class="btn btn-sm" href="/api/download/stl">⬇️ STL</a>
+            <a class="btn btn-sm" href="/api/download/step">⬇️ STEP</a>
+            <button type="button" class="btn btn-primary btn-sm" onclick="saveCurrentProject()">💾 Zapisz</button>
+            <button type="button" id="btnWizStartNew" class="btn btn-sm">✨ Nowy od zera</button>
+          </div>
+        </div>
+
+        <div id="wizardStepNavBar" class="wizard-step-nav-bar" style="display:none;">
+          <div id="wizardStepHint" class="wizard-step-hint">Krok 1/3: Opisz co chcesz stworzyć.</div>
+          <div class="wizard-step-nav-btns">
+            <button type="button" id="btnWizPrev" class="btn btn-sm" style="display:none;">← Wstecz</button>
+            <button type="button" id="btnWizNext" class="btn btn-primary btn-sm">Dalej: 2. Strategie &amp; AI →</button>
+            <button type="button" id="btnWizSkipToStep3" class="btn btn-sm" style="display:none;">Podgląd 3D →</button>
           </div>
         </div>
 
@@ -740,6 +832,7 @@
             <label for="conceptualCoreSelect" data-i18n="conceptualCoreLbl">Struktura Wewnętrzna (Architektura Rdzenia):</label>
             <select id="conceptualCoreSelect" onchange="setInternalCoreMode(this.value)">
               <option value="auto">🌟 Auto (Wg wzorca bionicznego i konstrukcji)</option>
+              <option value="hybrid_mix">☑️ Własny Miks Struktur (Zaznaczone ☑)</option>
               <option value="trabecular_bone">🦴 Rdzeń kostny / beleczkowy (kora + Wolffa)</option>
               <option value="tpms_minimal">🌀 Powierzchnie minimalne TPMS (Gyroid/Schwarz/Neovius)</option>
               <option value="cellular_spinodoid">🫧 Spinodoid &amp; Piana Voronoi 3D</option>
@@ -748,11 +841,103 @@
               <option value="micro_truss">🔺 Mikrokratownice strukturalne (Octet / Auxetic)</option>
               <option value="fgm_field">🧬 Ciągły gradient funkcjonalny (FGM)</option>
               <option value="fractal_vascular">🌿 Hierarchia fraktalno-naczyniowa (Murray)</option>
+              <option value="structural_foam">🧽 Piana strukturalna / metaliczna (PU / Alporas / CMF)</option>
+              <option value="fiber_reinforced_foam">🧵 Piana zbrojona włóknami (CF / GF / CNT)</option>
               <option value="monolithic_solid">🪨 Lity monolit (beton, żelbet, metal — bez szalunku)</option>
             </select>
             <div id="conceptualCoreHint" style="font-size:0.72rem; color:var(--text-soft); line-height:1.38;">
               Wybierz architekturę wnętrza: tryb koncepcyjny nie nakłada limitów dyszy, otworów drenażowych ani szalunków.
             </div>
+            <div id="coreExpansionBox" style="display:flex; flex-direction:column; gap:6px; margin-top:4px; padding:7px 8px; border-radius:8px; background:rgba(56,189,248,0.06); border:1px solid rgba(56,189,248,0.20);">
+              <div>
+                <label><span>🫧 Ekspansja Struktur Wewnętrznych (Gąbczastość)</span><span id="valCoreExpansion" class="val-badge">0%</span></label>
+                <input type="range" id="rngCoreExpansion" min="0" max="1" step="0.05" value="0" oninput="onCoreExpansionInput()" onchange="scheduleRebuild()" />
+              </div>
+              <div style="display:flex; flex-direction:column; gap:3px;">
+                <label for="coreExpansionMode" style="font-size:0.72rem;">Tryb Ekspansji Rdzenia:</label>
+                <select id="coreExpansionMode" onchange="scheduleRebuild()">
+                  <option value="stress_adaptive" selected>🎯 Adaptacyjna MES (Naprężenia + ochrona gniazd)</option>
+                  <option value="iso_mass">⚖️ Izomasowa (Stała masa, maks. moment bezwładności)</option>
+                  <option value="uniform">🫧 Równomierna (Pełne pogrubienie pneumatyczne)</option>
+                </select>
+              </div>
+              <div>
+                <label><span>🪶 Wzmocnienie Ptasim Rdzeniem (Przegrody)</span><span id="valAvianReinforcement" class="val-badge">0%</span></label>
+                <input type="range" id="rngAvianReinforcement" min="0" max="1" step="0.05" value="0" oninput="onAvianReinforcementInput()" onchange="scheduleRebuild()" />
+              </div>
+              <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer; font-size:0.72rem;">
+                <input type="checkbox" id="chkEpiphysisGradient" onchange="scheduleRebuild()" /> 🦴 Gradient Epifiza–Trzon (gęste nasady → pneumatyczny trzon)
+              </label>
+              <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer; font-size:0.72rem;">
+                <input type="checkbox" id="chkAnisoExpansion" onchange="scheduleRebuild()" /> 📐 Kierunkowa ekspansja zginania (przekrój owalny / dwuteowy)
+              </label>
+              <div style="display:flex; flex-direction:column; gap:3px; margin-top:2px; padding-top:5px; border-top:1px dashed rgba(56,189,248,0.22);">
+                <label for="coreFillMaterialSelect" style="font-size:0.72rem;">🧪 Kompozyt Powłoka + Rdzeń (np. Metal na zewnątrz + Piana w środku):</label>
+                <select id="coreFillMaterialSelect" onchange="onCoreFillMaterialChanged()">
+                  <option value="same" selected>Ten sam co powłoka zewnętrzna (monomateriał)</option>
+                  <optgroup label="🏭 Istniejące piany &amp; rdzenie (Przemysł)">
+                    <option value="pu_foam_structural">🧽 Piana poliuretanowa konstrukcyjna PU (240 kg/m³)</option>
+                    <option value="pu_foam_cf_reinforced">🧵 Piana PU zbrojona włóknem CF/GF (360 kg/m³)</option>
+                    <option value="syntactic_foam_epoxy">🫧 Piana syntaktyczna epoksydowa (mikrosfery szklane)</option>
+                    <option value="al_foam_closed_cell">⚙️ Piana aluminiowa zamkniętokomórkowa (Alporas)</option>
+                    <option value="epoxy_resin">🧪 Żywica epoksydowa konstrukcyjna</option>
+                    <option value="tpu">💪 Elastomer TPU 95A (tłumienie drgań)</option>
+                  </optgroup>
+                  <optgroup label="🚀 MATERIAŁY PRZYSZŁOŚCI (Koncepcyjne / Future Tech)">
+                    <option value="cmf_steel_foam">🚀 Piana Metaliczna CMF (Stalowe sfery • Przyszłość)</option>
+                    <option value="cmf_titanium_foam">🚀 Piana Metaliczna Tytanowa Ti-CMF (Przyszłość)</option>
+                    <option value="graphene_aerogel_foam">🚀 Piana Grafenowo-Aerożelowa / CNT (Przyszłość)</option>
+                    <option value="niti_shape_memory_foam">🚀 Piana Metamateriałowa NiTi — Pamięć Kształtu (Przyszłość)</option>
+                    <option value="bulk_metallic_glass">🚀 Szkło Metaliczne BMG / Vitreloy (Przyszłość)</option>
+                    <option value="cnt_buckypaper_composite">🚀 Kompozyt z Nanorurek Węglowych CNT (Przyszłość)</option>
+                    <option value="spider_silk_biocomposite">🚀 Syntetyczny Jedwab Pająka + Chityna (Przyszłość)</option>
+                    <option value="self_healing_bionic_ceramic">🚀 Samonaprawialna Ceramika Nacre / MAX-Phase (Przyszłość)</option>
+                    <option value="auxetic_metamaterial_alloy">🚀 Stop Metamateriałowy Auksetyczny ν&lt;0 (Przyszłość)</option>
+                  </optgroup>
+                </select>
+                <div id="coreFillFutureBadge" style="display:none; font-size:0.69rem; font-weight:700; color:#c084fc; background:rgba(168,85,247,0.14); border:1px solid rgba(168,85,247,0.38); border-radius:6px; padding:3px 7px;">
+                  🚀 MATERIAŁ PRZYSZŁOŚCI (KONCEPCYJNY) — rdzeń z technologii przyszłości (TRL 2–5)
+                </div>
+              </div>
+              <div>
+                <label><span>🧵 Zbrojenie Włóknami w Pianie (CF/GF/CNT)</span><span id="valFoamFiber" class="val-badge">0%</span></label>
+                <input type="range" id="rngFoamFiber" min="0" max="1" step="0.05" value="0" oninput="valFoamFiber.innerText=Math.round(this.value*100)+'%'" onchange="scheduleRebuild()" />
+              </div>
+            </div>
+
+            <details id="bionicAdvancedPanel" style="margin-top:4px; padding:7px 8px; border-radius:8px; background:rgba(16,185,129,0.06); border:1px solid rgba(16,185,129,0.22);">
+              <summary style="cursor:pointer; font-size:0.74rem; font-weight:700; color:#34d399;">🌿 Organiczność &amp; Zaawansowana Bionika (1–6)</summary>
+              <div style="display:flex; flex-direction:column; gap:6px; margin-top:8px;">
+                <div>
+                  <label><span>1. 🌿 Bio-Fillet Matthecka (Węzły / Root Flare)</span><span id="valBioFillet" class="val-badge">0%</span></label>
+                  <input type="range" id="rngBioFillet" min="0" max="1" step="0.05" value="0" oninput="valBioFillet.innerText=Math.round(this.value*100)+'%'" onchange="scheduleRebuild()" />
+                </div>
+                <div>
+                  <label><span>2. 🧬 Hierarchia Wieloskalowa (Makro + Mezo)</span><span id="valMultiscale" class="val-badge">0%</span></label>
+                  <input type="range" id="rngMultiscale" min="0" max="1" step="0.05" value="0" oninput="valMultiscale.innerText=Math.round(this.value*100)+'%'" onchange="scheduleRebuild()" />
+                </div>
+                <div>
+                  <label><span>3. ⚡ Żebra po Liniach Sił Głównych (Nervi)</span><span id="valStreamlineRibs" class="val-badge">0%</span></label>
+                  <input type="range" id="rngStreamlineRibs" min="0" max="1" step="0.05" value="0" oninput="valStreamlineRibs.innerText=Math.round(this.value*100)+'%'" onchange="scheduleRebuild()" />
+                </div>
+                <div>
+                  <label><span>4. 🌊 Organiczny Domain Warping &amp; Tropizm</span><span id="valOrganicWarp" class="val-badge">0%</span></label>
+                  <input type="range" id="rngOrganicWarp" min="0" max="1" step="0.05" value="0" oninput="valOrganicWarp.innerText=Math.round(this.value*100)+'%'" onchange="scheduleRebuild()" />
+                </div>
+                <div>
+                  <label><span>5. 🪟 Bioniczne Fenestracje (Okna z Rantem)</span><span id="valFenestration" class="val-badge">0%</span></label>
+                  <input type="range" id="rngFenestration" min="0" max="1" step="0.05" value="0" oninput="valFenestration.innerText=Math.round(this.value*100)+'%'" onchange="scheduleRebuild()" />
+                </div>
+                <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer; font-size:0.72rem;">
+                  <input type="checkbox" id="chkTensegrityDual" onchange="scheduleRebuild()" /> 6. 🦴💪 Dwumateriałowy Mięsień+Kość (Tensegrity 2× STL)
+                </label>
+                <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:2px;">
+                  <button type="button" class="btn btn-sm" style="flex:1; border-color:#34d399; color:#34d399;" onclick="activateOrganicBionicPreset()">🌿 Pełna Organiczność</button>
+                  <button type="button" class="btn btn-sm" style="flex:1; border-color:#f59e0b; color:#fbbf24;" onclick="activateMetalFoamCompositePreset()">🛡️ Metal + Piana CMF</button>
+                </div>
+                <a id="btnDownloadTensegrityZip" href="/api/download/tensegrity_zip" class="btn btn-sm" style="display:none; text-align:center; border-color:#a855f7; color:#c084fc;" download>📦 Pobierz 2× STL (Kość + Ścięgna TPU)</a>
+              </div>
+            </details>
           </div>
           <div>
             <label><span>Swoboda Przestrzenna 3D (Poza Obrysem)</span><span id="valSpatial" class="val-badge">0%</span></label>
@@ -765,13 +950,14 @@
           <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer; font-size:0.74rem;">
             <input type="checkbox" id="chkAutoOptByChar" checked /> Auto-dobierz metodę MES do charakteru
           </label>
-          <div style="display:flex; gap:6px;">
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
             <button type="button" class="btn-auto-supreme" style="flex:1;" onclick="activateAutoSupremeStrategy()">🌟 Auto-Fuzja Strategii</button>
             <button type="button" class="btn btn-sm" style="border-color:#a855f7; color:var(--purple-text);" onclick="activateHyperSpatialMode()">🌌 Hiper-3D</button>
+            <button type="button" class="btn btn-sm" style="border-color:#38bdf8; color:#38bdf8;" onclick="activateAvianPneumaticPreset()" title="Pneumatyczna kość ptasia: ekspansja izomasowa + przegrody antywyboczeniowe">🪶 Ptasia Kość</button>
           </div>
 
           <details style="margin-top:4px;">
-            <summary style="cursor:pointer; font-size:0.74rem; font-weight:700; color:var(--text-soft);">☑️ Zaawansowany miks strefowy (Prawa MES / Formy / Wzory)</summary>
+            <summary style="cursor:pointer; font-size:0.74rem; font-weight:700; color:var(--text-soft);">☑️ Zaawansowany miks strefowy (Prawa MES / Formy / Wzory / Struktury Wewn.)</summary>
             <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
               <div class="bio-mix-panel">
                 <div class="bio-mix-header">
@@ -823,6 +1009,25 @@
                   <label class="bio-mix-chip"><input type="checkbox" class="chk-bio-mix" data-pattern="schwarz_d" onchange="onMixCheckboxesChanged(this)" /><span>💎 Schwarz-D</span></label>
                   <label class="bio-mix-chip"><input type="checkbox" class="chk-bio-mix" data-pattern="spinodoid" onchange="onMixCheckboxesChanged(this)" /><span>〰️ Spinodoid</span></label>
                   <label class="bio-mix-chip"><input type="checkbox" class="chk-bio-mix" data-pattern="auxetic" onchange="onMixCheckboxesChanged(this)" /><span>✴️ Auksetyk</span></label>
+                </div>
+              </div>
+              <div class="bio-mix-panel">
+                <div class="bio-mix-header">
+                  <span>Struktury wewnętrzne <span class="core-mix-count">(0)</span></span>
+                  <button type="button" class="bio-mix-clear" onclick="clearCoreMixCheckboxes()">Wyczyść</button>
+                </div>
+                <div class="bio-mix-grid">
+                  <label class="bio-mix-chip"><input type="checkbox" class="chk-core-mix" data-core="trabecular_bone" onchange="onCoreMixCheckboxesChanged(this)" /><span>🦴 Rdzeń kostny</span></label>
+                  <label class="bio-mix-chip"><input type="checkbox" class="chk-core-mix" data-core="tpms_minimal" onchange="onCoreMixCheckboxesChanged(this)" /><span>🌀 TPMS</span></label>
+                  <label class="bio-mix-chip"><input type="checkbox" class="chk-core-mix" data-core="cellular_spinodoid" onchange="onCoreMixCheckboxesChanged(this)" /><span>🫧 Spinodoid/Voronoi</span></label>
+                  <label class="bio-mix-chip"><input type="checkbox" class="chk-core-mix" data-core="avian_pneumatic" onchange="onCoreMixCheckboxesChanged(this)" /><span>🪶 Ptasi/Przegrody</span></label>
+                  <label class="bio-mix-chip"><input type="checkbox" class="chk-core-mix" data-core="hollow_shell" onchange="onCoreMixCheckboxesChanged(this)" /><span>⭕ Pusta powłoka</span></label>
+                  <label class="bio-mix-chip"><input type="checkbox" class="chk-core-mix" data-core="micro_truss" onchange="onCoreMixCheckboxesChanged(this)" /><span>🔺 Mikrokratownica</span></label>
+                  <label class="bio-mix-chip"><input type="checkbox" class="chk-core-mix" data-core="fgm_field" onchange="onCoreMixCheckboxesChanged(this)" /><span>🧬 Gradient FGM</span></label>
+                  <label class="bio-mix-chip"><input type="checkbox" class="chk-core-mix" data-core="fractal_vascular" onchange="onCoreMixCheckboxesChanged(this)" /><span>🌿 Naczynia Murraya</span></label>
+                  <label class="bio-mix-chip"><input type="checkbox" class="chk-core-mix" data-core="structural_foam" onchange="onCoreMixCheckboxesChanged(this)" /><span>🧽 Piana / CMF</span></label>
+                  <label class="bio-mix-chip"><input type="checkbox" class="chk-core-mix" data-core="fiber_reinforced_foam" onchange="onCoreMixCheckboxesChanged(this)" /><span>🧵 Piana zbrojona</span></label>
+                  <label class="bio-mix-chip"><input type="checkbox" class="chk-core-mix" data-core="monolithic_solid" onchange="onCoreMixCheckboxesChanged(this)" /><span>🪨 Monolit</span></label>
                 </div>
               </div>
             </div>
@@ -1036,6 +1241,7 @@
               <label for="printInfillCoreSelect" data-i18n="printInfillCoreLbl">Struktura wypełnienia w STL (zamiast kratki slicera):</label>
               <select id="printInfillCoreSelect" onchange="setInternalCoreMode(this.value)">
                 <option value="auto">🌟 Auto (Wg wzorca bionicznego)</option>
+                <option value="hybrid_mix">☑️ Własny Miks Struktur (Zaznaczone ☑)</option>
                 <option value="trabecular_bone">🦴 Rdzeń kostny (Wolff)</option>
                 <option value="tpms_minimal">🌀 TPMS (Gyroid / Schwarz / Neovius)</option>
                 <option value="cellular_spinodoid">🫧 Spinodoid &amp; Piana Voronoi 3D</option>
@@ -1043,6 +1249,8 @@
                 <option value="micro_truss">🔺 Mikrokratownice (Octet / Auxetic)</option>
                 <option value="fgm_field">🧬 Gradient FGM wg naprężeń MES</option>
                 <option value="fractal_vascular">🌿 Rdzeń + kanały naczyniowe Murraya</option>
+                <option value="structural_foam">🧽 Piana strukturalna / metaliczna (PU / CMF)</option>
+                <option value="fiber_reinforced_foam">🧵 Piana zbrojona włóknami (CF / GF / CNT)</option>
               </select>
               <div id="printInfillCoreHint" style="font-size:0.71rem; color:var(--muted); line-height:1.35;">
                 Wypala wybraną strukturę wprost w STL pod grubość dyszy, zamiast losowego wypełnienia slicera.
@@ -1643,17 +1851,21 @@
             <button type="button" class="btn-reasoning-toggle" id="btnToggleReasoning" onclick="toggleReasoningBox()" title="Zwiń / Rozwiń opis inżynierski" aria-expanded="false">▾</button>
             <div class="reasoning-box collapsed" id="aiReasoningBox">Ładowanie modelu 3D...</div>
           </div>
-          <div class="legend-box">
-            <div id="stressLegendWrap">
-              <div><strong>Naprężenia Von Misesa (MES)</strong></div>
-              <div class="stress-bar" id="stressGradBar" style="display:block;"></div>
-              <div style="display:flex; justify-content:space-between; font-size:0.66rem; color:var(--muted);">
-                <span>0 MPa</span><span id="stressMaxLbl">Max</span>
+          <div class="legend-box" id="legendBox">
+            <button type="button" class="btn-legend-toggle" id="btnToggleLegend" onclick="toggleLegendBox()" title="Zwiń / Rozwiń legendę" aria-expanded="true">▾</button>
+            <span class="legend-collapsed-pill" id="legendCollapsedLabel" onclick="toggleLegendBox()">Legenda</span>
+            <div class="legend-body" id="legendBody">
+              <div id="stressLegendWrap">
+                <div><strong>Naprężenia Von Misesa (MES)</strong></div>
+                <div class="stress-bar" id="stressGradBar" style="display:block;"></div>
+                <div style="display:flex; justify-content:space-between; font-size:0.66rem; color:var(--muted);">
+                  <span>0 MPa</span><span id="stressMaxLbl">Max</span>
+                </div>
               </div>
+              <div><span class="dot" style="background:#10b981;"></span>Podpora / Uchwyt</div>
+              <div><span class="dot" style="background:#06b6d4;"></span>Styk z podłożem</div>
+              <div><span class="dot" style="background:#f59e0b;"></span>Siła Zewnętrzna</div>
             </div>
-            <div><span class="dot" style="background:#10b981;"></span>Podpora / Uchwyt</div>
-            <div><span class="dot" style="background:#06b6d4;"></span>Styk z podłożem</div>
-            <div><span class="dot" style="background:#f59e0b;"></span>Siła Zewnętrzna</div>
           </div>
         </div>
         <div id="growthTimelineBar" style="display:none;">
@@ -1737,6 +1949,10 @@
           <div><strong data-i18n="coreEffMassLbl">Oszczędność masy vs monolit:</strong> <span id="coreEffMassSave" style="color:var(--accent); font-weight:700;">-</span></div>
           <div><strong data-i18n="coreEffStiffLbl">Zachowana sztywność zginania:</strong> <span id="coreEffStiffness">-</span></div>
           <div><strong data-i18n="coreEffIdxLbl">Indeks Kości (Efektywność):</strong> <span id="coreEffIndex" style="color:#38bdf8; font-weight:700;">-</span></div>
+          <div id="coreEffExpansionRow" style="display:none;"><strong>Ekspansja / Powietrze:</strong> <span id="coreEffExpansionVal" style="color:#a78bfa; font-weight:600;">-</span></div>
+          <div id="coreEffBucklingRow" style="display:none;"><strong>Wyboczenie ścianki (t/R):</strong> <span id="coreEffBucklingVal" style="font-weight:700;">-</span></div>
+          <div id="coreEffCompositeRow" style="display:none;"><strong>Kompozyt Powłoka+Rdzeń:</strong> <span id="coreEffCompositeVal" style="color:#fbbf24; font-weight:600;">-</span></div>
+          <div id="coreEffTensegrityRow" style="display:none;"><strong>Tensegrity (2× STL):</strong> <span id="coreEffTensegrityVal" style="color:#c084fc; font-weight:600;">-</span></div>
         </div>
         <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:2px;">
           <button type="button" class="btn btn-sm" onclick="toggleXrayMode()" data-i18n="btnQuickXray">🦴 Podgląd RTG</button>

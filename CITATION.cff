@@ -1,0 +1,41 @@
+cff-version: 1.2.0
+title: "BIOTOP (BioTop Studio): Bionic 3D Topology Optimization & Morphogenesis Studio"
+message: "If you use BIOTOP / BioTop Studio in academic research or publications, please cite it using the metadata below."
+type: software
+authors:
+  - name: "QuantumIdea (BioTop Studio)"
+    website: "https://quantumidea.tech"
+version: "1.0.0"
+date-released: "2026-12-09"
+url: "https://quantumidea.tech"
+repository-code: "https://github.com/inzbomba/antigravity-topologia"
+license-url: "https://polyformproject.org/licenses/noncommercial/1.0.0/"
+keywords:
+  - topology-optimization
+  - generative-design
+  - biomimicry
+  - morphogenesis
+  - finite-element-method
+  - dfam
+  - 3d-printing
+  - wolff-law
+  - murray-law
+  - tpms
+abstract: >-
+  BIOTOP (BioTop Studio) is a local-first bionic 3D engineering studio combining
+  dual-scale Hex8 FEM topology optimization, SGLD annealing, memetic GA/Pareto/MAP-Elites
+  evolution, 9 bio-inspired internal core architectures, 3D Wolff principal stress
+  streamlines, Murray's Law vascular channels, Formwork casting mold synthesis,
+  DfAM 3D-print auditing, and Reality Bridge physical calibration.
+references:
+  - type: article
+    title: "Creating Instead of 3D Printing"
+    authors:
+      - name: "QuantumIdea"
+    url: "https://quantumidea.tech/2026/10/27/creating-instead-of-3d-printing/"
+  - type: article
+    title: "Ewolucja druku 3D: Stwarzarka — kolejny poziom abstrakcji procesu produkcji"
+    authors:
+      - name: "QuantumIdea"
+    year: 2020
+    url: "https://quantumidea.pl/2020/02/04/ewolucja-druku-3d-stwarzarka-kolejny-poziomu-abstrakcji-procesu-produkcji/"

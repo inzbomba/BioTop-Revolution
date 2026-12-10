@@ -782,6 +782,62 @@ export const TOOLTIP_CATALOG = [
     ],
   },
   {
+    selector: '#rngCoreExpansion',
+    title: ['Ekspansja Struktur Wewnętrznych (Gąbczastość)', 'Internal Core Expansion (Sponginess)'],
+    desc: [
+      'Pogrubia przekrój obiektu na zewnątrz, wypełniając powiększone wnętrze silnie napowietrzoną, gąbczastą strukturą (jak w kościach ptaków). Zwiększa moment bezwładności i sztywność zginania przy niskiej masie.',
+      'Inflates the part cross-section outward while filling the expanded interior with a highly aerated spongy/pneumatic core (like bird bones), boosting bending inertia and stiffness-to-weight ratio.',
+    ],
+  },
+  {
+    selector: '#coreExpansionMode',
+    title: ['Tryb Ekspansji Rdzenia', 'Core Expansion Mode'],
+    desc: [
+      'Adaptacyjna MES: pogrubia mocniej strefy wysokich naprężeń i wyboczenia, chroniąc gniazda montażowe. Izomasowa: dąży do stałej masy, zamieniając lity materiał w szerszy, bardziej napowietrzony przekrój. Równomierna: jednolite pogrubienie całej bryły.',
+      'Stress-Adaptive: thickens high-stress/buckling regions while protecting mounting interfaces. Iso-Mass: keeps mass near-constant while maximizing cross-section inertia. Uniform: even pneumatic inflation everywhere.',
+    ],
+  },
+  {
+    selector: '#rngAvianReinforcement',
+    title: ['Wzmocnienie Ptasim Rdzeniem (Przegrody)', 'Avian Core Reinforcement (Septa)'],
+    desc: [
+      'Zwiększa rolę pneumatycznego rdzenia kości ptasiej: dokłada ukośne przegrody antywyboczeniowe i komory powietrzne wewnątrz dowolnej wybranej architektury wnętrza.',
+      'Boosts the role of the pneumatic bird-bone core by adding diagonal anti-buckling septa and air chambers inside any selected internal core architecture.',
+    ],
+  },
+  {
+    selector: '#chkEpiphysisGradient',
+    title: ['Gradient Epifiza–Trzon (Anatomia Kości)', 'Epiphysis–Diaphysis Bone Gradient'],
+    desc: [
+      'Automatycznie zagęszcza gąbkę beleczkową przy nasadach i gniazdach montażowych (epifiza), płynnie przechodząc w lekki, niemal pusty pneumatyczny trzon z przegrodami w środku rozpiętości (diafiza).',
+      'Automatically densifies cancellous bone sponge near mounting joints (epiphysis) while transitioning into an ultra-light pneumatic shaft with anti-buckling septa mid-span (diaphysis).',
+    ],
+  },
+  {
+    selector: '#chkAnisoExpansion',
+    title: ['Kierunkowa Ekspansja Zginania (Owal / Dwuteownik)', 'Directional Bending-Plane Expansion'],
+    desc: [
+      'Zamiast pogrubiać równomiernie we wszystkich osiach, rozbudowuje przekrój głównie w płaszczyźnie działania głównej siły — tworząc smukły biomechaniczny profil owalny/dwuteowy o wyższej sztywności.',
+      'Instead of isotropic thickening, inflates the cross-section preferentially along the primary load plane — forming a sleek oval/I-beam biomechanical profile with higher bending stiffness.',
+    ],
+  },
+  {
+    selector: '#coreFillMaterialSelect',
+    title: ['Kompozyt Powłoka + Rdzeń (np. Metal + Piana)', 'Composite Skin + Core Pairing'],
+    desc: [
+      'Pozwala połączyć sztywną powłokę zewnętrzną (np. Aluminium, Stal, Tytan, PETG) z lekkim rdzeniem pianowym — istniejącym (PU, piana zbrojona włóknem, Alporas) lub koncepcyjnym przyszłości (Piana Metaliczna CMF, Aerożel Grafenowy, NiTi).',
+      'Pairs a stiff outer skin (e.g. Aluminum, Steel, Titanium, PETG) with a lightweight foam core — existing industrial (PU, fiber-reinforced foam, Alporas) or futuristic conceptual (Composite Metal Foam CMF, Graphene Aerogel, NiTi).',
+    ],
+  },
+  {
+    selector: '#bionicAdvancedPanel',
+    title: ['Organiczność & Zaawansowana Bionika (1–6)', 'Organicity & Advanced Bionics (1–6)'],
+    desc: [
+      'Zestaw 6 narzędzi podnoszących organiczność i biomechanikę: Bio-Fillet Matthecka, hierarchia wieloskalowa Makro+Mezo, żebra po liniach sił głównych, domain warping/tropizm, fenestracje z rantem oraz tryb dwumateriałowy Mięsień+Kość (2× STL).',
+      'Six advanced organic & biomechanical tools: Mattheck Bio-Fillet, Macro+Meso multiscale hierarchy, principal stress streamline ribs, organic domain warping/tropism, rimmed fenestrations, and dual-material Muscle+Bone (2× STL).',
+    ],
+  },
+  {
     selector: '#printInfillCoreSelect',
     title: ['Struktura wypełnienia STL (Druk 3D)', 'STL Infill Architecture (3D Print)'],
     desc: [

@@ -42,6 +42,7 @@ export function createManufacturingController({
     fgm_field: 'Ciągły gradient funkcjonalny (FGM): grubsza kora i gęstszy rdzeń w strefach naprężeń MES.',
     fractal_vascular: 'Rdzeń beleczkowy połączony z rozgałęzionymi kanałami wewnętrznymi wg prawa Murraya.',
     monolithic_solid: 'Świadomy lity monolit (beton, żelbet, metal) — w trybie koncepcyjnym bez ograniczeń szalunku czy formy!',
+    hybrid_mix: 'Strefowy miks zaznaczonych struktur wewnętrznych (płynne łączenie wg naprężeń MES).',
   };
   const CORE_HINT_EN = {
     auto: 'Automatically matches interior architecture to the active bionic pattern and construction mode.',
@@ -54,6 +55,7 @@ export function createManufacturingController({
     fgm_field: 'Continuous Functionally Graded Material (FGM): thicker cortex & denser core at FEM stress peaks.',
     fractal_vascular: 'Trabecular core integrated with Murray’s Law bifurcating internal channels.',
     monolithic_solid: 'Deliberate solid monolith (concrete, rebar, metal) — free from formwork limits in Conceptual mode!',
+    hybrid_mix: 'Spatial blend of the checked internal core architectures modulated by FEM stress.',
   };
 
   function updateCoreSelectUI() {
@@ -64,6 +66,14 @@ export function createManufacturingController({
     const cHint = document.getElementById('conceptualCoreHint');
     if (cHint) {
       let hintTxt = hints[currentInternalCoreMode] || hints.auto;
+      if (currentInternalCoreMode === 'hybrid_mix') {
+        const mix = window.getSelectedCoreModesMix ? window.getSelectedCoreModesMix() : [];
+        if (mix.length > 0) {
+          hintTxt += isEn
+            ? ` Active mix: ${mix.length} structures.`
+            : ` Aktywny miks: ${mix.length} struktury.`;
+        }
+      }
       if (currentDesignScope === 'print_3d') {
         if (currentPrintMode === 'auto' || currentPrintMode === 'solid_slicer') {
           hintTxt += isEn
@@ -208,8 +218,13 @@ export function createManufacturingController({
     }
   }
 
-  function setInternalCoreMode(mode, triggerRebuild = true) {
+  function setInternalCoreMode(mode, triggerRebuild = true, preserveMixCheckboxes = false) {
     currentInternalCoreMode = mode || 'auto';
+    if (!preserveMixCheckboxes && currentInternalCoreMode !== 'hybrid_mix' && currentInternalCoreMode !== 'auto') {
+      if (typeof window.syncMixCheckboxesUI === 'function') {
+        window.syncMixCheckboxesUI(null, null, null, []);
+      }
+    }
     updateCoreSelectUI();
     if (triggerRebuild && typeof scheduleRebuild === 'function') {
       scheduleRebuild(false);
@@ -401,6 +416,9 @@ export function createManufacturingController({
     currentPrintMode = b.print_structure_mode || (b.formwork?.enabled ? 'formwork_fill' : 'auto');
     currentInternalCoreMode = b.internal_core_mode || 'auto';
     currentWallPerimeters = b.wall_perimeters || null;
+    if (typeof window.syncMixCheckboxesUI === 'function') {
+      window.syncMixCheckboxesUI(null, null, null, b.internal_core_modes_mix || []);
+    }
 
     if (data?.printer_presets) {
       renderPrinterSelectOptions(data.printer_presets, b.printer_profile || 'creality_k1');
@@ -448,6 +466,7 @@ export function createManufacturingController({
     spec.bionic.design_scope = currentDesignScope;
     spec.bionic.print_structure_mode = currentDesignScope === 'conceptual' ? 'auto' : currentPrintMode;
     spec.bionic.internal_core_mode = currentInternalCoreMode || 'auto';
+    spec.bionic.internal_core_modes_mix = window.getSelectedCoreModesMix ? window.getSelectedCoreModesMix() : [];
     spec.bionic.wall_perimeters = currentWallPerimeters;
     spec.bionic.enclosed_infill_shell = document.getElementById('chkEnclosedInfill')?.checked !== false;
     spec.bionic.drain_holes_enabled = Boolean(document.getElementById('chkDrainHoles')?.checked);

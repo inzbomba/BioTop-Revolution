@@ -903,16 +903,66 @@ input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer;
   transform: rotate(180deg);
 }
 .legend-box {
+  position: relative;
+  pointer-events: auto;
   background: var(--overlay-bg);
   backdrop-filter: blur(10px);
   border: 1px solid var(--border);
-  padding: 8px 11px;
+  padding: 8px 30px 8px 11px;
   border-radius: 10px;
   font-size: 0.72rem;
   color: var(--text);
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+.legend-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.btn-legend-toggle {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  z-index: 2;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--card-elevated);
+  color: var(--text-soft);
+  font-size: 0.68rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.16s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.btn-legend-toggle:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.legend-collapsed-pill {
+  display: none;
+  font-weight: 600;
+  color: var(--text-soft);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  line-height: 20px;
+}
+.legend-box.collapsed {
+  padding: 5px 28px 5px 10px;
+}
+.legend-box.collapsed .legend-body {
+  display: none;
+}
+.legend-box.collapsed .legend-collapsed-pill {
+  display: inline-block;
+}
+.legend-box.collapsed .btn-legend-toggle {
+  transform: rotate(180deg);
 }
 .stress-bar {
   display: none;
@@ -3155,6 +3205,9 @@ header, .project-bar, .stepper-bar, main {
   background: rgba(56, 189, 248, 0.14);
 }
 .wizard-stepper-wrap {
+  position: sticky;
+  top: 0;
+  z-index: 6;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3163,6 +3216,34 @@ header, .project-bar, .stepper-bar, main {
   background: var(--card-bg);
   border: 1px solid rgba(56, 189, 248, 0.35);
   border-radius: 10px;
+}
+.wizard-step-nav-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 10px;
+  background: var(--card-elevated);
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  border-radius: 10px;
+}
+.wizard-step-hint {
+  font-size: 0.72rem;
+  color: var(--text);
+  line-height: 1.35;
+}
+.wizard-step-nav-btns {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.wizard-step-nav-btns .btn {
+  flex: 1;
+  justify-content: center;
+}
+.wizard-step3-card {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: linear-gradient(160deg, var(--card-bg), var(--card-elevated));
 }
 .wiz-step-pill {
   flex: 1;
@@ -3192,6 +3273,179 @@ header, .project-bar, .stepper-bar, main {
 .wiz-focus {
   border-color: var(--accent) !important;
   box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.22);
+}
+
+#tabAI.wizard-active.wizard-step-1 #aiDecisionsCard,
+#tabAI.wizard-active.wizard-step-1 #assistCard,
+#tabAI.wizard-active.wizard-step-1 #advancedTechParamsDetails,
+#tabAI.wizard-active.wizard-step-1 #wizardStep3Card {
+  display: none !important;
+}
+#tabAI.wizard-active.wizard-step-2 #mainPromptHeroCard,
+#tabAI.wizard-active.wizard-step-2 #assistCard,
+#tabAI.wizard-active.wizard-step-2 #advancedTechParamsDetails,
+#tabAI.wizard-active.wizard-step-2 #wizardStep3Card {
+  display: none !important;
+}
+#tabAI.wizard-active.wizard-step-2 #aiDecisionsCard {
+  display: flex !important;
+}
+#tabAI.wizard-active.wizard-step-3 #mainPromptHeroCard,
+#tabAI.wizard-active.wizard-step-3 #aiDecisionsCard,
+#tabAI.wizard-active.wizard-step-3 #advancedTechParamsDetails {
+  display: none !important;
+}
+#tabAI.wizard-active.wizard-step-3 #wizardStep3Card {
+  display: flex !important;
+}
+
+.wiz-step1-quick-bar {
+  display: none;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+#tabAI.wizard-active.wizard-step-1 .wiz-step1-quick-bar {
+  display: flex;
+}
+#tabAI.wizard-active.wizard-step-1 #moreAiToolsDetails {
+  display: none !important;
+}
+#tabAI.wizard-active.wizard-step-1 #btnPreviewAutoPlan {
+  display: none !important;
+}
+#tabAI.wizard-active.wizard-step-2 #btnCardAutoGenerate {
+  display: none !important;
+}
+.wiz-mini-select {
+  flex: 1 1 135px;
+  min-width: 120px;
+  font-size: 0.71rem;
+  padding: 4px 6px;
+}
+.wiz-mini-pill {
+  background: var(--input-bg);
+  color: var(--text-soft);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 8px;
+  font-size: 0.69rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.wiz-mini-pill.active {
+  background: rgba(16, 185, 129, 0.16);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.wiz-prompt-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--card-elevated);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.71rem;
+}
+.wiz-prompt-quote {
+  color: var(--text-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.wiz-loading-row {
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  font-size: 0.72rem;
+  color: var(--text);
+}
+.wiz-step2-quick-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+}
+.wiz-preset-row,
+.wiz-strategy-chip-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.wiz-strat-chip {
+  background: var(--input-bg);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-size: 0.67rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.wiz-strat-chip.active {
+  background: rgba(16, 185, 129, 0.16);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.ov-dims-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 6px;
+  margin-top: 6px;
+}
+.ov-dims-row label {
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+.wiz-step3-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+.wiz-step3-metric {
+  background: var(--card-elevated);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  text-align: center;
+}
+.wiz-step3-metric span {
+  font-size: 0.62rem;
+  color: var(--muted);
+}
+.wiz-step3-metric strong {
+  font-size: 0.72rem;
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wiz-step3-refine-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.wiz-step3-refine-row input {
+  flex: 1;
+}
+.wiz-step3-export-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.wiz-step3-export-row .btn {
+  flex: 1;
+  justify-content: center;
 }
 
 .prompt-hero-card {
