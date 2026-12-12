@@ -2,6 +2,11 @@
 
 All notable changes to **BIOTOP / BioTop Studio** (*Stwarzarka / Stwarzanie Organiczne*) are documented in this file.
 
+## [v1.1.1] — 2026-12-12
+
+### UI & Workflow
+- Studio UI cleanup (index.html, CSS, studio_app.js), reworked Prompt Director, manufacturing panel additions, expanded formwork materials, and composite FEM / bionic SDF fixes.
+
 ## [v1.1.0] — 2026-12-10
 
 ### Engineering Verification & CAD Export

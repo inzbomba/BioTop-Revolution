@@ -15,7 +15,7 @@ _read_app_version() {
       return 0
     fi
   fi
-  printf '%s\n' "1.1.0"
+  printf '%s\n' "1.1.1"
 }
 
 APP_VERSION="$(_read_app_version)"
@@ -87,7 +87,7 @@ PAYLOAD_APP="$BUNDLE_RES/app"
 INSTALL_ROOT="$HOME/Library/Application Support/BioTopStudio"
 APP_DIR="$INSTALL_ROOT/app"
 MANIFEST="$INSTALL_ROOT/install_manifest.json"
-BUNDLE_VER="$(grep -E '^[[:space:]]*version[[:space:]]*=' "$PAYLOAD_APP/pyproject.toml" | head -n 1 | sed -E 's/.*=[[:space:]]*["'\'']([^"'\'']+)["'\''].*/\1/' || echo '1.1.0')"
+BUNDLE_VER="$(grep -E '^[[:space:]]*version[[:space:]]*=' "$PAYLOAD_APP/pyproject.toml" | head -n 1 | sed -E 's/.*=[[:space:]]*["'\'']([^"'\'']+)["'\''].*/\1/' || echo '1.1.1')"
 INSTALLED_VER=""
 if [ -f "$MANIFEST" ]; then
   INSTALLED_VER="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$MANIFEST" | head -n 1 || true)"
