@@ -71,7 +71,7 @@ from biotopo.bridges.freecad_bridge import FreeCADBridge
 from biotopo.engine.bionic_sdf import generate_bionic_mesh
 from biotopo.engine.formwork import export_organ_recipe_bundle
 from biotopo.engine.genetic import breed_variants, run_genetic_topology_evolution
-from biotopo.formwork_materials import FILL_MATERIALS, REINFORCEMENTS
+from biotopo.formwork_materials import FILL_MATERIALS, REINFORCEMENTS, describe_effective_fem_material
 from biotopo.engine.preview_renderer import render_multiview_sheet, render_stage1_blueprint
 from biotopo.engine.topo_solver import (
     apply_effective_load_direction,
@@ -387,6 +387,15 @@ def _fem_cache_key(spec: BionicSpec) -> str:
             "reinforcement_pct": round(float(fw.reinforcement_pct), 2),
             "print_material": spec.print_material if fw.mode == "stay_in_place" else "",
         }
+    else:
+        core_fill = str(getattr(spec.bionic, "core_fill_material", "same") or "same").strip().lower()
+        if core_fill not in ("", "same", "none"):
+            payload["composite_core_fem"] = {
+                "core_fill_material": core_fill,
+                "foam_fiber_reinforcement": round(float(getattr(spec.bionic, "foam_fiber_reinforcement", 0.0) or 0.0), 3),
+                "internal_core_expansion": round(float(getattr(spec.bionic, "internal_core_expansion", 0.0) or 0.0), 3),
+                "internal_core_mode": str(getattr(spec.bionic, "internal_core_mode", "auto") or "auto"),
+            }
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
     return hashlib.sha1(raw).hexdigest()
 
@@ -1002,6 +1011,7 @@ def _state_response() -> Dict[str, Any]:
             ],
             "current_version_id": STATE.get("current_version_id"),
             "last_auto_plan": STATE.get("last_auto_plan"),
+            "effective_fem_material": describe_effective_fem_material(STATE["current_spec"]),
             "generation_stages": list(STATE.get("generation_stages") or []),
         }
 
@@ -5254,7 +5264,7 @@ def api_ai_auto_generate(req: AutoGenerateRequest) -> Dict[str, Any]:
 
     with STATE_LOCK:
         STATE["generation_stages"] = _default_generation_stages(completed_up_to=3)
-        STATE["last_auto_plan"] = None
+        STATE["last_auto_plan"] = plan
         final_spec = STATE["current_spec"].model_copy(deep=True)
 
     ver_entry = _record_version_snapshot(
@@ -5329,7 +5339,6 @@ def api_ai_refine_model(req: RefineModelRequest) -> Dict[str, Any]:
 
     with STATE_LOCK:
         STATE["generation_stages"] = _default_generation_stages(completed_up_to=3)
-        STATE["last_auto_plan"] = None
         final_spec = STATE["current_spec"].model_copy(deep=True)
 
     ver_entry = _record_version_snapshot(

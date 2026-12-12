@@ -190,10 +190,6 @@ export function createPromptDirectorController(deps) {
       if (mainProv.value) wizProv.value = mainProv.value;
     }
 
-    const curScope = window.getCurrentStudioSpec?.()?.bionic?.design_scope || 'conceptual';
-    document.getElementById('btnWizScopeConcept')?.classList.toggle('active', curScope !== 'print_3d');
-    document.getElementById('btnWizScopePrint3d')?.classList.toggle('active', curScope === 'print_3d');
-
     const refBadge = document.getElementById('wizRefCountBadge');
     if (refBadge) {
       const cnt = getSelectedRefIds ? getSelectedRefIds().length : 0;
@@ -210,6 +206,9 @@ export function createPromptDirectorController(deps) {
   function renderModeControls() {
     const autoChk = document.getElementById('chkAutoDirectorMode');
     if (autoChk) autoChk.checked = autoMode;
+    document.getElementById('btnCreateModeAuto')?.classList.toggle('active', autoMode);
+    document.getElementById('btnCreateModeManual')?.classList.toggle('active', !autoMode);
+
     const btnWiz = document.getElementById('btnToggleWizardMode');
     const wizBar = document.getElementById('wizardStepperWrap');
     const en = isEn();
@@ -240,16 +239,41 @@ export function createPromptDirectorController(deps) {
       tabAi.classList.toggle('wizard-step-3', wizardMode && wizardStep === 3);
     }
 
+    const subEl = document.getElementById('promptHeroSubtitle');
+    if (subEl) {
+      subEl.textContent = autoMode
+        ? (en
+          ? 'Describe the object or bio-math metaphor — AI automatically picks the nature strategy fusion and parameters (unless pinned below).'
+          : 'Opisz obiekt, funkcję lub metaforę natury i matematyki — AI automatycznie dobierze autofuzję strategii oraz komplet parametrów.')
+        : (en
+          ? 'Manual Settings mode: AI creates 3D geometry strictly respecting your Physics, Morphology & Manufacturing tabs.'
+          : 'Tryb Moich Ustawień: generator użyje dokładnie Twoich ustawień materiału, strategii, rdzenia i wymiarów z zakładek.');
+    }
+
     const genBtn = document.getElementById('btnAutoGenerate');
     if (genBtn) {
+      genBtn.classList.toggle('btn-primary', autoMode || wizardMode);
+      genBtn.classList.toggle('btn-manual-create', !autoMode && !wizardMode);
       if (wizardMode) {
         genBtn.textContent = en ? '⚡ Quick 1-Click Generate' : '⚡ Generuj od razu (1-klik)';
+      } else if (autoMode) {
+        genBtn.innerHTML = en
+          ? '✨ Create with AI (Auto-Params) <span class="kbd-hint">Ctrl+↵</span>'
+          : '✨ Stwórz z AI (Auto-Parametry) <span class="kbd-hint">Ctrl+↵</span>';
       } else {
         genBtn.innerHTML = en
-          ? '✨ Create with Auto-Params <span class="kbd-hint">Ctrl+↵</span>'
-          : '✨ Stwórz z Auto-Parametrami <span class="kbd-hint">Ctrl+↵</span>';
+          ? '🎛️ Create with My Settings <span class="kbd-hint">Ctrl+↵</span>'
+          : '🎛️ Stwórz z Moich Ustawień <span class="kbd-hint">Ctrl+↵</span>';
       }
     }
+
+    const previewBtn = document.getElementById('btnPreviewAutoPlan');
+    if (previewBtn) {
+      previewBtn.textContent = autoMode
+        ? (en ? '🧠 AI Decisions' : '🧠 Decyzje AI')
+        : (en ? '🔄 Recalculate Current' : '🔄 Przelicz obecny');
+    }
+    renderCreateModeSummary();
 
     const isWc = aiWorkflowMode === 'webchat';
     const navBar = document.getElementById('wizardStepNavBar');
@@ -463,8 +487,6 @@ export function createPromptDirectorController(deps) {
         }
       }
     } else if (wizardMode && wizardStep === 3) {
-      const assistCard = document.getElementById('assistCard');
-      if (assistCard) assistCard.open = false;
       renderRefinementDock();
     }
   }
@@ -771,36 +793,158 @@ export function createPromptDirectorController(deps) {
     };
   }
 
+  const PIN_LABELS = {
+    material: { pl: 'Materiał', en: 'Material' },
+    core_fill_material: { pl: 'Wypełnienie rdzenia', en: 'Core fill' },
+    foam_fiber_reinforcement: { pl: 'Włókna rdzenia', en: 'Core fibers' },
+    design_scope: { pl: 'Tryb projektu', en: 'Scope' },
+    bionic_flair: { pl: 'Ekspresja bioniczna', en: 'Bionic flair' },
+    target_safety_factor: { pl: 'Współczynnik SF', en: 'Safety factor' },
+    internal_core_mode: { pl: 'Rdzeń wewn.', en: 'Internal core' },
+    internal_core_modes_mix: { pl: 'Miks rdzeni', en: 'Core mix' },
+    construction_mode: { pl: 'Tryb ścianki', en: 'Wall mode' },
+    construction_modes_mix: { pl: 'Miks trybów', en: 'Wall mix' },
+    bio_pattern: { pl: 'Strategia natury', en: 'Bio pattern' },
+    bio_patterns_mix: { pl: 'Miks strategii', en: 'Bio mix' },
+    bounding_box_mm: { pl: 'Wymiary (mm)', en: 'Dimensions (mm)' },
+    strategy_weights: { pl: 'Proporcje fuzji', en: 'Fusion weights' },
+  };
+
+  function formatPinnedValue(key, val) {
+    if (key === 'bounding_box_mm' && Array.isArray(val)) {
+      return `${Math.round(val[0] || 0)}×${Math.round(val[1] || 0)}×${Math.round(val[2] || 0)}`;
+    }
+    if (Array.isArray(val)) return `${val.length} poz.`;
+    if (key === 'strategy_weights' && val && typeof val === 'object') {
+      return Object.entries(val).slice(0, 2).map(([k, v]) => `${k.replace(/_/g, ' ')} ${Math.round(Number(v) * 100)}%`).join(' + ');
+    }
+    if (typeof val === 'number') return Number.isInteger(val) ? String(val) : val.toFixed(2);
+    return String(val ?? '');
+  }
+
+  function renderCreateModeSummary() {
+    const strip = document.getElementById('createModeSummaryStrip');
+    const txtEl = document.getElementById('createModeSummaryText');
+    const btnClear = document.getElementById('btnClearPinnedOverrides');
+    if (!strip || !txtEl) return;
+    const en = isEn();
+    const spec = window.getLiveStudioSpec?.() || window.getCurrentStudioSpec?.() || {};
+    const b = spec.bionic || {};
+    const pinKeys = Object.keys(manualOverrides || {}).filter(k => manualOverrides[k] !== undefined);
+    const matLabel = document.getElementById('materialSelect')?.selectedOptions?.[0]?.textContent?.trim()
+      || spec.material || 'PLA';
+
+    strip.classList.toggle('is-manual', !autoMode);
+    if (autoMode) {
+      if (pinKeys.length > 0) {
+        const labels = pinKeys.slice(0, 3).map(k => (en ? PIN_LABELS[k]?.en : PIN_LABELS[k]?.pl) || k);
+        const extra = pinKeys.length > 3 ? ` +${pinKeys.length - 3}` : '';
+        txtEl.textContent = en
+          ? `✨ AI Auto-Params + 📌 pinned: ${labels.join(', ')}${extra}`
+          : `✨ AI Auto-Parametry + 📌 przypięte: ${labels.join(', ')}${extra}`;
+      } else {
+        txtEl.textContent = en
+          ? '✨ AI automatically selects nature strategies, material & dimensions from your prompt'
+          : '✨ AI dobierze strategię natury, materiał i wymiary z Twojego opisu';
+      }
+      if (btnClear) btnClear.style.display = pinKeys.length > 0 ? 'inline-flex' : 'none';
+    } else {
+      const dims = Array.isArray(spec.bounding_box_mm)
+        ? `${Math.round(spec.bounding_box_mm[0] || 0)}×${Math.round(spec.bounding_box_mm[1] || 0)}×${Math.round(spec.bounding_box_mm[2] || 0)} mm`
+        : '';
+      const pat = b.bio_pattern || 'trabecular_bone';
+      txtEl.textContent = en
+        ? `🎛️ Uses your tabs: ${matLabel} · ${pat} · ${dims}`
+        : `🎛️ Użyje Twoich zakładek: ${matLabel} · ${pat} · ${dims}`;
+      if (btnClear) btnClear.style.display = 'none';
+    }
+  }
+
+  function renderPinnedChips() {
+    const el = document.getElementById('ovPinnedList');
+    if (!el) return;
+    const en = isEn();
+    const entries = Object.entries(manualOverrides || {}).filter(([, v]) => v !== undefined && v !== null);
+    if (!entries.length) {
+      el.innerHTML = `<span class="ov-pinned-empty">${en
+        ? 'No pinned manual overrides yet. Editing Material, Strategy, Core or Dimensions in the tabs pins them automatically.'
+        : 'Brak przypiętych wyjątków — edycja materiału, strategii, rdzenia lub wymiarów w zakładkach automatycznie przypnie tu parametr.'}</span>`;
+      return;
+    }
+    el.innerHTML = entries.map(([k, v]) => {
+      const lbl = (en ? PIN_LABELS[k]?.en : PIN_LABELS[k]?.pl) || k;
+      const valStr = formatPinnedValue(k, v);
+      return `<span class="ov-pin-chip" title="${esc(lbl)}: ${esc(valStr)}">
+        <span>📌 <strong>${esc(lbl)}:</strong> ${esc(valStr)}</span>
+        <button type="button" data-unpin-key="${esc(k)}" aria-label="Unpin ${esc(lbl)}">✕</button>
+      </span>`;
+    }).join('');
+    el.querySelectorAll('[data-unpin-key]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        unpinManualOverride(btn.dataset.unpinKey);
+      });
+    });
+  }
+
+  function pinManualOverride(key, value, opts = {}) {
+    if (!key) return;
+    if (value === undefined || value === null) {
+      delete manualOverrides[key];
+    } else {
+      manualOverrides[key] = value;
+    }
+    const activePlan = ensureEditablePlan();
+    if (value !== undefined && value !== null) {
+      activePlan.params[key] = value;
+      activePlan.manual_keys = Array.from(new Set([...(activePlan.manual_keys || []), key]));
+    }
+    renderPinnedChips();
+    renderCreateModeSummary();
+    if (!opts.skipDecisionRender) {
+      renderDecisionsCard(currentAutoPlan, { preserveSliders: true });
+    }
+  }
+
+  function unpinManualOverride(key) {
+    if (!key) return;
+    delete manualOverrides[key];
+    if (currentAutoPlan && Array.isArray(currentAutoPlan.manual_keys)) {
+      currentAutoPlan.manual_keys = currentAutoPlan.manual_keys.filter(k => k !== key);
+    }
+    renderPinnedChips();
+    renderCreateModeSummary();
+    if (autoMode && document.getElementById('aiPromptInput')?.value.trim()) {
+      previewAutoPlan();
+    } else {
+      renderDecisionsCard(currentAutoPlan, { preserveSliders: true });
+    }
+  }
+
+  function clearPinnedOverrides(opts = {}) {
+    manualOverrides = {};
+    if (currentAutoPlan && Array.isArray(currentAutoPlan.manual_keys)) {
+      currentAutoPlan.manual_keys = [];
+    }
+    renderPinnedChips();
+    renderCreateModeSummary();
+    if (opts.preview && document.getElementById('aiPromptInput')?.value.trim()) {
+      previewAutoPlan();
+    } else {
+      renderDecisionsCard(currentAutoPlan, { preserveSliders: true });
+    }
+  }
+
+  function handlePrimaryCreateAction() {
+    if (autoMode) {
+      runAutoGenerate();
+    } else {
+      window.generateWithAI?.(false, { forceManualSettings: true });
+    }
+  }
+
   function syncOverrideInputs(plan, opts = {}) {
-    const p = plan?.params || {};
-    const matEl = document.getElementById('ovMaterialSelect');
-    if (matEl && p.material) matEl.value = p.material;
-    const scopeEl = document.getElementById('ovScopeSelect');
-    if (scopeEl && p.design_scope) scopeEl.value = p.design_scope;
-    const flairEl = document.getElementById('ovFlairRange');
-    const flairVal = document.getElementById('ovFlairVal');
-    if (flairEl && p.bionic_flair !== undefined) {
-      flairEl.value = p.bionic_flair;
-      if (flairVal) flairVal.textContent = Number(p.bionic_flair).toFixed(2);
-    }
-    const sfEl = document.getElementById('ovSfRange');
-    const sfVal = document.getElementById('ovSfVal');
-    if (sfEl && p.target_safety_factor !== undefined) {
-      sfEl.value = p.target_safety_factor;
-      if (sfVal) sfVal.textContent = Number(p.target_safety_factor).toFixed(1);
-    }
-    const coreEl = document.getElementById('ovCoreModeSelect');
-    if (coreEl && p.internal_core_mode) {
-      coreEl.value = p.internal_core_mode;
-    }
-    if (Array.isArray(p.bounding_box_mm) && p.bounding_box_mm.length >= 3) {
-      const dxEl = document.getElementById('ovDimX');
-      const dyEl = document.getElementById('ovDimY');
-      const dzEl = document.getElementById('ovDimZ');
-      if (dxEl && document.activeElement !== dxEl) dxEl.value = Math.round(Number(p.bounding_box_mm[0]) || 150);
-      if (dyEl && document.activeElement !== dyEl) dyEl.value = Math.round(Number(p.bounding_box_mm[1]) || 100);
-      if (dzEl && document.activeElement !== dzEl) dzEl.value = Math.round(Number(p.bounding_box_mm[2]) || 62);
-    }
+    renderPinnedChips();
+    renderCreateModeSummary();
 
     const weightSlidersEl = document.getElementById('ovStrategySliders');
     if (weightSlidersEl && plan?.strategy_weights) {
@@ -1314,6 +1458,23 @@ export function createPromptDirectorController(deps) {
       setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
     });
 
+    document.getElementById('btnCreateModeAuto')?.addEventListener('click', () => {
+      autoMode = true;
+      renderModeControls();
+      setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
+    });
+
+    document.getElementById('btnCreateModeManual')?.addEventListener('click', () => {
+      autoMode = false;
+      renderModeControls();
+      syncFromLiveControls();
+      setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
+    });
+
+    document.getElementById('btnClearPinnedOverrides')?.addEventListener('click', () => {
+      clearPinnedOverrides({ preview: autoMode });
+    });
+
     document.getElementById('btnModeAutoApi')?.addEventListener('click', () => {
       aiWorkflowMode = 'auto_api';
       renderModeControls();
@@ -1507,14 +1668,6 @@ export function createPromptDirectorController(deps) {
         window.onProviderChange?.();
       }
     });
-    document.getElementById('btnWizScopeConcept')?.addEventListener('click', () => {
-      window.setDesignScope?.('conceptual');
-      refreshWizardMeta();
-    });
-    document.getElementById('btnWizScopePrint3d')?.addEventListener('click', () => {
-      window.setDesignScope?.('print_3d');
-      refreshWizardMeta();
-    });
     document.getElementById('btnWizAddRef')?.addEventListener('click', () => {
       document.getElementById('refFileInput')?.click();
     });
@@ -1558,8 +1711,15 @@ export function createPromptDirectorController(deps) {
     });
     document.getElementById('btnWizStartNew')?.addEventListener('click', startFreshProjectPrompt);
 
-    document.getElementById('btnPreviewAutoPlan')?.addEventListener('click', previewAutoPlan);
-    document.getElementById('btnAutoGenerate')?.addEventListener('click', runAutoGenerate);
+    document.getElementById('btnPreviewAutoPlan')?.addEventListener('click', () => {
+      if (autoMode) {
+        previewAutoPlan();
+      } else {
+        syncFromLiveControls();
+        window.applyChangesNow?.();
+      }
+    });
+    document.getElementById('btnAutoGenerate')?.addEventListener('click', handlePrimaryCreateAction);
     document.getElementById('btnCardAutoGenerate')?.addEventListener('click', runAutoGenerate);
     document.getElementById('btnSaveRecipe')?.addEventListener('click', saveCurrentRecipe);
     document.getElementById('btnApplyRefinement')?.addEventListener('click', runTargetedRefinement);
@@ -1569,73 +1729,13 @@ export function createPromptDirectorController(deps) {
     document.getElementById('btnRefineStartNew')?.addEventListener('click', startFreshProjectPrompt);
 
     document.getElementById('btnResetAutoOverrides')?.addEventListener('click', () => {
-      manualOverrides = {};
-      previewAutoPlan();
+      clearPinnedOverrides({ preview: true });
     });
-
-    document.getElementById('ovMaterialSelect')?.addEventListener('change', (e) => {
-      manualOverrides.material = e.target.value;
-      const activePlan = ensureEditablePlan();
-      activePlan.params.material = e.target.value;
-      activePlan.manual_keys = Array.from(new Set([...(activePlan.manual_keys || []), 'material']));
-      renderDecisionsCard(currentAutoPlan);
-    });
-
-    document.getElementById('ovScopeSelect')?.addEventListener('change', (e) => {
-      manualOverrides.design_scope = e.target.value;
-      const activePlan = ensureEditablePlan();
-      activePlan.params.design_scope = e.target.value;
-      activePlan.manual_keys = Array.from(new Set([...(activePlan.manual_keys || []), 'design_scope']));
-      renderDecisionsCard(currentAutoPlan);
-    });
-
-    document.getElementById('ovFlairRange')?.addEventListener('input', (e) => {
-      const val = Number(e.target.value);
-      manualOverrides.bionic_flair = val;
-      const activePlan = ensureEditablePlan();
-      activePlan.params.bionic_flair = val;
-      activePlan.manual_keys = Array.from(new Set([...(activePlan.manual_keys || []), 'bionic_flair']));
-      renderDecisionsCard(currentAutoPlan);
-    });
-
-    document.getElementById('ovSfRange')?.addEventListener('input', (e) => {
-      const val = Number(e.target.value);
-      manualOverrides.target_safety_factor = val;
-      const activePlan = ensureEditablePlan();
-      activePlan.params.target_safety_factor = val;
-      activePlan.manual_keys = Array.from(new Set([...(activePlan.manual_keys || []), 'target_safety_factor']));
-      renderDecisionsCard(currentAutoPlan);
-    });
-
-    document.getElementById('ovCoreModeSelect')?.addEventListener('change', (e) => {
-      const val = e.target.value;
-      manualOverrides.internal_core_mode = val;
-      const activePlan = ensureEditablePlan();
-      activePlan.params.internal_core_mode = val;
-      activePlan.manual_keys = Array.from(new Set([...(activePlan.manual_keys || []), 'internal_core_mode']));
-      renderDecisionsCard(currentAutoPlan);
-    });
-
-    const onOvDimChange = () => {
-      const dx = Math.max(20, parseFloat(document.getElementById('ovDimX')?.value) || 150);
-      const dy = Math.max(20, parseFloat(document.getElementById('ovDimY')?.value) || 100);
-      const dz = Math.max(20, parseFloat(document.getElementById('ovDimZ')?.value) || 62);
-      const bbox = [dx, dy, dz];
-      manualOverrides.bounding_box_mm = bbox;
-      const activePlan = ensureEditablePlan();
-      activePlan.params.bounding_box_mm = bbox;
-      activePlan.manual_keys = Array.from(new Set([...(activePlan.manual_keys || []), 'bounding_box_mm']));
-      renderDecisionsCard(currentAutoPlan);
-    };
-    document.getElementById('ovDimX')?.addEventListener('change', onOvDimChange);
-    document.getElementById('ovDimY')?.addEventListener('change', onOvDimChange);
-    document.getElementById('ovDimZ')?.addEventListener('change', onOvDimChange);
 
     document.getElementById('aiPromptInput')?.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
-        if (autoMode) runAutoGenerate();
-        else window.generateWithAI?.(false);
+        handlePrimaryCreateAction();
       }
     });
 
@@ -2011,26 +2111,20 @@ export function createPromptDirectorController(deps) {
     lastStateData = data;
     if (Array.isArray(data.versions)) versions = data.versions;
     if (data.current_version_id !== undefined) currentVersionId = data.current_version_id;
-    if (Object.prototype.hasOwnProperty.call(data, 'last_auto_plan')) {
+    if (data.auto_plan && typeof data.auto_plan === 'object') {
+      currentAutoPlan = data.auto_plan;
+    } else if (Object.prototype.hasOwnProperty.call(data, 'last_auto_plan')) {
       currentAutoPlan = data.last_auto_plan || null;
     }
     if (Array.isArray(data.generation_stages) && data.generation_stages.length) {
       generationStages = data.generation_stages;
-    }
-    const ovMat = document.getElementById('ovMaterialSelect');
-    if (ovMat && data.materials && ovMat.options.length === 0) {
-      Object.entries(data.materials).forEach(([id, m]) => {
-        const opt = document.createElement('option');
-        opt.value = id;
-        opt.textContent = m.name || id;
-        ovMat.appendChild(opt);
-      });
     }
     setStatusPill('aiDecisionsStatusPill', currentAutoPlan ? 'Auto' : (isEn() ? 'Current' : 'Bieżące'));
     renderModeControls();
     renderDecisionsCard(currentAutoPlan);
     renderGenerationStages(generationStages);
     renderRefinementDock();
+    renderCreateModeSummary();
   }
 
   function syncFromLiveControls() {
@@ -2038,6 +2132,7 @@ export function createPromptDirectorController(deps) {
     const liveSpec = window.getLiveStudioSpec ? window.getLiveStudioSpec() : null;
     setStatusPill('aiDecisionsStatusPill', isEn() ? 'Manual' : 'Ręczne');
     renderDecisionsCard(buildPlanFromCurrentSpec(liveSpec));
+    renderCreateModeSummary();
   }
 
   function refreshLanguage() {
@@ -2046,6 +2141,7 @@ export function createPromptDirectorController(deps) {
     renderGenerationStages(generationStages);
     renderSeedsAndRecipes();
     renderRefinementDock();
+    renderCreateModeSummary();
   }
 
   wireDomEvents();
@@ -2063,5 +2159,10 @@ export function createPromptDirectorController(deps) {
     runTargetedRefinement,
     openChatImageModal,
     closeChatImageModal,
+    pinManualOverride,
+    unpinManualOverride,
+    clearPinnedOverrides,
+    setAutoMode: (enabled) => { autoMode = Boolean(enabled); renderModeControls(); },
+    isAutoMode: () => autoMode,
   };
 }
