@@ -1292,7 +1292,7 @@ export function createMorphoLabController(ctx = {}) {
   function onBreedSelectionChange() {
     const checked = getSelectedBreedCheckboxes();
     const count = checked.length;
-    const btn = document.getElementById('btnBreedVariants') || document.getElementById('btnBreedSelectedVariants');
+    const btn = document.getElementById('btnBreedSelected') || document.getElementById('btnBreedVariants') || document.getElementById('btnBreedSelectedVariants');
     if (btn) {
       btn.disabled = count !== 2;
       btn.dataset.selectedCount = String(count);
@@ -1330,7 +1330,7 @@ export function createMorphoLabController(ctx = {}) {
     const weightA = Number.isFinite(weightRaw) ? clamp(weightRaw, 0.1, 0.9) : 0.5;
 
     const statusEl = document.getElementById('variantsModalStatus');
-    const btn = document.getElementById('btnBreedVariants') || document.getElementById('btnBreedSelectedVariants');
+    const btn = document.getElementById('btnBreedSelected') || document.getElementById('btnBreedVariants') || document.getElementById('btnBreedSelectedVariants');
     if (btn) btn.disabled = true;
     if (statusEl) {
       statusEl.style.color = 'var(--muted)';

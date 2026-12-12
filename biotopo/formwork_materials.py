@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
-from biotopo.materials import Material, get_material
+from biotopo.materials import MATERIALS, Material, get_material
 
 if TYPE_CHECKING:
     from biotopo.models import BionicSpec
@@ -751,49 +751,219 @@ def compute_composite_fill_properties(
     }
 
 
-def get_effective_structural_material(spec: "BionicSpec") -> Material:
-    """Return effective structural Material for FEM: composite fill+shell when formwork FEM coupling is active."""
-    base_mat = get_material(spec.material)
-    fw = getattr(spec.bionic, "formwork", None)
-    if fw is None or not fw.enabled or not fw.use_composite_in_fem:
-        return base_mat
+def _resolve_core_fill_material_props(core_mat_id: str) -> Optional[Dict[str, Any]]:
+    """Resolve core fill material properties from MATERIALS or FILL_MATERIALS."""
+    key = str(core_mat_id or "").strip().lower()
+    if key in ("", "same", "none"):
+        return None
+    if key in MATERIALS:
+        cm = MATERIALS[key]
+        return {
+            "id": cm.id,
+            "name": cm.name,
+            "E_mpa": float(cm.E_mpa),
+            "yield_mpa": float(cm.allowable_mpa),
+            "density_kg_m3": float(cm.density_kg_m3),
+            "nu": float(cm.nu),
+            "cost_per_kg_pln": float(cm.cost_per_kg_pln),
+            "is_future_material": bool(cm.is_future_material),
+            "future_horizon": str(cm.future_horizon or ""),
+        }
+    if key in FILL_MATERIALS:
+        fm = FILL_MATERIALS[key]
+        return {
+            "id": fm.id,
+            "name": fm.name,
+            "E_mpa": float(fm.E_mpa),
+            "yield_mpa": float(fm.yield_mpa),
+            "density_kg_m3": float(fm.density_kg_m3),
+            "nu": float(fm.nu),
+            "cost_per_kg_pln": float(fm.cost_per_kg_pln),
+            "is_future_material": False,
+            "future_horizon": "",
+        }
+    return None
 
-    comp = compute_composite_fill_properties(fw.fill_material, fw.reinforcement, fw.reinforcement_pct)
-    shell_mat = get_material(spec.print_material)
 
-    if fw.mode == "stay_in_place":
-        # Approximate sandwich/composite contribution of permanent outer shell (~18% stiffness share) + core (~82%)
-        w_shell = 0.18
-        w_core = 0.82
-        E_blend = w_shell * shell_mat.E_mpa + w_core * float(comp["E_mpa"])
-        yield_blend = w_shell * shell_mat.allowable_mpa + w_core * float(comp["yield_mpa"])
-        rho_blend = w_shell * shell_mat.density_kg_m3 + w_core * float(comp["density_kg_m3"])
-        nu_blend = w_shell * shell_mat.nu + w_core * float(comp["nu"])
-    else:
-        # Peel-away or removable mold: finished structural part is purely the cured composite fill
-        E_blend = float(comp["E_mpa"])
-        yield_blend = float(comp["yield_mpa"])
-        rho_blend = float(comp["density_kg_m3"])
-        nu_blend = float(comp["nu"])
+def _compute_composite_skin_core_effective(spec: "BionicSpec", base_mat: Material) -> Optional[Material]:
+    """Compute effective sandwich Material for Skin+Core composite (core_fill_material != 'same')."""
+    core_mat_id = str(getattr(spec.bionic, "core_fill_material", "same") or "same").strip().lower()
+    core_props = _resolve_core_fill_material_props(core_mat_id)
+    if core_props is None:
+        return None
 
-    fill = get_fill_material(fw.fill_material)
-    reinf = get_reinforcement(fw.reinforcement)
-    reinf_label = f" + {reinf.name}" if reinf.kind != "none" else ""
+    foam_fiber = max(0.0, min(1.0, float(getattr(spec.bionic, "foam_fiber_reinforcement", 0.0) or 0.0)))
+    core_E = float(core_props["E_mpa"])
+    core_yield = float(core_props["yield_mpa"])
+    core_rho = float(core_props["density_kg_m3"])
+    core_nu = float(core_props["nu"])
+    core_cost = float(core_props["cost_per_kg_pln"])
+    if foam_fiber > 0.0:
+        core_E *= 1.0 + 1.8 * foam_fiber
+        core_yield *= 1.0 + 1.2 * foam_fiber
+        core_rho *= 1.0 + 0.15 * foam_fiber
+
+    cortical = float(getattr(spec.bionic, "cortical_shell_mm", 1.8) or 1.8)
+    exp_val = float(getattr(spec.bionic, "internal_core_expansion", 0.0) or 0.0)
+    w_skin = max(0.22, min(0.55, 0.32 + 0.02 * (cortical - 1.8) - 0.12 * exp_val))
+    w_core = 1.0 - w_skin
+
+    E_blend = base_mat.E_mpa * (0.82 * (1.0 - (w_core ** 2.2)) + 0.18 * w_skin) + core_E * w_core
+    yield_blend = w_skin * base_mat.allowable_mpa + w_core * core_yield
+    rho_blend = w_skin * base_mat.density_kg_m3 + w_core * core_rho
+    nu_blend = w_skin * base_mat.nu + w_core * core_nu
+    reinf_tag = f" + włókna {int(round(foam_fiber * 100))}%" if foam_fiber > 0.01 else ""
+
     return Material(
-        id=f"fw_{fill.id}_{reinf.id}",
-        name=f"{fill.name}{reinf_label}",
-        process=f"Szalunek ({fw.mode})",
+        id=f"comp_{base_mat.id}_{core_mat_id}",
+        name=f"{base_mat.name} + {core_props['name']}{reinf_tag}",
+        process="Kompozyt (Powłoka+Rdzeń)",
         E_mpa=max(1.0, round(E_blend, 1)),
         nu=float(min(0.49, max(0.1, nu_blend))),
         density_kg_m3=max(50.0, round(rho_blend, 1)),
         yield_mpa=max(0.2, round(yield_blend, 2)),
-        z_strength_factor=0.92 if fw.mode != "stay_in_place" else 0.85,
-        min_feature_mm=float(comp["min_channel_mm"]),
-        max_overhang_deg=shell_mat.max_overhang_deg,
-        cost_per_kg_pln=float(comp["cost_per_kg_pln"]),
-        color_hex=shell_mat.color_hex,
-        note="Efektywny kompozyt zalewowy obliczony dla MES.",
+        z_strength_factor=min(0.95, max(base_mat.z_strength_factor, 0.85)),
+        min_feature_mm=base_mat.min_feature_mm,
+        max_overhang_deg=base_mat.max_overhang_deg,
+        cost_per_kg_pln=round(w_skin * base_mat.cost_per_kg_pln + w_core * core_cost, 2),
+        color_hex=base_mat.color_hex,
+        is_future_material=bool(base_mat.is_future_material or core_props["is_future_material"]),
+        future_horizon=str(core_props["future_horizon"] or base_mat.future_horizon or ""),
+        note="Efektywny kompozyt Powłoka+Rdzeń obliczony dla MES.",
     )
+
+
+def get_effective_structural_material(spec: "BionicSpec") -> Material:
+    """Return effective structural Material for FEM: formwork composite first, then Skin+Core composite, else base."""
+    base_mat = get_material(spec.material)
+    fw = getattr(spec.bionic, "formwork", None)
+    if fw is not None and fw.enabled and fw.use_composite_in_fem:
+        comp = compute_composite_fill_properties(fw.fill_material, fw.reinforcement, fw.reinforcement_pct)
+        shell_mat = get_material(spec.print_material)
+
+        if fw.mode == "stay_in_place":
+            # Approximate sandwich/composite contribution of permanent outer shell (~18% stiffness share) + core (~82%)
+            w_shell = 0.18
+            w_core = 0.82
+            E_blend = w_shell * shell_mat.E_mpa + w_core * float(comp["E_mpa"])
+            yield_blend = w_shell * shell_mat.allowable_mpa + w_core * float(comp["yield_mpa"])
+            rho_blend = w_shell * shell_mat.density_kg_m3 + w_core * float(comp["density_kg_m3"])
+            nu_blend = w_shell * shell_mat.nu + w_core * float(comp["nu"])
+        else:
+            # Peel-away or removable mold: finished structural part is purely the cured composite fill
+            E_blend = float(comp["E_mpa"])
+            yield_blend = float(comp["yield_mpa"])
+            rho_blend = float(comp["density_kg_m3"])
+            nu_blend = float(comp["nu"])
+
+        fill = get_fill_material(fw.fill_material)
+        reinf = get_reinforcement(fw.reinforcement)
+        reinf_label = f" + {reinf.name}" if reinf.kind != "none" else ""
+        return Material(
+            id=f"fw_{fill.id}_{reinf.id}",
+            name=f"{fill.name}{reinf_label}",
+            process=f"Szalunek ({fw.mode})",
+            E_mpa=max(1.0, round(E_blend, 1)),
+            nu=float(min(0.49, max(0.1, nu_blend))),
+            density_kg_m3=max(50.0, round(rho_blend, 1)),
+            yield_mpa=max(0.2, round(yield_blend, 2)),
+            z_strength_factor=0.92 if fw.mode != "stay_in_place" else 0.85,
+            min_feature_mm=float(comp["min_channel_mm"]),
+            max_overhang_deg=shell_mat.max_overhang_deg,
+            cost_per_kg_pln=float(comp["cost_per_kg_pln"]),
+            color_hex=shell_mat.color_hex,
+            note="Efektywny kompozyt zalewowy obliczony dla MES.",
+        )
+
+    comp_skin_core = _compute_composite_skin_core_effective(spec, base_mat)
+    if comp_skin_core is not None:
+        return comp_skin_core
+
+    return base_mat
+
+
+def describe_effective_fem_material(spec: "BionicSpec") -> Dict[str, Any]:
+    """Return structured metadata describing which material or composite FEM actually evaluates."""
+    base_mat = get_material(spec.material)
+    eff_mat = get_effective_structural_material(spec)
+    fw = getattr(spec.bionic, "formwork", None)
+
+    if fw is not None and fw.enabled and fw.use_composite_in_fem:
+        fill = get_fill_material(fw.fill_material)
+        reinf = get_reinforcement(fw.reinforcement)
+        shell_mat = get_material(spec.print_material)
+        reinf_label = (
+            f"{reinf.name} ({round(float(fw.reinforcement_pct), 1)}%)"
+            if reinf.kind != "none" and float(fw.reinforcement_pct) > 0
+            else ""
+        )
+        parts_pl = [shell_mat.name if fw.mode == "stay_in_place" else f"Forma ({fw.mode})", fill.name]
+        if reinf_label:
+            parts_pl.append(reinf_label)
+        return {
+            "mode": "formwork",
+            "effective_id": eff_mat.id,
+            "effective_name": eff_mat.name,
+            "shell_material_id": shell_mat.id,
+            "shell_material_name": shell_mat.name,
+            "core_material_id": fill.id,
+            "core_material_name": fill.name,
+            "reinforcement_label": reinf_label,
+            "E_mpa": float(eff_mat.E_mpa),
+            "yield_mpa": float(eff_mat.yield_mpa),
+            "allowable_mpa": round(float(eff_mat.allowable_mpa), 2),
+            "density_kg_m3": float(eff_mat.density_kg_m3),
+            "is_future_material": bool(eff_mat.is_future_material),
+            "future_horizon": str(eff_mat.future_horizon or ""),
+            "label_pl": "Szalunek [" + " + ".join(parts_pl) + "]",
+            "label_en": "Formwork [" + " + ".join(parts_pl) + "]",
+        }
+
+    core_mat_id = str(getattr(spec.bionic, "core_fill_material", "same") or "same").strip().lower()
+    core_props = _resolve_core_fill_material_props(core_mat_id)
+    if core_props is not None:
+        foam_fiber = max(0.0, min(1.0, float(getattr(spec.bionic, "foam_fiber_reinforcement", 0.0) or 0.0)))
+        reinf_label = f"Włókna CF/GF/CNT {int(round(foam_fiber * 100))}%" if foam_fiber > 0.01 else ""
+        parts = [base_mat.name, str(core_props["name"])]
+        if reinf_label:
+            parts.append(reinf_label)
+        return {
+            "mode": "composite_skin_core",
+            "effective_id": eff_mat.id,
+            "effective_name": eff_mat.name,
+            "shell_material_id": base_mat.id,
+            "shell_material_name": base_mat.name,
+            "core_material_id": str(core_props["id"]),
+            "core_material_name": str(core_props["name"]),
+            "reinforcement_label": reinf_label,
+            "E_mpa": float(eff_mat.E_mpa),
+            "yield_mpa": float(eff_mat.yield_mpa),
+            "allowable_mpa": round(float(eff_mat.allowable_mpa), 2),
+            "density_kg_m3": float(eff_mat.density_kg_m3),
+            "is_future_material": bool(eff_mat.is_future_material),
+            "future_horizon": str(eff_mat.future_horizon or ""),
+            "label_pl": "Kompozyt [" + " + ".join(parts) + "]",
+            "label_en": "Composite [" + " + ".join(parts) + "]",
+        }
+
+    return {
+        "mode": "mono",
+        "effective_id": base_mat.id,
+        "effective_name": base_mat.name,
+        "shell_material_id": base_mat.id,
+        "shell_material_name": base_mat.name,
+        "core_material_id": base_mat.id,
+        "core_material_name": base_mat.name,
+        "reinforcement_label": "",
+        "E_mpa": float(base_mat.E_mpa),
+        "yield_mpa": float(base_mat.yield_mpa),
+        "allowable_mpa": round(float(base_mat.allowable_mpa), 2),
+        "density_kg_m3": float(base_mat.density_kg_m3),
+        "is_future_material": bool(base_mat.is_future_material),
+        "future_horizon": str(base_mat.future_horizon or ""),
+        "label_pl": f"{base_mat.name} (Monomateriał)",
+        "label_en": f"{base_mat.name} (Monomaterial)",
+    }
 
 
 def compute_recommended_wall_mm(

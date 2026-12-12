@@ -41,6 +41,8 @@ export function createManufacturingController({
     micro_truss: 'Przestrzenne mikrokratownice Octet-Truss / Auxetic zdominowane czystym rozciąganiem.',
     fgm_field: 'Ciągły gradient funkcjonalny (FGM): grubsza kora i gęstszy rdzeń w strefach naprężeń MES.',
     fractal_vascular: 'Rdzeń beleczkowy połączony z rozgałęzionymi kanałami wewnętrznymi wg prawa Murraya.',
+    structural_foam: 'Piana strukturalna lub metaliczna (PU / Alporas / CMF) o gęstości modulowanej naprężeniami.',
+    fiber_reinforced_foam: 'Piana strukturalna zbrojona włóknami kierunkowymi (CF / GF / CNT) w strefach obciążeń.',
     monolithic_solid: 'Świadomy lity monolit (beton, żelbet, metal) — w trybie koncepcyjnym bez ograniczeń szalunku czy formy!',
     hybrid_mix: 'Strefowy miks zaznaczonych struktur wewnętrznych (płynne łączenie wg naprężeń MES).',
   };
@@ -54,6 +56,8 @@ export function createManufacturingController({
     micro_truss: 'Stretching-dominated Octet-Truss / Auxetic structural micro-lattices.',
     fgm_field: 'Continuous Functionally Graded Material (FGM): thicker cortex & denser core at FEM stress peaks.',
     fractal_vascular: 'Trabecular core integrated with Murray’s Law bifurcating internal channels.',
+    structural_foam: 'Structural or metallic foam (PU / Alporas / CMF) modulated by FEM stress intensity.',
+    fiber_reinforced_foam: 'Directional fiber-reinforced foam (CF / GF / CNT) aligned with primary load paths.',
     monolithic_solid: 'Deliberate solid monolith (concrete, rebar, metal) — free from formwork limits in Conceptual mode!',
     hybrid_mix: 'Spatial blend of the checked internal core architectures modulated by FEM stress.',
   };
@@ -101,6 +105,9 @@ export function createManufacturingController({
         ? 'Bakes the chosen architecture into the STL under nozzle-width rules instead of generic slicer grid infill.'
         : 'Wypala wybraną strukturę wprost w STL pod grubość dyszy, zamiast losowej kratki ze slicera.';
     }
+    if (typeof window.refreshAllMultiSelectLabels === 'function') {
+      window.refreshAllMultiSelectLabels();
+    }
   }
 
   function renderTechGapNotice(printReport, solverMeta) {
@@ -140,12 +147,17 @@ export function createManufacturingController({
     });
 
     const conceptBox = document.getElementById('conceptualModeInfo');
+    const conceptInfoCard = document.getElementById('conceptualModeInfoCard');
+    const mfgPill = document.getElementById('mfgScopeStatusPill');
     const conceptCoreCard = document.getElementById('conceptualCoreCard');
     const printWrap = document.getElementById('print3dSettingsWrap');
+    if (conceptInfoCard) conceptInfoCard.style.display = isPrint ? 'none' : 'flex';
     if (conceptBox) conceptBox.style.display = isPrint ? 'none' : 'flex';
+    if (mfgPill) mfgPill.textContent = isPrint ? (window.currentLang === 'en' ? '3D Print' : 'Druk 3D') : (window.currentLang === 'en' ? 'Conceptual' : 'Koncepcyjny');
     if (conceptCoreCard) conceptCoreCard.style.display = 'flex';
     if (printWrap) printWrap.style.display = isPrint ? 'flex' : 'none';
     updateCoreSelectUI();
+    if (typeof window.syncMaterialUnifiedUI === 'function') window.syncMaterialUnifiedUI();
 
     const step4 = document.getElementById('stepPill4');
     if (step4) {
@@ -199,12 +211,25 @@ export function createManufacturingController({
       lastTransitionFromConceptual = true;
     } else if (currentDesignScope === 'conceptual') {
       lastTransitionFromConceptual = false;
+      const chkFw = document.getElementById('chkFormworkEnabled');
+      if (chkFw && chkFw.checked) {
+        chkFw.checked = false;
+      }
+      if (currentPrintMode === 'formwork_fill') {
+        currentPrintMode = 'auto';
+      }
+      if (typeof window.onFormworkChanged === 'function') {
+        window.onFormworkChanged(false);
+      }
     }
     if (currentDesignScope === 'print_3d' && currentPrintMode === 'auto') {
       currentPrintMode = 'solid_slicer';
     }
     updateScopeVisibilityUI();
     updateStructureModeCardsUI();
+    if (typeof window.syncBionicCorticalPrintNote === 'function') {
+      window.syncBionicCorticalPrintNote();
+    }
     const st = typeof getCurrentState === 'function' ? getCurrentState() : null;
     renderTechGapNotice(st?.print_report, st?.solver_meta);
     if (currentDesignScope === 'print_3d' && typeof setBedBoxVisible === 'function') {
@@ -275,6 +300,9 @@ export function createManufacturingController({
   function onPrintWallManualChange() {
     currentWallPerimeters = null;
     document.querySelectorAll('.btn-perim').forEach(b => b.classList.remove('btn-active'));
+    if (typeof window.syncBionicCorticalPrintNote === 'function') {
+      window.syncBionicCorticalPrintNote();
+    }
     if (typeof scheduleRebuild === 'function') scheduleRebuild(false);
   }
 
@@ -458,6 +486,9 @@ export function createManufacturingController({
 
     updateScopeVisibilityUI();
     updateStructureModeCardsUI();
+    if (typeof window.syncBionicCorticalPrintNote === 'function') {
+      window.syncBionicCorticalPrintNote();
+    }
     renderTechGapNotice(data?.print_report, data?.solver_meta);
   }
 

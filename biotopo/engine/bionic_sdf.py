@@ -4894,9 +4894,9 @@ def generate_bionic_mesh(
             effective_core_mode = "hybrid_mix"
         elif orig_core_mode != "auto":
             effective_core_mode = orig_core_mode
-        elif b_foam_fiber > 0.05 or (b_has_composite_core and "fiber" in b_core_fill_mat or "cf" in b_core_fill_mat):
+        elif b_foam_fiber > 0.05 or (b_has_composite_core and ("fiber" in b_core_fill_mat or "cf" in b_core_fill_mat)):
             effective_core_mode = "fiber_reinforced_foam"
-        elif b_has_composite_core and ("foam" in b_core_fill_mat or "cmf" in b_core_fill_mat):
+        elif b_has_composite_core:
             effective_core_mode = "structural_foam"
         elif orig_avian_reinf >= 0.35 or (orig_core_expansion >= 0.45 and orig_infill_pattern in ("solid", "bamboo_nodes")):
             effective_core_mode = "avian_pneumatic"
@@ -4932,7 +4932,7 @@ def generate_bionic_mesh(
             effective_core_mode = orig_core_mode
         elif b_foam_fiber > 0.05 or (b_has_composite_core and ("fiber" in b_core_fill_mat or "cf" in b_core_fill_mat)):
             effective_core_mode = "fiber_reinforced_foam"
-        elif b_has_composite_core and ("foam" in b_core_fill_mat or "cmf" in b_core_fill_mat):
+        elif b_has_composite_core:
             effective_core_mode = "structural_foam"
         elif orig_avian_reinf >= 0.35 or (orig_core_expansion >= 0.45 and orig_infill_pattern in ("solid", "bamboo_nodes")):
             effective_core_mode = "avian_pneumatic"
