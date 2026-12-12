@@ -3,7 +3,7 @@ name: biotopo-studio
 description: Design, inspect, validate, optimize (Hex8 FEM), and export 3D printable bionic models, brackets, enclosures, furniture, and domes via BioTop Studio (BIOTOP) using the AI Exchange protocol (`biotopo.ai_exchange.v1`), CLI, REST API, or MCP.
 metadata:
   author: "BIOTOP / BioTop Studio"
-  version: "1.1.0"
+  version: "1.1.1"
   protocol: "biotopo.ai_exchange.v1"
   requires:
     bins: ["python3", "curl"]

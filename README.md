@@ -4,7 +4,7 @@
 
 > 🌐 **Language / Język:** 🇬🇧 English (below) · 🇵🇱 **[Polski (`README_PL.md`)](README_PL.md)**
 >
-> **`v1.1.0`** | **`Python 3.10+`** | **`Hex8 FEM · SGLD · Memetic GA/MAP-Elites`** | **`Wolff 3D · Murray SDF · Formwork · Reality Bridge`** | **Dual-License: [`PolyForm NC 1.0.0 / Commercial`](LICENSE)**
+> **`v1.1.1`** | **`Python 3.10+`** | **`Hex8 FEM · SGLD · Memetic GA/MAP-Elites`** | **`Wolff 3D · Murray SDF · Formwork · Reality Bridge`** | **Dual-License: [`PolyForm NC 1.0.0 / Commercial`](LICENSE)**
 >
 > 🌐 **[QuantumIdea.pl](https://quantumidea.pl)** · **[QuantumIdea.tech](https://quantumidea.tech)** · ✨ **[Project Soul](docs/PROJECT_SOUL_EN.md)** · 📋 **[Changelog](CHANGELOG.md)** · 🤝 **[Contributing](CONTRIBUTING.md)** · 🔒 **[Security](SECURITY.md)**
 
@@ -14,15 +14,15 @@ Bionic 3D engineering environment combining dual-scale **Hex8 FEM** topology opt
 
 ## ⬇️ Download & Install (Latest Release)
 
-👉 **[Download Latest Release (`v1.1.0`)](https://github.com/inzbomba/BioTop-Revolution/releases/latest)**
+👉 **[Download Latest Release (`v1.1.1`)](https://github.com/inzbomba/BioTop-Revolution/releases/latest)**
 
 > **Tip — Not sure which file to pick?** Ignore `Source code (zip/tar.gz)` at the bottom of Releases — download the single installer for your OS from the table below:
 
 | System | What to download (from Releases) | How to install (1 step) | Daily launch |
 | :--- | :--- | :--- | :--- |
-| **Windows** | `BioTopStudio-Setup-1.1.0.exe` *(recommended 1-click installer)* | Double-click the `.exe` and follow the wizard (auto-installs Python 3.12 + `.venv` + Desktop shortcut). *From ZIP/source:* double-click `install_windows.bat` (GUI) or `install_windows_cli.bat` (terminal). | Desktop / Start Menu shortcut **BioTop Studio** or `start_windows.bat` |
-| **macOS** | `BioTopStudio-1.1.0-macos.dmg` | Open `.dmg`, drag **BioTop Studio.app** to **Applications**, and launch. *From source:* `./install_mac_linux.sh`. | **BioTop Studio.app** or `./start_mac_linux.sh` |
-| **Linux** | `biotop-studio_1.1.0_all.deb` *(Ubuntu/Debian)* or `BioTopStudio-1.1.0-linux.tar.gz` | `.deb`: `sudo apt install ./biotop-studio_*.deb` · `.tar.gz`: extract and run `./install_mac_linux.sh`. | App Menu **BioTop Studio** or `./start_mac_linux.sh` |
+| **Windows** | `BioTopStudio-Setup-1.1.1.exe` *(recommended 1-click installer)* | Double-click the `.exe` and follow the wizard (auto-installs Python 3.12 + `.venv` + Desktop shortcut). *From ZIP/source:* double-click `install_windows.bat` (GUI) or `install_windows_cli.bat` (terminal). | Desktop / Start Menu shortcut **BioTop Studio** or `start_windows.bat` |
+| **macOS** | `BioTopStudio-1.1.1-macos.dmg` | Open `.dmg`, drag **BioTop Studio.app** to **Applications**, and launch. *From source:* `./install_mac_linux.sh`. | **BioTop Studio.app** or `./start_mac_linux.sh` |
+| **Linux** | `biotop-studio_1.1.1_all.deb` *(Ubuntu/Debian)* or `BioTopStudio-1.1.1-linux.tar.gz` | `.deb`: `sudo apt install ./biotop-studio_*.deb` · `.tar.gz`: extract and run `./install_mac_linux.sh`. | App Menu **BioTop Studio** or `./start_mac_linux.sh` |
 
 ---
 
