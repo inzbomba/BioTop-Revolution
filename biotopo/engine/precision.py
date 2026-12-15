@@ -165,6 +165,13 @@ def zone_to_manifold(
         return None
     h = max(1.0, float(zone.height) + float(height_pad))
 
+    if zone.shape == "polygon" and getattr(zone, "polygon_xy", None) and len(zone.polygon_xy) >= 3:
+        poly_pts = [[float(p[0]), float(p[1])] for p in zone.polygon_xy]
+        cs = mf.CrossSection([poly_pts])
+        if cs.is_empty():
+            return None
+        return mf.Manifold.extrude(cs, h).translate([0.0, 0.0, float(zone.center[2]) - 0.5 * h])
+
     if portal_arch and zone.shape == "cylinder" and zone.axis in ("x", "y"):
         solid = _arched_portal_manifold(r, h, zone.axis)
     elif zone.shape == "sphere":
@@ -333,6 +340,8 @@ def apply_precision_cad_finish(
         "portals_cut": 0,
         "subdivided": False,
         "flat_base_trimmed": False,
+        "flat_base_cut_z_mm": None,
+        "flat_base_cut_offset_mm": 0.0,
     }
 
     man = trimesh_to_manifold(mesh)
@@ -385,6 +394,8 @@ def apply_precision_cad_finish(
                 cut_z = min_z + 0.8
             man = man.trim_by_plane([0.0, 0.0, 1.0], float(cut_z))
             stats["flat_base_trimmed"] = True
+            stats["flat_base_cut_z_mm"] = round(float(cut_z), 3)
+            stats["flat_base_cut_offset_mm"] = round(float(cut_z - min_z), 3)
         else:
             # Mechanical / Botanical / Organic CAD Interfaces
             boss_solids: List[mf.Manifold] = []
@@ -453,21 +464,18 @@ def apply_precision_cad_finish(
             if cut_solids:
                 man = man - mf.Manifold.batch_boolean(cut_solids, mf.OpType.Add)
 
-            base_trim = max(0.45, float(voxel_mm) * 0.55)
-            if ground_zones and spec.bionic.flat_base_cut:
-                z_ground = get_ground_plane_z(spec, ground_zones)
-                min_pad_h = min(float(gz.height) for gz in ground_zones)
-                pad_trim = max(base_trim, min(max(1.1, float(voxel_mm) * 0.85), 0.14 * max(min_pad_h, 4.0)))
-                cut_z = min_z + pad_trim
-                if z_ground is not None:
-                    max_safe_z = max(min_z + base_trim, float(z_ground) + max(1.1, float(voxel_mm) * 0.85))
-                    cut_z = min(cut_z, max_safe_z)
+            base_trim = min(0.12, float(voxel_mm) * 0.12)
+            if spec.bionic.flat_base_cut:
+                cut_z = min_z + base_trim
+                if ground_zones:
+                    z_ground = get_ground_plane_z(spec, ground_zones)
+                    if z_ground is not None:
+                        cut_z = min(max(cut_z, float(z_ground)), min_z + max(base_trim, 0.25))
+                    stats["ground_contacts_trimmed"] = len(ground_zones)
                 man = man.trim_by_plane([0.0, 0.0, 1.0], float(cut_z))
                 stats["flat_base_trimmed"] = True
-                stats["ground_contacts_trimmed"] = len(ground_zones)
-            elif spec.bionic.flat_base_cut:
-                man = man.trim_by_plane([0.0, 0.0, 1.0], float(min_z + base_trim))
-                stats["flat_base_trimmed"] = True
+                stats["flat_base_cut_z_mm"] = round(float(cut_z), 3)
+                stats["flat_base_cut_offset_mm"] = round(float(cut_z - min_z), 3)
 
         man = _filter_significant_components(man)
         if man.status() == mf.Error.NoError and not man.is_empty():

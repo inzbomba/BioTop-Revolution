@@ -4,7 +4,7 @@
 
 > 🌐 **Language / Język:** 🇬🇧 English (below) · 🇵🇱 **[Polski (`README_PL.md`)](README_PL.md)**
 >
-> **`v1.1.1`** | **`Python 3.10+`** | **`Hex8 FEM · SGLD · Memetic GA/MAP-Elites`** | **`Wolff 3D · Murray SDF · Formwork · Reality Bridge`** | **Dual-License: [`PolyForm NC 1.0.0 / Commercial`](LICENSE)**
+> **`v1.2.0`** | **`Python 3.10+`** | **`Hex8 FEM · SGLD · Memetic GA/MAP-Elites`** | **`Wolff 3D · Murray SDF · Formwork · Reality Bridge`** | **Dual-License: [`PolyForm NC 1.0.0 / Commercial`](LICENSE)**
 >
 > 🌐 **[QuantumIdea.pl](https://quantumidea.pl)** · **[QuantumIdea.tech](https://quantumidea.tech)** · ✨ **[Project Soul](docs/PROJECT_SOUL_EN.md)** · 📋 **[Changelog](CHANGELOG.md)** · 🤝 **[Contributing](CONTRIBUTING.md)** · 🔒 **[Security](SECURITY.md)**
 
@@ -14,15 +14,15 @@ Bionic 3D engineering environment combining dual-scale **Hex8 FEM** topology opt
 
 ## ⬇️ Download & Install (Latest Release)
 
-👉 **[Download Latest Release (`v1.1.1`)](https://github.com/inzbomba/BioTop-Revolution/releases/latest)**
+👉 **[Download Latest Release (`v1.2.0`)](https://github.com/inzbomba/BioTop-Revolution/releases/latest)**
 
 > **Tip — Not sure which file to pick?** Ignore `Source code (zip/tar.gz)` at the bottom of Releases — download the single installer for your OS from the table below:
 
 | System | What to download (from Releases) | How to install (1 step) | Daily launch |
 | :--- | :--- | :--- | :--- |
-| **Windows** | `BioTopStudio-Setup-1.1.1.exe` *(recommended 1-click installer)* | Double-click the `.exe` and follow the wizard (auto-installs Python 3.12 + `.venv` + Desktop shortcut). *From ZIP/source:* double-click `install_windows.bat` (GUI) or `install_windows_cli.bat` (terminal). | Desktop / Start Menu shortcut **BioTop Studio** or `start_windows.bat` |
-| **macOS** | `BioTopStudio-1.1.1-macos.dmg` | Open `.dmg`, drag **BioTop Studio.app** to **Applications**, and launch. *From source:* `./install_mac_linux.sh`. | **BioTop Studio.app** or `./start_mac_linux.sh` |
-| **Linux** | `biotop-studio_1.1.1_all.deb` *(Ubuntu/Debian)* or `BioTopStudio-1.1.1-linux.tar.gz` | `.deb`: `sudo apt install ./biotop-studio_*.deb` · `.tar.gz`: extract and run `./install_mac_linux.sh`. | App Menu **BioTop Studio** or `./start_mac_linux.sh` |
+| **Windows** | `BioTopStudio-Setup-1.2.0.exe` *(recommended 1-click installer)* | Double-click the `.exe` and follow the wizard (auto-installs Python 3.12 + `.venv` + Desktop shortcut). *From ZIP/source:* double-click `install_windows.bat` (GUI) or `install_windows_cli.bat` (terminal). | Desktop / Start Menu shortcut **BioTop Studio** or `start_windows.bat` |
+| **macOS** | `BioTopStudio-1.2.0-macos.dmg` | Open `.dmg`, drag **BioTop Studio.app** to **Applications**, and launch. *From source:* `./install_mac_linux.sh`. | **BioTop Studio.app** or `./start_mac_linux.sh` |
+| **Linux** | `biotop-studio_1.2.0_all.deb` *(Ubuntu/Debian)* or `BioTopStudio-1.2.0-linux.tar.gz` | `.deb`: `sudo apt install ./biotop-studio_*.deb` · `.tar.gz`: extract and run `./install_mac_linux.sh`. | App Menu **BioTop Studio** or `./start_mac_linux.sh` |
 
 ---
 
@@ -39,14 +39,15 @@ Bionic 3D engineering environment combining dual-scale **Hex8 FEM** topology opt
 
 ## 4 Breakthrough Pillars (*Organic Creation*)
 
-1. **Zero-Bias Conceptual Mode, 9 Internal Core Architectures (`internal_core_mode`) & Asymmetric FEM:**
-   - Strict separation between pure physical optimization (`conceptual` — zero printer-bed or nozzle constraints) and hard DfAM auditing (`print_3d`), with **9 internal core architectures** (trabecular bone/Wolff, TPMS minimal, cellular spinodoid/Voronoi, avian pneumatic septa, hollow shell/tube, micro-truss, FGM gradient field, Murray vascular network, monolithic solid), **Core Efficiency (Bone Index)** metrics, **Technology Gap** notices, **🦴 X-Ray (RTG)** / **🔬 CT Scan** inspection, plus tension/compression asymmetry, eigenfrequency, and buckling support.
+1. **Zero-Bias Conceptual Mode, Two-Material Skin+Core FEM & Architectural Scale-Model Mode:**
+   - Strict separation between pure physical optimization (`conceptual` — zero printer-bed or nozzle constraints) and hard DfAM auditing (`print_3d`), with **internal core architectures** (`internal_core_mode`), **Two-Material Skin+Core Voxel FEM** (`final_check` separating continuous outer skin vs enclosed core pockets with composite mass), **`optimizer.symmetry`** mirror filtering, **Core Efficiency (Bone Index)** metrics, **🦴 X-Ray (RTG)** / **🔬 CT Scan** inspection, plus tension/compression asymmetry, eigenfrequency, and buckling support.
+   - **Architectural & Scale-Model (`scale_model_mode`) Workflow:** nozzle-aware auto-thickening with 1:1 full-scale delta report, `flat_top` roof plates, distributed `surface_pressure_kpa` loads, top-down plate stress map & skylight cutouts (`/api/plate_stress_map`), `skeleton.json` curve/node graph export, `1920×1080+` transparent single-view preview renders, and 3D force-equilibrium arboreal tree supports (`/api/architectural/tree_support`).
 2. **SGLD + Memetic Genetic Algorithm (`GA`) / Pareto / MAP-Elites:**
    - Escapes local minima using exploratory **SGLD** perturbations (**Cosine Annealing**, **Spatial Dropout**, reproducible **Seed**) and evolves non-obvious solution families across a Pareto front and MAP-Elites diversity archive.
 3. **3D Wolff Stress Streamlines, Growth Timeline & Murray Vascular Channels:**
    - Traces 3D principal stress trajectories (`trace_wolff_streamlines`) with animated WebGL flow pulses, `.biotop.field.npz` tensor field export, and hierarchical Murray-law internal channels (`build_murray_vascular_sdf`).
-4. **Formwork (Lost/Peel-Away/2-Part Molds) & Reality Bridge:**
-   - Printable lost, peel-away, and 2-part ZIP casting molds with a composite calculator for **14 fill materials** and **9 reinforcements**, plus **Reality Bridge** physical `65×28×8 mm` calibration coupons compensating real-world printer shrinkage and clearances.
+4. **Formwork (Lost/Peel-Away/2-Part/Open-Top Molds), Multi-Criteria Orientation & Reality Bridge:**
+   - Printable lost, peel-away, 2-part ZIP, and **`open_top`** single-piece casting molds with demolding undercut/draft analysis, rheology-safe port sizing (`auto_adjust_ports_for_flow`), and a composite calculator for **14 fill materials** (including structural **gypsum**) and **9 reinforcements**, multi-criteria print orientation (`-Z` upside-down, tipping/stability ratio, bed contact area, support mark locations) + custom plane splitting (`custom_cut_axis`, `custom_cut_points`, `auto_lay_flat`), and **Reality Bridge** physical `65×28×8 mm` calibration coupons.
 
 ---
 

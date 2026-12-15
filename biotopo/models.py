@@ -26,7 +26,11 @@ class FunctionalZone(BaseModel):
             "room_cavity = interior room (architecture), opening = door/window cut through the shell"
         ),
     )
-    shape: Literal["cylinder", "sphere", "box", "dome", "ellipsoid"] = Field(default="cylinder")
+    shape: Literal["cylinder", "sphere", "box", "dome", "ellipsoid", "polygon"] = Field(default="cylinder")
+    polygon_xy: Optional[List[Tuple[float, float]]] = Field(
+        default=None,
+        description="2D polygon vertices [(x, y), ...] in mm extruded along Z when shape == 'polygon'",
+    )
     center: Tuple[float, float, float] = Field(default=(0.0, 0.0, 0.0))
     radius: float = Field(default=8.0, gt=0.0, description="Outer radius / half-width X [mm]")
     hole_radius: float = Field(default=0.0, ge=0.0, description="Bolt hole radius (or Y half-axis for box/dome/ellipsoid) [mm]")
@@ -36,6 +40,43 @@ class FunctionalZone(BaseModel):
     force_vector: Tuple[float, float, float] = Field(
         default=(0.0, 0.0, -100.0), description="Force [N] for role == 'load' (real-world value)"
     )
+    add_solid_boss: Optional[bool] = Field(
+        default=None,
+        description="Whether a 'load' zone adds a solid boss block (None = legacy auto; False = surface load only without protruding boss)",
+    )
+    preserve_exact_thickness: bool = Field(
+        default=False,
+        description="For role == 'solid_body': preserve exact specified thickness without organic inflation or smoothing",
+    )
+    fixed_dofs: Optional[str] = Field(
+        default=None,
+        description=(
+            "For role in ('anchor', 'ground_contact'): constrained translation axes subset of 'xyz' "
+            "(e.g. 'z', 'yz', 'xz', 'xyz'; None = full 'xyz' fixity)."
+        ),
+    )
+
+    @field_validator("fixed_dofs", mode="before")
+    @classmethod
+    def _normalize_fixed_dofs(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        if isinstance(v, str):
+            raw = v.strip().lower()
+            if not raw:
+                return None
+            chars = list(raw)
+        elif isinstance(v, (list, tuple, set)):
+            chars = [str(item).strip().lower() for item in v if str(item).strip()]
+            if not chars:
+                return None
+        else:
+            raise ValueError("fixed_dofs musi być ciągiem osi z zestawu {'x', 'y', 'z'} (np. 'z', 'yz', 'xyz').")
+        bad = [c for c in chars if c not in ("x", "y", "z")]
+        if bad:
+            raise ValueError(f"Nieprawidłowe osie w fixed_dofs: {bad}; dozwolone są tylko 'x', 'y', 'z'.")
+        canon = "".join(ax for ax in ("x", "y", "z") if ax in chars)
+        return canon or None
 
     @field_validator("center", "force_vector")
     @classmethod
@@ -87,25 +128,68 @@ class FunctionalZone(BaseModel):
 
 
 class OrganicStroke(BaseModel):
-    """Smooth parametric 3D organic limb, spine, lofted plate, oriented ring, or cutout for freeform & bionic designs."""
+    """Smooth parametric 3D organic limb, spine, lofted plate, oriented ring, shell, wall, or cutout."""
 
     name: str = Field(default="limb_1")
-    kind: Literal["spine", "ring", "cutout", "plate"] = Field(
+    kind: Literal["spine", "ring", "cutout", "plate", "shell", "wall"] = Field(
         default="spine",
         description=(
             "spine = smooth tapered curve/branch; ring = torus loop (points[0]=center, optional points[1]=normal vector); "
-            "plate = flat/beveled wide loft ribbon along polyline; cutout = smooth subtraction"
+            "plate = flat/beveled wide loft ribbon along polyline; shell = heightfield funicular shell; "
+            "wall = planar panel with polygon/mask openings; cutout = smooth subtraction"
         ),
     )
     points: List[Tuple[float, float, float]] = Field(
         default_factory=lambda: [(-30.0, 0.0, 0.0), (0.0, 0.0, 5.0), (30.0, 0.0, 0.0)],
-        min_length=1,
-        description="2 to 8 control points [mm] defining the organic path (or center [+ normal vector] for ring)",
+        min_length=0,
+        description="2 to 8 control points [mm] defining the organic path (or center [+ normal vector] for ring; optional for shell/wall)",
     )
     radius_start: float = Field(default=5.0, ge=0.5, le=5000.0, description="Radius / half-width at start (or major radius for ring)")
     radius_end: float = Field(default=3.5, ge=0.4, le=5000.0, description="Radius / half-width at end (or tube radius for ring)")
     flatten_z: float = Field(default=1.0, ge=0.04, le=5.0, description="<1.0 flattens Z thickness (handles, blades, panels)")
     flatten_y: float = Field(default=1.0, ge=0.04, le=5.0, description="<1.0 flattens Y")
+    flat_top: bool = Field(
+        default=False,
+        description="For kind == 'plate': clamp upper surface to an exact flat plane without capsule waviness or rib blend bulge",
+    )
+    surface_pressure_kpa: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=5000.0,
+        description="Distributed surface pressure [kPa] applied directly onto plate strokes without creating load boss blocks",
+    )
+    group: Optional[str] = Field(
+        default=None,
+        description="Optional stroke group name: hard union within the same group, _smin only between groups",
+    )
+    applies_to: Optional[List[str]] = Field(
+        default=None,
+        description="For kind == 'cutout': list of stroke names or group names to cut (None = cut all)",
+    )
+    width_start: Optional[float] = Field(
+        default=None, gt=0.0, le=10000.0, description="Explicit total cross-section width at start [mm] (decouples from thickness)"
+    )
+    width_end: Optional[float] = Field(
+        default=None, gt=0.0, le=10000.0, description="Explicit total cross-section width at end [mm] (decouples from thickness)"
+    )
+    thickness_start: Optional[float] = Field(
+        default=None, gt=0.0, le=5000.0, description="Explicit total thickness at start [mm] (decouples from width)"
+    )
+    thickness_end: Optional[float] = Field(
+        default=None, gt=0.0, le=5000.0, description="Explicit total thickness at end [mm] (decouples from width)"
+    )
+    plane_normal: Optional[Tuple[float, float, float]] = Field(
+        default=None,
+        description="Optional thickness normal vector [nx, ny, nz] for plates/veins in arbitrary 3D planes",
+    )
+    shell_data: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="For kind == 'shell': {grid: {x0_mm, y0_mm, h_mm, nx, ny}, z_mid_mm, thickness_mm, openings}",
+    )
+    wall_data: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="For kind == 'wall': {origin_mm, u, v, n, thickness_mm, outline_uv_mm, openings_uv_mm, mask, cell_mm, uv_min_mm, corner_radius_mm}",
+    )
     mode_hint: Optional[
         Literal[
             "solid_shell",
@@ -147,9 +231,47 @@ class OrganicStroke(BaseModel):
         for pt in self.points:
             if not all(math.isfinite(float(c)) for c in pt):
                 raise ValueError("Punkty krzywej OrganicStroke muszą mieć skończone współrzędne.")
-        if self.kind != "ring" and len(self.points) < 2:
+        if self.kind in ("spine", "plate", "cutout") and len(self.points) < 2:
             raise ValueError(f"Krzywa '{self.name}' (kind={self.kind}) wymaga co najmniej 2 punktów kontrolnych.")
+        if self.kind == "ring" and len(self.points) < 1:
+            raise ValueError(f"Krzywa '{self.name}' (kind=ring) wymaga co najmniej 1 punktu środka.")
+        if self.kind == "shell" and not self.shell_data:
+            raise ValueError(f"Prymityw '{self.name}' (kind=shell) wymaga pola shell_data.")
+        if self.kind == "wall" and not self.wall_data:
+            raise ValueError(f"Prymityw '{self.name}' (kind=wall) wymaga pola wall_data.")
         return self
+
+
+class LoadCase(BaseModel):
+    """Single mechanical/thermal load case definition for final_check envelope analysis."""
+
+    name: str = Field(default="", description="Optional label for the load case")
+    pattern: str = Field(
+        default="full",
+        description="Pattern: 'full', 'half_x-', 'half_x+', 'half_y-', 'side_y+', 'point', 'thermal', 'wind+', 'wind-'",
+    )
+    factor: float = Field(default=1.0, description="Multiplier for mechanical loads in this case")
+    self_weight: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        description="Optional self-weight multiplier for this load case (None = default 1.0 when self-weight is enabled)",
+    )
+    wind_factor: float = Field(
+        default=1.0,
+        description="Multiplier for wind loads in wind+/wind- load cases",
+    )
+    temperature_factor: Optional[float] = Field(
+        default=None,
+        description="Optional multiplier for thermal delta-T in this case",
+    )
+    split_mm: Optional[float] = Field(
+        default=None,
+        description="Optional split coordinate [mm] for half/side patterns",
+    )
+    radius_mm: float = Field(default=0.0, ge=0.0, description="Influence radius [mm] for point load pattern")
+    x: Optional[float] = Field(default=None, description="Point load X coordinate [mm] when pattern='point'")
+    y: Optional[float] = Field(default=None, description="Point load Y coordinate [mm] when pattern='point'")
+    P: Optional[float] = Field(default=None, description="Point load magnitude [N] when pattern='point'")
 
 
 class LoadSettings(BaseModel):
@@ -195,6 +317,14 @@ class LoadSettings(BaseModel):
     gravity_scales_live_load: bool = Field(
         default=True,
         description="Skaluj ciężar użytkowy (siły grawitacyjne) proporcjonalnie do gravity_g",
+    )
+    temperature_uniform_k: float = Field(
+        default=0.0,
+        description="Uniform temperature change ΔT [K] for thermal pre-strain in final_check",
+    )
+    load_cases: List[LoadCase] = Field(
+        default_factory=list,
+        description="Optional load case definitions for final_check envelope analysis",
     )
 
 
@@ -273,6 +403,10 @@ class OptimizerSettings(BaseModel):
             "'coarse' = optimiser grid (fast, optimistic on thin members/cores), 'final_body' = final-body check "
             "(forces final_check). Note: iterative AI loop (run_iterative_design) still evaluates coarse SF."
         ),
+    )
+    symmetry: List[Literal["x", "y", "z"]] = Field(
+        default_factory=list,
+        description="Optional mirror symmetry axes enforced on density/sensitivity fields during FEM optimization (e.g. ['y'])",
     )
 
     @field_validator("methods_mix", mode="before")
@@ -506,9 +640,9 @@ class FormworkSettings(BaseModel):
         default=False,
         description="Enable formwork / casting shell mode (hollow shell or 2-part mold for liquid/composite fill)",
     )
-    mode: Literal["stay_in_place", "peel_away", "removable_mold"] = Field(
+    mode: Literal["stay_in_place", "peel_away", "removable_mold", "open_top"] = Field(
         default="stay_in_place",
-        description="stay_in_place (lost composite shell), peel_away (break-away V-groove shell), removable_mold (2-part split mold)",
+        description="stay_in_place (lost composite shell), peel_away (break-away V-groove shell), removable_mold (2-part split mold), open_top (single-piece open-top casting mold)",
     )
     fill_material: str = Field(
         default="epoxy_resin",
@@ -612,6 +746,10 @@ class FormworkSettings(BaseModel):
     ] = Field(
         default="custom",
         description="Profil otworu technologicznego pod metodę aplikacji wypełnienia (lejek, słomka/pistolet pianki PU, strzykawka/kartusz kleju).",
+    )
+    auto_adjust_ports_for_flow: bool = Field(
+        default=True,
+        description="Automatically widen pour port and vents to rheology minimum when flowability_ok is False",
     )
 
 
@@ -928,6 +1066,39 @@ class BionicParameters(BaseModel):
         default_factory=FormworkSettings,
         description="Formwork / casting shell parameters for pourable fills (foam, resin, concrete, composites)",
     )
+    clip_to_bounding_box: bool = Field(
+        default=False,
+        description="Hard-clip final SDF geometry to spec.bounding_box_mm envelope",
+    )
+    scale_model_mode: bool = Field(
+        default=False,
+        description="Scale-model ('makieta') mode: automatically thicken members thinner than nozzle minimum with 1:1 full-scale report",
+    )
+    fenestration_max_area_pct: float = Field(
+        default=25.0,
+        ge=0.0,
+        le=75.0,
+        description="Maximum area fraction [%] removed by skylight / plate fenestration cutouts",
+    )
+    fenestration_stress_threshold_mpa: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        description="Optional Von Mises stress threshold [MPa] below which plate skylights/fenestrations are cut",
+    )
+    allow_disconnected: bool = Field(
+        default=False,
+        description="Allow intentionally multi-body outputs without flagging result_flag='disconnected'",
+    )
+    voxel_size_mm: Optional[float] = Field(
+        default=None,
+        ge=0.2,
+        le=50.0,
+        description="Explicit SDF voxel size [mm] overriding automatic grid budget (capped for memory safety)",
+    )
+    fenestration_mode: Literal["periodic", "beso"] = Field(
+        default="periodic",
+        description="Fenestration mode: 'periodic' cell field or 'beso' mask",
+    )
 
     @model_validator(mode="after")
     def _sync_manufacturing_flags(self) -> "BionicParameters":
@@ -1097,6 +1268,18 @@ class BionicSpec(BaseModel):
     project_name: str = Field(default="Bionic_Part")
     description: str = Field(default="")
     bounding_box_mm: Tuple[float, float, float] = Field(default=(100.0, 50.0, 60.0))
+    bounding_box_center_mm: Optional[Tuple[float, float, float]] = Field(
+        default=None,
+        description="Optional explicit domain center [x, y, z] in mm instead of auto-centered 0",
+    )
+    bounding_box_min_mm: Optional[Tuple[float, float, float]] = Field(
+        default=None,
+        description="Optional explicit domain minimum corner [x_min, y_min, z_min] in mm",
+    )
+    front_axis: Literal["+x", "-x", "+y", "-y", "+z", "-z"] = Field(
+        default="+x",
+        description="Semantic front direction of the object for automated scene placement",
+    )
 
     @model_validator(mode="before")
     @classmethod

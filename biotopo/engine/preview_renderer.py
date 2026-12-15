@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import trimesh
 from PIL import Image, ImageDraw, ImageFont
+
+if TYPE_CHECKING:
+    from biotopo.models import BionicSpec
 
 
 _ROLE_COLORS: Dict[str, Tuple[int, int, int]] = {
@@ -180,9 +183,17 @@ def render_mesh_view(
     bounds_mm: Optional[Tuple[float, float, float]] = None,
     cull_backfaces: bool = True,
     meta: Optional[Dict[str, Any]] = None,
+    show_stress: bool = True,
+    transparent_bg: bool = False,
+    show_axes: bool = True,
+    show_title: bool = True,
 ) -> Image.Image:
-    """Render an orthographic shaded 3D view of a mesh onto a dark studio canvas."""
-    img = Image.new("RGB", (width, height), (15, 21, 32))
+    """Render an orthographic shaded 3D view of a mesh onto a studio or transparent RGBA canvas."""
+    img = (
+        Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        if transparent_bg
+        else Image.new("RGB", (width, height), (15, 21, 32))
+    )
     draw = ImageDraw.Draw(img)
     font = _load_font(12)
     rot = _view_rotation_matrix(elev_deg, azim_deg)
@@ -195,8 +206,9 @@ def render_mesh_view(
         hx, hy, hz = [float(b) * 0.5 for b in bounds_mm]
         pts_for_bounds.append(np.array([[-hx, -hy, -hz], [hx, hy, hz]], dtype=np.float32))
     if not pts_for_bounds:
-        draw.text((14, 14), f"{title} (brak geometrii)" if title else "Brak geometrii", fill=(248, 113, 113), font=font)
-        draw.text((14, 34), "Brak trojkatow siatki", fill=(248, 113, 113), font=font)
+        if show_title:
+            draw.text((14, 14), f"{title} (brak geometrii)" if title else "Brak geometrii", fill=(248, 113, 113), font=font)
+            draw.text((14, 34), "Brak trojkatow siatki", fill=(248, 113, 113), font=font)
         return img
 
     stacked = np.vstack(pts_for_bounds)
@@ -241,20 +253,30 @@ def render_mesh_view(
         max_draw_faces = 550000
         face_colors = None
         is_stress_colormap = False
-        try:
-            vis_kind = getattr(mesh.visual, "kind", None)
-            v_cols = getattr(mesh.visual, "vertex_colors", None)
-            f_cols = getattr(mesh.visual, "face_colors", None)
-            if vis_kind == "vertex" and v_cols is not None and len(v_cols) == len(verts):
-                face_colors = np.asarray(v_cols, dtype=np.float32)[faces, :3].mean(axis=1)
-                is_stress_colormap = True
-            elif f_cols is not None and len(f_cols) == len(faces):
-                face_colors = np.asarray(f_cols[:, :3], dtype=np.float32)
-            elif v_cols is not None and len(v_cols) == len(verts):
-                face_colors = np.asarray(v_cols, dtype=np.float32)[faces, :3].mean(axis=1)
-                is_stress_colormap = True
-        except Exception:
-            face_colors = None
+        if show_stress:
+            try:
+                vis_kind = getattr(mesh.visual, "kind", None)
+                v_cols = getattr(mesh.visual, "vertex_colors", None)
+                f_cols = getattr(mesh.visual, "face_colors", None)
+                if vis_kind == "vertex" and v_cols is not None and len(v_cols) == len(verts):
+                    face_colors = np.asarray(v_cols, dtype=np.float32)[faces, :3].mean(axis=1)
+                    is_stress_colormap = True
+                elif f_cols is not None and len(f_cols) == len(faces):
+                    face_colors = np.asarray(f_cols[:, :3], dtype=np.float32)
+                elif v_cols is not None and len(v_cols) == len(verts):
+                    face_colors = np.asarray(v_cols, dtype=np.float32)[faces, :3].mean(axis=1)
+                    is_stress_colormap = True
+            except Exception:
+                face_colors = None
+        else:
+            # When show_stress=False, ignore vertex_colors and use explicit face_colors only (e.g. Stage 1 parts)
+            try:
+                vis_kind = getattr(mesh.visual, "kind", None)
+                f_cols = getattr(mesh.visual, "face_colors", None)
+                if vis_kind == "face" and f_cols is not None and len(f_cols) == len(faces):
+                    face_colors = np.asarray(f_cols[:, :3], dtype=np.float32)
+            except Exception:
+                face_colors = None
 
         if len(faces) > max_draw_faces:
             # Vertex grid-merge decimation preserves contiguous surface without Swiss-cheese holes
@@ -392,10 +414,12 @@ def render_mesh_view(
                 draw.line(xy, fill=(45, 212, 191), width=2)
 
     if mesh is None or len(getattr(mesh, "faces", [])) == 0 or len(getattr(mesh, "vertices", [])) == 0:
-        draw.text((14, 36), "Brak trojkatow siatki", fill=(248, 113, 113), font=font)
+        if show_title or not transparent_bg:
+            draw.text((14, 36), "Brak trojkatow siatki", fill=(248, 113, 113), font=font)
 
-    _draw_axes_triad(draw, rot, width, height, font)
-    if title:
+    if show_axes:
+        _draw_axes_triad(draw, rot, width, height, font)
+    if show_title and title:
         tb = draw.textbbox((13, 12), title, font=font)
         badge_x1 = min(width - 8, int(tb[2]) + 8)
         badge_y1 = max(30, int(tb[3]) + 5)
@@ -448,6 +472,83 @@ def _mesh_has_stress_colormap(mesh: Optional[trimesh.Trimesh], meta: Optional[Di
     return False
 
 
+def render_single_highres_view(
+    mesh: Optional[trimesh.Trimesh],
+    output_path: Union[Path, str],
+    view: str = "iso",
+    width: int = 1920,
+    height: int = 1080,
+    azimuth_deg: Optional[float] = None,
+    elevation_deg: Optional[float] = None,
+    show_stress: bool = True,
+    transparent_bg: bool = False,
+    show_axes: bool = False,
+    show_title: bool = False,
+    spec: Optional[BionicSpec] = None,
+    include_zones: bool = False,
+    base_color: Tuple[int, int, int] = (180, 195, 215),
+) -> Path:
+    """Render a single high-resolution (up to 4096x4096) PNG view with optional alpha & stress toggle."""
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    w = max(320, min(4096, int(width)))
+    h = max(320, min(4096, int(height)))
+
+    view_map: Dict[str, Tuple[float, float]] = {
+        "iso": (38.0, 26.0),
+        "top": (0.0, 89.9),
+        "front": (0.0, 0.0),
+        "side": (90.0, 0.0),
+        "bottom": (0.0, -89.9),
+    }
+    view_key = str(view or "iso").strip().lower()
+    if view_key in view_map:
+        az, el = view_map[view_key]
+    else:
+        az = 38.0 if azimuth_deg is None else float(azimuth_deg)
+        el = 26.0 if elevation_deg is None else float(elevation_deg)
+
+    zones: Optional[List[Any]] = None
+    strokes: Optional[List[Any]] = None
+    if spec is not None and include_zones:
+        try:
+            from biotopo.engine.topo_solver import apply_effective_load_direction
+
+            spec_eff = apply_effective_load_direction(spec)
+        except Exception:
+            spec_eff = spec
+        zones = getattr(spec_eff, "zones", None)
+        strokes = getattr(spec_eff, "strokes", None)
+
+    has_geom = mesh is not None and len(getattr(mesh, "faces", [])) > 0 and len(getattr(mesh, "vertices", [])) > 0
+    bounds_mm = None if has_geom or spec is None else getattr(spec, "bounding_box_mm", None)
+
+    title_str = ""
+    if show_title:
+        proj_name = getattr(spec, "project_name", "") if spec is not None else ""
+        title_str = f"{proj_name} ({view_key})" if proj_name else view_key
+
+    img = render_mesh_view(
+        mesh=mesh,
+        elev_deg=el,
+        azim_deg=az,
+        width=w,
+        height=h,
+        zones=zones,
+        strokes=strokes,
+        title=title_str,
+        base_color=base_color,
+        bounds_mm=bounds_mm,
+        show_stress=show_stress,
+        transparent_bg=transparent_bg,
+        show_axes=show_axes,
+        show_title=show_title,
+    )
+    img.save(out, format="PNG", optimize=True)
+    return out
+
+
 def render_multiview_sheet(
     mesh: Optional[trimesh.Trimesh],
     out_path: Union[Path, str],
@@ -459,10 +560,13 @@ def render_multiview_sheet(
     panel_h: int = 400,
     bounds_mm: Optional[Tuple[float, float, float]] = None,
     cull_backfaces: bool = True,
+    show_stress: bool = True,
 ) -> Path:
     """Create a 2x2 CAD inspection sheet (Iso 3D, Front XZ, Side YZ, Top XY) with metrics footer."""
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
+    panel_w = max(160, min(4096, int(520 if panel_w is None else panel_w)))
+    panel_h = max(120, min(4096, int(400 if panel_h is None else panel_h)))
 
     views = (
         ("Izometria 3D", 26.0, 38.0),
@@ -486,6 +590,7 @@ def render_multiview_sheet(
             bounds_mm=bounds_mm,
             cull_backfaces=cull_backfaces,
             meta=meta,
+            show_stress=show_stress,
         )
         px = (idx % 2) * panel_w
         py = (idx // 2) * panel_h
@@ -507,8 +612,8 @@ def render_multiview_sheet(
     elif bounds_mm is not None:
         ext_str = f"{bounds_mm[0]:.1f}x{bounds_mm[1]:.1f}x{bounds_mm[2]:.1f} mm"
 
-    has_stress_legend = _mesh_has_stress_colormap(mesh, m)
-    bar_w = 190
+    has_stress_legend = show_stress and _mesh_has_stress_colormap(mesh, m)
+    bar_w = min(190, max(60, panel_w // 2))
     bar_h = 10
     bar_x0 = panel_w * 2 - bar_w - 18
     bar_y0 = panel_h * 2 + 28
@@ -537,10 +642,16 @@ def render_multiview_sheet(
     gc_str = ""
     if int(m.get("ground_contact_count") or 0) > 0:
         gc_str = f" | Styk: {m.get('ground_contact_area_cm2', '-')} cm2 ({m.get('ground_max_pressure_mpa', '-')} MPa)"
+    sf_unreliable = bool(m.get("coarse_sf_unreliable")) and m.get("sf_source") != "final_body"
+    sf_label = (
+        "SF MES: niewiarygodny (siatka za rzadka)"
+        if sf_unreliable
+        else f"SF MES: {m.get('safety_factor', '-')}"
+    )
     line2 = _fit_text_width(
         draw,
         (
-            f"SF MES: {m.get('safety_factor', '-')} | "
+            f"{sf_label} | "
             f"Max VM: {vm_str} MPa | "
             f"Kt: {kt_str} | "
             f"Obj: {m.get('volume_cm3', '-')} cm3 | "

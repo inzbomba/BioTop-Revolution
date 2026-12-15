@@ -7,7 +7,7 @@ treat them as engineering estimates, not certified design values.
 
 from __future__ import annotations
 import warnings
-from typing import Dict
+from typing import Dict, Optional
 from pydantic import BaseModel, Field
 
 
@@ -28,6 +28,21 @@ class Material(BaseModel):
     z_strength_factor: float = Field(
         default=1.0,
         description="Strength knock-down between layers (anisotropy of printed parts). Used conservatively.",
+    )
+    alpha_per_k: float = Field(
+        default=0.0,
+        ge=0.0,
+        description="Thermal expansion coefficient [1/K]; 0.0 falls back to final_check THERMAL_ALPHA_PER_K table",
+    )
+    E_dyn_mpa: Optional[float] = Field(
+        default=None,
+        gt=0.0,
+        description="Optional dynamic Young's modulus [MPa] for modal analysis (None = use E_mpa)",
+    )
+    E_long_mpa: Optional[float] = Field(
+        default=None,
+        gt=0.0,
+        description="Optional long-term effective Young's modulus [MPa] for creep/deflection checks (None = use E_mpa)",
     )
     min_feature_mm: float = Field(description="Smallest reliable printable strut/wall [mm]")
     max_overhang_deg: float = Field(default=45.0, description="Max self-supporting overhang from vertical [deg]")
@@ -103,25 +118,35 @@ MATERIALS: Dict[str, Material] = {
             cost_per_kg_pln=1800, color_hex="#a5a9ad",
         ),
         Material(
-            id="concrete_3dp", name="Beton drukowany 3D (3DCP)", process="3DCP", E_mpa=30000, nu=0.2,
+            id="concrete_3dp", name="Beton drukowany 3D (3DCP)", process="3DCP", E_mpa=30000,
+            E_dyn_mpa=30000, E_long_mpa=10000, nu=0.2,
             density_kg_m3=2300, yield_mpa=3.0, compressive_strength_ratio=6.0, z_strength_factor=0.7, min_feature_mm=40.0,
             max_overhang_deg=20, cost_per_kg_pln=0.6, color_hex="#b5aea3",
             note="Wytrzymałość na ROZCIĄGANIE ~3 MPa (ściskanie ~40 MPa) – liczone konserwatywnie",
         ),
         Material(
-            id="concrete", name="Beton konstrukcyjny C30/37 (czysty beton)", process="Szalunek / Odlew", E_mpa=33000, nu=0.2,
-            density_kg_m3=2400, yield_mpa=3.0, compressive_strength_ratio=6.0, z_strength_factor=0.95, min_feature_mm=50.0,
+            id="concrete", name="Beton konstrukcyjny C30/37 (czysty beton)", process="Szalunek / Odlew", E_mpa=33000,
+            E_dyn_mpa=33000, E_long_mpa=11000, nu=0.2,
+            density_kg_m3=2400, yield_mpa=3.0, compressive_strength_ratio=6.0, z_strength_factor=0.95, min_feature_mm=15.0,
             max_overhang_deg=90, cost_per_kg_pln=0.28, color_hex="#a9a49c",
             note="Czysty beton niezbrojony C30/37: rozciąganie ~3 MPa, ściskanie ~37 MPa (liczone konserwatywnie po rozciąganiu), szalunek bez limitu zwisu",
         ),
         Material(
-            id="reinforced_concrete", name="Żelbet (beton C35/45 + zbrojenie stalowe B500)", process="Szalunek / Prefabrykat", E_mpa=36000, nu=0.2,
-            density_kg_m3=2500, yield_mpa=25.0, z_strength_factor=0.95, min_feature_mm=60.0,
+            id="reinforced_concrete", name="Żelbet (beton C35/45 + zbrojenie stalowe B500)", process="Szalunek / Prefabrykat", E_mpa=36000,
+            E_dyn_mpa=33000, E_long_mpa=11000, nu=0.2,
+            density_kg_m3=2500, yield_mpa=25.0, z_strength_factor=0.95, min_feature_mm=35.0,
             max_overhang_deg=90, cost_per_kg_pln=0.85, color_hex="#8f9296",
             note="Żelbet (beton zbrojony prętami stalowymi): kompozytowa wytrzymałość projektowa ~25 MPa (ściskanie betonu + rozciąganie stali), idealny na mosty i stropy",
         ),
         Material(
+            id="gypsum", name="Gips konstrukcyjny / alfa-gips odlewniczy", process="Szalunek / Odlew", E_mpa=8500, nu=0.24,
+            density_kg_m3=1750, yield_mpa=4.5, compressive_strength_ratio=4.5, z_strength_factor=0.95, min_feature_mm=6.0,
+            max_overhang_deg=90, cost_per_kg_pln=3.50, color_hex="#edeae4",
+            note="Gips odlewniczy wysokiej twardości (alfa-gips): rozciąganie/zginanie ~4.5 MPa, ściskanie ~20 MPa; idealny do makiet i demonstratorów w formach.",
+        ),
+        Material(
             id="geopolymer", name="Geopolimer / glina stabilizowana (3DCP)", process="3DCP", E_mpa=12000,
+            E_dyn_mpa=12000, E_long_mpa=4800,
             nu=0.2, density_kg_m3=1900, yield_mpa=1.5, z_strength_factor=0.7, min_feature_mm=40.0,
             max_overhang_deg=15, cost_per_kg_pln=0.4, color_hex="#c49a6c",
             note="Niskoemisyjny, rozciąganie ~1.5 MPa",
@@ -130,6 +155,15 @@ MATERIALS: Dict[str, Material] = {
             id="wood_composite", name="Kompozyt drzewny (WPC / druk biomasy)", process="FDM-LFAM",
             E_mpa=4000, nu=0.3, density_kg_m3=1150, yield_mpa=25, z_strength_factor=0.5,
             min_feature_mm=6.0, cost_per_kg_pln=25, color_hex="#a87b4f",
+        ),
+        Material(
+            id="gl24h",
+            name="Drewno klejone warstwowo GL24h",
+            process="CNC / Stolarstwo",
+            E_mpa=11000, E_dyn_mpa=11500, E_long_mpa=6900, nu=0.35, density_kg_m3=420, yield_mpa=16.0,
+            compressive_strength_ratio=1.5, z_strength_factor=0.9, min_feature_mm=15.0,
+            max_overhang_deg=90, cost_per_kg_pln=18.0, color_hex="#c8a27a",
+            note="Drewno konstrukcyjne klejone warstwowo GL24h (EN 14080): lekkie, sztywne, idealne na meble i konstrukcje.",
         ),
         # --- Istniejące materiały pianowe i piany zbrojone ---
         Material(

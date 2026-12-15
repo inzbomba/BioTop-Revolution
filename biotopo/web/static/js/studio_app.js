@@ -4,12 +4,12 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
 import { createHistoryManager } from './history.js';
 import { createProjectManager } from './projects.js';
-import { createManufacturingController } from './manufacturing.js?v=20261212a';
-import { createMorphoLabController } from './morpho_lab.js?v=20261212a';
-import { createAiCopilotController } from './ai_copilot.js';
-import { initTooltips, toggleTooltips, refreshTooltipLanguage } from './tooltips.js?v=20261209';
-import { createRenderStudio } from './render_studio.js';
-import { createPromptDirectorController } from './prompt_director.js?v=20261212a';
+import { createManufacturingController } from './manufacturing.js?v=20261214a';
+import { createMorphoLabController } from './morpho_lab.js?v=20261214a';
+import { createAiCopilotController } from './ai_copilot.js?v=20261214a';
+import { initTooltips, toggleTooltips, refreshTooltipLanguage } from './tooltips.js?v=20261214a';
+import { createRenderStudio } from './render_studio.js?v=20261214a';
+import { createPromptDirectorController } from './prompt_director.js?v=20261214a';
 
 let scene, camera, renderer, controls, mainMesh, femPreviewMesh;
 let interfacesGroup, bedGroup, splitGroup, clipPlane, gridHelper, renderStudio;
@@ -187,6 +187,7 @@ const I18N_KEY_MAP = {
   fcAuto: ['sprawdzaj po każdym przeliczeniu', 'check after every rebuild'],
   dlPly: ['🎨 PLY', '🎨 PLY'],
   dlFieldNpzMenu: ['🧲 .biotop.field.npz', '🧲 .biotop.field.npz'],
+  dlSkeletonJson: ['🕸️ Szkielet 3D (skeleton.json)', '🕸️ 3D Skeleton (skeleton.json)'],
   dlOrganRecipeZipMenu: ['🧬 Przepis na Organ ZIP', '🧬 Organ Recipe ZIP'],
   menuExportBtn: ['⬇️ Eksport & Mosty ▾', '⬇️ Export & Bridges ▾'],
   menuMoreBtn: ['🌐 Projekt & Pomoc ▾', '🌐 Project & Help ▾'],
@@ -420,9 +421,115 @@ const I18N_KEY_MAP = {
   copilotMemSfLbl: ['Domyślny cel SF', 'Default target SF'],
   copilotMemNotesLbl: ['Notatki i reguły projektowe', 'Design notes & rules'],
   copilotMemSaveBtn: ['💾 Zapisz pamięć', '💾 Save memory'],
-  assistIncludeViewportLbl: ['👁️ Udostępnij bieżący widok 3D', '👁️ Share current 3D viewport'],
-  assistActionsTitle: ['⚡ Sugerowane akcje Studio:', '⚡ Suggested Studio actions:'],
-  assistExecActionsBtn: ['▶ Wykonaj akcje', '▶ Execute actions'],
+  modeWebChatBtn: ['💬 Zwykły Czat AI', '💬 Web AI Chat'],
+  mainPromptHeroTitle: ['🌱 Stwarzanie ze słowa (Główny Prompt)', '🌱 Create from Words (Main Prompt)'],
+  providerBadgeAutoDir: ['Auto-Reżyser', 'Auto-Director'],
+  wcHeadNote: [
+    '💬 Praca przez zwykłe okno czatu (bez kluczy API). Tryby API są wygaszone.',
+    '💬 Works with a regular web AI chat (no API keys). API controls are disabled.',
+  ],
+  wcTypeNew3d: ['🆕 Nowy 3D', '🆕 New 3D'],
+  wcTypeRefine3d: ['🔧 Poprawka v1→v2', '🔧 Refine v1→v2'],
+  wcTypeImage: ['🖼️ Obraz / Render', '🖼️ Image / Render'],
+  wcImgConcept: ['🎨 Koncept 2D → 3D', '🎨 2D Concept → 3D'],
+  wcImgRender3d: ['📸 Render 3D', '📸 3D Render'],
+  wcCopy3dPng: ['📋 Kopiuj obraz 3D', '📋 Copy 3D image'],
+  wcDownload3dPng: ['⬇️ Pobierz PNG 3D', '⬇️ Download 3D PNG'],
+  wcCopyPacket: ['📋 Kopiuj pakiet dla czatu', '📋 Copy chat packet'],
+  wcUniversalPlaceholder: [
+    'Wklej odpowiedź z czatu: JSON modelu/poprawki LUB obrazek (Ctrl+V) albo kliknij poniżej aby wybrać plik...',
+    'Paste chat reply: model/refinement JSON OR image (Ctrl+V), or click below to pick a file...',
+  ],
+  wcImgPreviewLbl: ['Obraz dołączony jako referencja 3D', 'Image attached as 3D reference'],
+  wcPickFile: ['🖼️ Wczytaj obraz', '🖼️ Load image'],
+  wcApplyReply: ['🚀 Zastosuj odpowiedź z czatu', '🚀 Apply chat reply'],
+  seedsLabel: ['Ziarna inspiracji (bioniczno-matematyczne):', 'Inspiration seeds (bionic-mathematical):'],
+  recipesLabel: ['Zapisane receptury / fuzje:', 'Saved recipes / fusions:'],
+  moreAiToolsSummary: [
+    '🧰 Więcej narzędzi AI (Warianty, Krytyk, Pętla, Obraz, JSON)',
+    '🧰 More AI Tools (Variants, Critic, Loop, Image, JSON)',
+  ],
+  btnAiNewLoop: ['⚙️ Pełna Pętla AI', '⚙️ Full AI Loop'],
+  btnOpenChatImage: ['🖼️ Obraz z Czatu AI', '🖼️ Image from AI Chat'],
+  critiqueBtn: ['🧐 Krytyk 4-rzutowy', '🧐 4-View Critic'],
+  aiDecisionsTitle: ['🧬 Decyzje AI & Autofuzja Strategii Natury', '🧬 AI Decisions & Nature Strategy Autofusion'],
+  btnWizEdit: ['✏️ Zmień', '✏️ Edit'],
+  editInBionicsBtn: ['🎛️ Edytuj w Bionice', '🎛️ Edit in Morphology'],
+  wizPresetOrganic: ['🌿 Organiczne', '🌿 Organic'],
+  wizPresetHybrid: ['⚖️ Hybryda 50/50', '⚖️ Hybrid 50/50'],
+  wizPresetMath: ['🔷 Matematyczne', '🔷 Mathematical'],
+  wizPresetOpenwork: ['🪶 Ażurowe', '🪶 Openwork'],
+  aiOverridesSummary: [
+    '🎚️ Proporcje autofuzji strategii & Przypięte parametry',
+    '🎚️ Strategy Autofusion Weights & Pinned Parameters',
+  ],
+  ovWeightsTitle: ['Proporcje autofuzji strategii natury:', 'Nature strategy autofusion weights:'],
+  resetAutoOverridesBtn: ['↺ Przywróć pełne Auto', '↺ Restore full Auto'],
+  btnCardAutoGen: ['🚀 Generuj z tym planem', '🚀 Generate with this plan'],
+  btnSaveRecipe: ['💾 Zapisz recepturę', '💾 Save recipe'],
+  wizMetMassLbl: ['Masa', 'Mass'],
+  wizMetCoreLbl: ['Rdzeń', 'Core'],
+  wizMetBoneIdxLbl: ['Indeks Kości', 'Bone Index'],
+  dimStage1Title: ['📐 Etap 1: Wymiary & Gabaryty (mm)', '📐 Stage 1: Dimensions & Bounds (mm)'],
+  advTechSummary: [
+    '⚙️ Parametry szczegółowe (silnik AI, referencje, pętla, presety)',
+    '⚙️ Advanced parameters (AI engine, references, loop, presets)',
+  ],
+  advAiLoopTitle: ['Silnik AI & Tryb Pętli', 'AI Engine & Loop Mode'],
+  advAiEngineLbl: [
+    'Silnik AI (Abonamenty, Antigravity MCP lub lokalny):',
+    'AI Engine (Subscriptions, Antigravity MCP, or local):',
+  ],
+  advRefsLbl: ['Zdjęcia & Wideo Referencyjne:', 'Reference Photos & Video:'],
+  advForceFullItersLbl: ['Wymuś pełne N iteracji', 'Force full N iterations'],
+  advCriticSameOpt: ['Ten sam model co Budowniczy / Automatyczny', 'Same model as Builder / Automatic'],
+  cancelBtn: ['⛔ Anuluj', '⛔ Cancel'],
+  matCatAll: ['Wszystkie', 'All'],
+  matCatIndustrial: ['🏭 Przemysł / 3D', '🏭 Industrial / 3D'],
+  matCatFoam: ['🧽 Piany', '🧽 Foams'],
+  matCatFuture: ['🚀 Przyszłościowe', '🚀 Future Tech'],
+  matStructMono: ['🧱 Monomateriał', '🧱 Monomaterial'],
+  matStructComposite: ['🧪 Powłoka + Rdzeń', '🧪 Skin + Core'],
+  matStructFormwork: ['🏗️ Szalunek / Odlew', '🏗️ Formwork / Cast'],
+  coreFillMatLbl: [
+    '🧪 Materiał rdzenia (piany / żywice / Future Tech):',
+    '🧪 Core fill material (foams / resins / Future Tech):',
+  ],
+  coreFillSameOpt: ['Ten sam co powłoka zewnętrzna (monomateriał)', 'Same as outer skin (monomaterial)'],
+  coreOptFoam: ['🧽 Piany strukturalne / metaliczne', '🧽 Structural / metallic foams'],
+  coreOptFuture: ['🚀 Materiały przyszłości (TRL 2–5)', '🚀 Future materials (TRL 2–5)'],
+  coreFillFutureBadge: [
+    '🚀 MATERIAŁ PRZYSZŁOŚCI (KONCEPCYJNY) — rdzeń z technologii przyszłości (TRL 2–5)',
+    '🚀 FUTURE MATERIAL (CONCEPTUAL) — future-tech core (TRL 2–5)',
+  ],
+  foamFiberReinfLbl: [
+    '🧵 Zbrojenie Włóknami w Rdzeniu (CF/GF/CNT)',
+    '🧵 Core Fiber Reinforcement (CF/GF/CNT)',
+  ],
+  fwConfigBtn: [
+    '⚙️ Konfiguruj szalunek, wypełnienie i otwory →',
+    '⚙️ Configure formwork, fill & ports →',
+  ],
+  bionicCoreMatShortcutMono: ['🧪 Materiał rdzenia: Monomateriał', '🧪 Core material: Monomaterial'],
+  changeMaterialLinkBtn: ['Zmień materiał →', 'Change material →'],
+  bionicAdvSummary: ['🌿 Organiczność & Zaawansowana Bionika (1–6)', '🌿 Organicity & Advanced Bionics (1–6)'],
+  bioFilletLbl: ['1. 🌿 Bio-Fillet Matthecka (Węzły / Root Flare)', '1. 🌿 Mattheck Bio-Fillet (Nodes / Root Flare)'],
+  bioMultiscaleLbl: ['2. 🧬 Hierarchia Wieloskalowa (Makro + Mezo)', '2. 🧬 Multiscale Hierarchy (Macro + Meso)'],
+  bioStreamlineRibsLbl: ['3. ⚡ Żebra po Liniach Sił Głównych (Nervi)', '3. ⚡ Principal Force Streamline Ribs (Nervi)'],
+  bioOrganicWarpLbl: ['4. 🌊 Organiczny Domain Warping & Tropizm', '4. 🌊 Organic Domain Warping & Tropism'],
+  bioFenestrationLbl: ['5. 🪟 Bioniczne Fenestracje (Okna z Rantem)', '5. 🪟 Bionic Fenestrations (Rimmed Windows)'],
+  bioTensegrityLbl: ['6. 🦴💪 Dwumateriałowy Mięsień+Kość (Tensegrity 2× STL)', '6. 🦴💪 Dual-Material Muscle+Bone (Tensegrity 2× STL)'],
+  bioFullOrganicBtn: ['🌿 Pełna Organiczność', '🌿 Full Organicity'],
+  bioMetalFoamBtn: ['🛡️ Metal + Piana CMF', '🛡️ Metal + CMF Foam'],
+  bioDownloadTensZipBtn: ['📦 Pobierz 2× STL (Kość + Ścięgna TPU)', '📦 Download 2× STL (Bone + TPU Tendons)'],
+  refineDockTitle: ['🛠️ Poprawki', '🛠️ Refinements'],
+  refinePromptPlaceholder: ['Celowana poprawka modelu (Ctrl+Enter)...', 'Targeted model refinement (Ctrl+Enter)...'],
+  refineApplyBtn: ['✨ Popraw', '✨ Refine'],
+  refineVisualizeBtn: ['🖼️ Wizualizuj w Czacie', '🖼️ Visualize in Chat'],
+  refineCompareBtn: ['📊 Porównaj przed/po', '📊 Compare before/after'],
+  refineUndoBtn: ['↩️ Cofnij', '↩️ Undo'],
+  refineBranchBtn: ['🌿 Rozgałęź', '🌿 Branch'],
+  refineStartNewBtn: ['✨ Nowy od zera', '✨ Start fresh'],
   diagnoseFemAiBtn: ['🤖 Zdiagnozuj z AI', '🤖 Diagnose with AI'],
   diagnoseDfamAiBtn: ['🤖 Napraw DfAM z AI', '🤖 Fix DfAM with AI'],
   aiConnectBtn: ['🤖 Połącz AI', '🤖 Connect AI'],
@@ -534,6 +641,100 @@ const I18N_TEXT_PAIRS = [
   ['Auto-przeliczanie suwaków', 'Auto-rebuild on slider change'],
   ['⚡ Przelicz MES 3D', '⚡ Run 3D FEM'],
   ['Algorytm MES & Wzorzec Natury', 'FEM Algorithm & Nature Pattern'],
+  ['Algorytm MES & Morfologia Bioniczna', 'FEM Algorithm & Bionic Morphology'],
+  ['🌟 Auto-Fuzja', '🌟 Auto-Fusion'],
+  ['🥚 Gładka', '🥚 Smooth'],
+  ['🛡️ Von Mises ≤ σ', '🛡️ Von Mises ≤ σ'],
+  ['🌳 SKO Mattheck', '🌳 Mattheck SKO'],
+  ['⚙️ SIMP', '⚙️ SIMP'],
+  ['🧱 Pełna', '🧱 Solid'],
+  ['🕸️ Ażur', '🕸️ Lattice'],
+  ['🦴 Kratownica', '🦴 Truss'],
+  ['🛡️ Sandwich', '🛡️ Sandwich'],
+  ['🌌 Hiper-3D', '🌌 Hyper-3D'],
+  ['🫧 FGM', '🫧 FGM'],
+  ['🔷 Diagrid', '🔷 Diagrid'],
+  ['🪶 Monokok', '🪶 Monocoque'],
+  ['🕸️ Membrana', '🕸️ Membrane'],
+  ['🦴 Kość', '🦴 Bone'],
+  ['🐝 Hex', '🐝 Hex'],
+  ['✴️ Auksetyk', '✴️ Auxetic'],
+  ['🦴 Rdzeń kostny', '🦴 Bone core'],
+  ['🌀 TPMS', '🌀 TPMS'],
+  ['🫧 Spinodoid/Voronoi', '🫧 Spinodoid/Voronoi'],
+  ['🪶 Ptasi/Przegrody', '🪶 Avian/Septa'],
+  ['⭕ Pusta powłoka', '⭕ Hollow shell'],
+  ['🔺 Mikrokratownica', '🔺 Micro-truss'],
+  ['🧬 Gradient FGM', '🧬 FGM Gradient'],
+  ['🌿 Naczynia Murraya', '🌿 Murray Vessels'],
+  ['🧽 Piana / CMF', '🧽 Foam / CMF'],
+  ['🧵 Piana zbrojona', '🧵 Fiber Foam'],
+  ['🪨 Monolit', '🪨 Monolith'],
+  ['Typ Konstrukcji (Forma Przestrzenna):', 'Construction Type (Spatial Form):'],
+  ['Mikrostruktura (Wzór Natury / TPMS):', 'Microstructure (Nature Pattern / TPMS):'],
+  ['🌟 Auto-Fuzja Form (Optymalna Hybryda)', '🌟 Auto-Fusion Forms (Optimal Hybrid)'],
+  ['🕸️ Ażurowa / Otwarta Sieć', '🕸️ Openwork / Porous Lattice'],
+  ['🦴 Szkieletowa Kratownica 3D', '🦴 Skeletal 3D Truss'],
+  ['🐚 Egzoszkielet (Wydrążona + Żebra)', '🐚 Exoskeleton (Hollow + Outer Ribs)'],
+  ['🛡️ Podwójna Powłoka Sandwich 3D', '🛡️ Double-Skin 3D Sandwich'],
+  ['🌌 Hiper-Przestrzenna 3D (Poza Obrysem)', '🌌 Hyper-Spatial 3D (Beyond Envelope)'],
+  ['🫧 Komórkowa Gradientowa (FGM)', '🫧 Graded Cellular (FGM)'],
+  ['🔷 Geodezyjna Powłoka Diagrid', '🔷 Geodesic Diagrid Shell'],
+  ['🪶 Monokok Żebrowany (Isogrid)', '🪶 Ribbed Monocoque (Isogrid)'],
+  ['🕸️ Membrana Napięta & Łuki (Frei Otto / Gaudí)', '🕸️ Tensioned Membrane & Arches (Frei Otto / Gaudí)'],
+  ['🌿 Rośliny: Unerwienie Liścia (Victoria)', '🌿 Plants: Leaf Venation (Victoria)'],
+  ['🎋 Rośliny: Łodyga Bambusa (Fibonacciego)', '🎋 Plants: Bamboo Stem (Fibonacci)'],
+  ['🐝 Plastry Miodu & Okrzemki', '🐝 Honeycomb & Diatoms'],
+  ['🧽 Gąbka Szklana Euplectella', '🧽 Euplectella Glass Sponge'],
+  ['🦞 Skorupa Bouliganda (Helikoidalna)', '🦞 Bouligand Cuticle (Helicoidal)'],
+  ['🦴 Kość Gąbczasta / Trabekularna', '🦴 Trabecular / Cancellous Bone'],
+  ['💎 Schwarz-D Diament (TPMS)', '💎 Schwarz-D Diamond (TPMS)'],
+  ['〰️ Spinodoid (Anizotropowy)', '〰️ Spinodoid (Anisotropic)'],
+  ['✴️ Auksetyk (Ujemny Poisson)', '✴️ Auxetic (Negative Poisson)'],
+  ['🥚 Gładka Forma (Bez faktury)', '🥚 Smooth Form (No texture)'],
+  ['🧽 Piana strukturalna / metaliczna (PU / Alporas / CMF)', '🧽 Structural / metallic foam (PU / Alporas / CMF)'],
+  ['🧵 Piana zbrojona włóknami (CF / GF / CNT)', '🧵 Fiber-reinforced foam (CF / GF / CNT)'],
+  ['🧽 Piana strukturalna / metaliczna (PU / CMF)', '🧽 Structural / metallic foam (PU / CMF)'],
+  ['🫧 Ekspansja Struktur Wewnętrznych (Gąbczastość)', '🫧 Internal Structure Expansion (Pneumatic)'],
+  ['Tryb Ekspansji Rdzenia:', 'Core Expansion Mode:'],
+  ['🎯 Adaptacyjna MES (Naprężenia + ochrona gniazd)', '🎯 FEM Adaptive (Stress + socket protection)'],
+  ['⚖️ Izomasowa (Stała masa, maks. moment bezwładności)', '⚖️ Iso-Mass (Constant mass, max moment of inertia)'],
+  ['🫧 Równomierna (Pełne pogrubienie pneumatyczne)', '🫧 Uniform (Full pneumatic thickening)'],
+  ['🪶 Wzmocnienie Ptasim Rdzeniem (Przegrody)', '🪶 Avian Core Reinforcement (Septa)'],
+  ['🦴 Gradient Epifiza–Trzon (gęste nasady → pneumatyczny trzon)', '🦴 Epiphysis–Diaphysis Gradient (dense ends → pneumatic shaft)'],
+  ['📐 Kierunkowa ekspansja zginania (przekrój owalny / dwuteowy)', '📐 Anisotropic bending expansion (oval / I-beam section)'],
+  ['🌟 Auto-Fuzja Strategii', '🌟 Auto-Fusion Strategies'],
+  ['🪶 Ptasia Kość', '🪶 Avian Bone'],
+  ['Parametry Geometrii & Siatki HD', 'Geometry & HD Mesh Parameters'],
+  ['Jakość Siatki (Etap 3):', 'Mesh Quality (Stage 3):'],
+  ['Szum wczesnej eksploracji (SGLD)', 'Early exploration noise (SGLD)'],
+  ['Spatial Dropout (losowe tłumienie wokseli)', 'Spatial Dropout (random voxel damping)'],
+  ['Ziarno eksploracji (Seed):', 'Exploration Seed:'],
+  ['🎲 Losuj seed', '🎲 Random seed'],
+  ['🧬 Włącz Algorytm Genetyczny (Memetic GA)', '🧬 Enable Genetic Algorithm (Memetic GA)'],
+  ['Populacja:', 'Population:'],
+  ['Pokolenia:', 'Generations:'],
+  ['Mutacja adaptacyjna (GA)', 'Adaptive mutation (GA)'],
+  ['🧬 Uruchom Ewolucję Genetyczną (GA + SGLD)', '🧬 Run Genetic Evolution (GA + SGLD)'],
+  ['🌙 Księżyc', '🌙 Moon'],
+  ['Przeciążenie dynamiczne', 'Dynamic overload factor'],
+  ['Uwzględnij ciężar własny konstrukcji', 'Include structural self-weight'],
+  ['Mnożnik skali ciężaru własnego', 'Self-weight scale multiplier'],
+  ['Ciężar użytkowy (Masa)', 'Live load (Mass)'],
+  ['Skaluj ciężar użytkowy z grawitacją (F = m·g)', 'Scale live load with gravity (F = m·g)'],
+  ['Luz montażowy szwu', 'Seam mounting clearance'],
+  ['Piana PU Strukturalna (80 kg/m³)', 'Structural PU Foam (80 kg/m³)'],
+  ['Piana PU zbrojona Włóknem Węglowym', 'Carbon-Fiber Reinforced PU Foam'],
+  ['Piana Syntaktyczna Epoksyd-Mikrosfery', 'Syntactic Epoxy-Microsphere Foam'],
+  ['Piana Aluminiowa Alporas (420 kg/m³)', 'Alporas Aluminum Foam (420 kg/m³)'],
+  ['Żywica Epoksydowa Odlewnicza', 'Casting Epoxy Resin'],
+  ['🚀 CMF Kompozytowa Piana Stalowa (TRL 4)', '🚀 CMF Composite Steel Foam (TRL 4)'],
+  ['🚀 CMF Kompozytowa Piana Tytanowa (TRL 3)', '🚀 CMF Composite Titanium Foam (TRL 3)'],
+  ['🚀 Aerożel Grafenowo-Polimerowy (TRL 2)', '🚀 Graphene-Polymer Aerogel (TRL 2)'],
+  ['🚀 NiTi Nitinol Piana Pamięci Kształtu (TRL 3)', '🚀 NiTi Nitinol Shape-Memory Foam (TRL 3)'],
+  ['🚀 Szkło Metaliczne BMG (TRL 4)', '🚀 Bulk Metallic Glass BMG (TRL 4)'],
+  ['🚀 Nanorurki Węglowe CNT Buckypaper (TRL 3)', '🚀 CNT Buckypaper Composite (TRL 3)'],
+  ['🚀 Ceramika Bioniczna Samonaprawcza (TRL 3)', '🚀 Self-Healing Bionic Ceramic (TRL 3)'],
   ['Prawo optymalizacji topologicznej:', 'Topology optimization law:'],
   ['Typ Konstrukcji (Pełna / Ażurowa / Szkieletowa / Hiper-3D):', 'Construction Type (Solid / Openwork / Skeletal / Hyper-3D):'],
   ['Mikrostruktura (Voronoi / Rośliny / Kości / TPMS):', 'Microstructure (Voronoi / Plants / Bone / TPMS):'],
@@ -872,6 +1073,11 @@ window.setLanguage = (lang) => {
     const pair = I18N_KEY_MAP[key];
     if (pair) el.placeholder = l === 'en' ? pair[1] : pair[0];
   });
+  document.querySelectorAll('[data-i18n-label]').forEach(el => {
+    const key = el.getAttribute('data-i18n-label');
+    const pair = I18N_KEY_MAP[key];
+    if (pair) el.label = l === 'en' ? pair[1] : pair[0];
+  });
 
   const pairMap = new Map();
   for (const [plStr, enStr] of I18N_TEXT_PAIRS) {
@@ -1015,8 +1221,15 @@ window.setLanguage = (lang) => {
     const p = currentAiStatus.providers.find(x => x.id === pId);
     if (p) window.updateProviderModelNote(p, document.getElementById('aiModelSelect')?.value || p.default_model);
   }
-  if (typeof window.renderAssistStaticTexts === 'function') {
-    window.renderAssistStaticTexts();
+  if (typeof window.syncExternalCadToolsAvailability === 'function') {
+    window.syncExternalCadToolsAvailability(window.latestTools || currentState?.tools);
+  }
+  if (lastCriticResult) {
+    _renderCriticResultCard(lastCriticResult);
+  }
+  renderActivityList();
+  if (typeof manufacturingCtrl !== 'undefined' && manufacturingCtrl && typeof manufacturingCtrl.refreshLanguage === 'function') {
+    manufacturingCtrl.refreshLanguage();
   }
   refreshTooltipLanguage();
   if (typeof renderVariantsGallery === 'function' && lastVariantsBatch) {
@@ -2120,13 +2333,67 @@ window.activeJobCancelled = false;
 window.activeFetchController = null;
 window.activityEntries = [];
 
+const ACTIVITY_FALLBACK_EN = [
+  ['Sprawdzanie gotowej bryły...', 'Checking finished solid body...'],
+  ['🧪 Sprawdzanie gotowej bryły (MES na wokselach)...', '🧪 Checking finished solid body (voxel FEM)...'],
+  ['🧹 Wyczyszczono pole modelu — gotowe pod nowy projekt / szybki draft', '🧹 Model cleared — ready for new project / fast draft'],
+  ['📐 Etap 1: aktualizacja układu i wymiarów...', '📐 Stage 1: updating layout and dimensions...'],
+  ['🔬 Etap 2: obliczenia MES 3D i topologii...', '🔬 Stage 2: 3D FEM & topology optimization...'],
+  ['✅ Etap 2 (MES 3D) ukończony', '✅ Stage 2 (3D FEM) complete'],
+  ['🕸️ Etap 3: generowanie siatki HD bionicznej...', '🕸️ Stage 3: generating HD bionic mesh...'],
+  ['✅ Etap 3 (Siatka HD) ukończony', '✅ Stage 3 (HD Mesh) complete'],
+  ['🖨️ Etap 4: analiza druku 3D (DfAM)...', '🖨️ Stage 4: 3D print analysis (DfAM)...'],
+  ['✅ Etap 4 (Druk 3D / DfAM) ukończony', '✅ Stage 4 (3D Print / DfAM) complete'],
+  ['📸 Renderowanie podglądu 4 rzutów...', '📸 Rendering 4-view preview...'],
+  ['📸 Wyrenderowano podgląd 4 rzutów', '📸 Rendered 4-view preview'],
+  ['🎨 Eksport projektu do Blendera (.blend)...', '🎨 Exporting project to Blender (.blend)...'],
+  ['✅ Wyeksportowano scenę Blendera (.blend)', '✅ Exported Blender scene (.blend)'],
+  ['📐 Eksport projektu do FreeCAD (.FCStd/.STEP)...', '📐 Exporting project to FreeCAD (.FCStd/.STEP)...'],
+  ['✅ Wyeksportowano projekt FreeCAD (.FCStd/.STEP)', '✅ Exported FreeCAD project (.FCStd/.STEP)'],
+  ['🤖 Antigravity odczytał aktualny stan projektu', '🤖 Antigravity read current project state'],
+  ['⛔ Anulowano zadanie AI', '⛔ AI task cancelled'],
+];
+
+function translateActivityMessage(entry) {
+  if (!entry) return '';
+  const raw = typeof entry === 'string' ? entry : (entry.msg || '');
+  if (window.currentLang !== 'en') return raw;
+  if (typeof entry === 'object' && entry.message_en) return entry.message_en;
+  if (typeof entry === 'object' && entry.msg_en) return entry.msg_en;
+  for (const [pl, en] of ACTIVITY_FALLBACK_EN) {
+    if (raw === pl) return en;
+  }
+  let out = raw;
+  out = out
+    .replace(/^✅ Gotowa bryła: zapas ([^ ]+) \(szacunek ([^)]+)\), najgorszy punkt ([^,]+), ([\d.]+) s/, '✅ Finished body: SF $1 (est. $2), worst point $3, $4 s')
+    .replace(/^⚠️ Sprawdzenie gotowej bryły: /, '⚠️ Final body check: ')
+    .replace(/^📦 Ładowanie wzorca '([^']+)' \(do Etapu (\d+)\)\.\.\./, "📦 Loading preset '$1' (to Stage $2)...")
+    .replace(/^✅ Załadowano wzorzec '([^']+)' \(Etap (\d+)\)/, "✅ Loaded preset '$1' (Stage $2)")
+    .replace(/^❌ Błąd ładowania wzorca '([^']+)': /, "❌ Error loading preset '$1': ")
+    .replace(/^✅ Etap 1 ukończony — /, '✅ Stage 1 complete — ')
+    .replace(/^❌ Błąd Etapu (\d+)[^:]*: /, '❌ Stage $1 error: ')
+    .replace(/^🧬 Ewolucja genetyczna \(([^)]+)\)\.\.\./, '🧬 Genetic evolution ($1)...')
+    .replace(/^✅ Ewolucja genetyczna ukończona /, '✅ Genetic evolution complete ')
+    .replace(/^❌ Błąd ewolucji genetycznej: /, '❌ Genetic evolution error: ')
+    .replace(/^🔧 ([^:]+): korekta modelu \(Etap (\d+)\)\.\.\./, '🔧 $1: refining model (Stage $2)...')
+    .replace(/^✅ Zaktualizowano model '([^']+)' \(Etap (\d+)\)/, "✅ Updated model '$1' (Stage $2)")
+    .replace(/^🧐 Krytyk \(([^)]+)\) ocenia model\.\.\./, '🧐 Critic ($1) evaluating model...')
+    .replace(/^🧐 Ocena Krytyka ukończona/, '🧐 Critic evaluation complete')
+    .replace(/^❌ Błąd oceny Krytyka: /, '❌ Critic evaluation error: ')
+    .replace(/^🤖 Wysłano zadanie do /, '🤖 Dispatched task to ')
+    .replace(/^🤖 (.+) pobrał zadanie ([^ ]+) i tworzy model\.\.\./, '🤖 $1 claimed task $2 and is building the model...')
+    .replace(/^([⛔✅]) (.+) zakończył zadanie ([^ ]+)/, '$1 $2 finished task $3')
+    .replace(/^Gotowy — (.+) \(Etap (\d+)\)/, 'Ready — $1 (Stage $2)');
+  return out;
+}
+
 function renderActivityList() {
   const listEl = document.getElementById('activityLogList');
   if (!listEl) return;
   listEl.innerHTML = window.activityEntries
     .map(e => {
       const badge = e.source === 'antigravity_mcp' ? '<span style="color:#38bdf8;font-weight:700;">[AGY]</span> ' : '';
-      return `<div><span style="color:var(--accent);">${escapeHtml(e.ts)}</span> ${badge}• ${escapeHtml(e.msg)}</div>`;
+      return `<div><span style="color:var(--accent);">${escapeHtml(e.ts)}</span> ${badge}• ${escapeHtml(translateActivityMessage(e))}</div>`;
     })
     .join('');
 }
@@ -2135,7 +2402,7 @@ function setLiveStatusPill(state = 'info', msg = '') {
   const textEl = document.getElementById('liveStatusText');
   const pillEl = document.getElementById('liveStatusPill');
   const isEn = window.currentLang === 'en';
-  if (textEl && msg) textEl.innerText = msg;
+  if (textEl && msg) textEl.innerText = translateActivityMessage(msg);
   if (pillEl) {
     if (state === 'running') {
       pillEl.innerText = isEn ? 'Running' : 'W toku';
@@ -2188,6 +2455,7 @@ window.syncBackendActivity = (data) => {
         merged.push({
           ts: item.ts || '',
           msg: item.msg,
+          message_en: item.message_en || item.msg_en || '',
           state: item.state || 'info',
           source: item.source || 'studio',
         });
@@ -2198,12 +2466,12 @@ window.syncBackendActivity = (data) => {
   }
   const op = data.active_operation;
   if (op && op.msg) {
-    setLiveStatusPill('running', op.msg);
+    setLiveStatusPill('running', op);
   } else if (!isBusyAction) {
     if (backendLog && backendLog.length > 0) {
       const latest = backendLog[0];
       const st = latest.state === 'running' ? 'ready' : (latest.state || 'ready');
-      setLiveStatusPill(st, latest.msg);
+      setLiveStatusPill(st, latest);
     } else if (data.spec?.project_name) {
       const stg = data.active_stage || currentState?.active_stage || 1;
       const isEn = window.currentLang === 'en';
@@ -2472,26 +2740,44 @@ window.refreshActiveFemMaterialBanner = (stateOverride = null) => {
   const coreId = document.getElementById('coreFillMaterialSelect')?.value || st.spec?.bionic?.core_fill_material || 'same';
   const chkFw = !!document.getElementById('chkFormworkEnabled')?.checked;
   const fwFillId = document.getElementById('fwFillMaterial')?.value || st.spec?.bionic?.formwork?.fill_material || 'epoxy_resin';
+  const uiMatchesState = Boolean(
+    eff && eff.mode &&
+    matId === (st.spec?.material || 'pla') &&
+    coreId === (st.spec?.bionic?.core_fill_material || 'same') &&
+    chkFw === Boolean(st.spec?.bionic?.formwork?.enabled) &&
+    (!chkFw || fwFillId === (st.spec?.bionic?.formwork?.fill_material || 'epoxy_resin'))
+  );
+  const useEffMode = Boolean(eff && eff.mode && (stateOverride || uiMatchesState || !st.spec));
+  const effMode = useEffMode
+    ? eff.mode
+    : (chkFw ? 'formwork' : (coreId && coreId !== 'same' ? 'composite_skin_core' : 'mono'));
 
   let labelText = '';
   let pillText = '';
-  if (chkFw) {
-    const shellName = st.materials?.[matId]?.name || matId;
-    const fillName = st.fill_materials?.[fwFillId]?.name || fwFillId;
-    labelText = `🏗️ ${escapeHtml(shellName)} + ${escapeHtml(fillName)} (${isEn ? 'Formwork composite' : 'Kompozyt szalunkowy'})`;
-    pillText = `🏗️ MES: ${matId} + ${fwFillId}`;
-  } else if (coreId && coreId !== 'same') {
-    const shellName = st.materials?.[matId]?.name || matId;
-    const coreName = st.materials?.[coreId]?.name || st.fill_materials?.[coreId]?.name || coreId;
-    const extraE = (eff && eff.mode === 'composite_skin_core' && eff.E_mpa)
+  if (effMode === 'formwork') {
+    const shellId = (useEffMode && eff?.shell_material_id) ? eff.shell_material_id : matId;
+    const fillId = (useEffMode && eff?.core_material_id) ? eff.core_material_id : fwFillId;
+    const shellName = st.materials?.[shellId]?.name || eff?.shell_material_name || shellId;
+    const fillName = st.fill_materials?.[fillId]?.name || eff?.core_material_name || fillId;
+    const extraE = (useEffMode && eff?.E_mpa)
+      ? ` · E_ef≈${(Number(eff.E_mpa) / 1000).toFixed(2)} GPa`
+      : '';
+    labelText = `🏗️ ${escapeHtml(shellName)} + ${escapeHtml(fillName)} (${isEn ? 'Formwork composite' : 'Kompozyt szalunkowy'})${escapeHtml(extraE)}`;
+    pillText = `🏗️ MES: ${shellId} + ${fillId}`;
+  } else if (effMode === 'composite_skin_core') {
+    const shellId = (useEffMode && eff?.shell_material_id) ? eff.shell_material_id : matId;
+    const cId = (useEffMode && eff?.core_material_id) ? eff.core_material_id : coreId;
+    const shellName = st.materials?.[shellId]?.name || eff?.shell_material_name || shellId;
+    const coreName = st.materials?.[cId]?.name || st.fill_materials?.[cId]?.name || eff?.core_material_name || cId;
+    const extraE = (useEffMode && eff?.E_mpa)
       ? ` · E_ef≈${(Number(eff.E_mpa) / 1000).toFixed(2)} GPa`
       : '';
     labelText = `🧪 ${escapeHtml(shellName)} + ${escapeHtml(coreName)}${escapeHtml(extraE)}`;
-    pillText = `🧪 MES: ${matId} + ${coreId}`;
-  } else if (eff && eff.E_mpa) {
+    pillText = `🧪 MES: ${shellId} + ${cId}`;
+  } else if (useEffMode && eff && eff.E_mpa) {
     const effLbl = (isEn ? eff.label_en : eff.label_pl) || eff.effective_name || matId;
     labelText = `🧱 ${escapeHtml(effLbl)} · E=${(Number(eff.E_mpa) / 1000).toFixed(2)} GPa · σ_y=${eff.yield_mpa ?? '-'} MPa`;
-    pillText = `🧪 MES: ${matId}`;
+    pillText = `🧪 MES: ${eff.effective_id || matId}`;
   } else {
     const matName = st.materials?.[matId]?.name || matId;
     labelText = `🧱 ${escapeHtml(matName)} (${isEn ? 'Monomaterial' : 'Monomateriał'})`;
@@ -3166,7 +3452,10 @@ window.syncBionicCorticalPrintNote = () => {
     return;
   }
   const nozzle = parseFloat(document.getElementById('nozzleSelect')?.value) || 0.4;
-  const perims = Math.max(1, parseInt(document.getElementById('rngWallPerimeters')?.value || '3', 10));
+  const ctrlPerims = (typeof manufacturingCtrl !== 'undefined' && manufacturingCtrl?.getWallPerimeters
+    ? manufacturingCtrl.getWallPerimeters()
+    : parseInt(document.querySelector('.btn-perim.btn-active')?.dataset?.perim || '3', 10));
+  const perims = Math.max(1, parseInt(ctrlPerims ?? (document.querySelector('.btn-perim.btn-active')?.dataset?.perim || '3'), 10) || 3);
   const minPrintWall = (nozzle * perims).toFixed(2).replace(/\.00$/, '');
   const isEn = window.currentLang === 'en';
   noteEl.style.display = 'inline';
@@ -4313,37 +4602,64 @@ function applyStateToUI(data, refitCamera = false) {
   }
   if (data.materials && data.materials[matSel.value]) updateMaterialSpecBar(data.materials[matSel.value]);
 
-  if (data.ai_status) {
-    currentAiStatus = data.ai_status;
-    const provSel = document.getElementById('aiProviderSelect');
-    const providers = data.ai_status.providers || [];
-    const aiSig = JSON.stringify(
-      providers.map(p => [
-        p.id,
-        Boolean(p.available),
-        p.default_model || '',
-        (p.models || []).map(m => (typeof m === 'object' ? `${m.id}:${m.label || ''}` : m)),
-      ])
-    );
-    if (provSel.dataset.aiSig !== aiSig) {
-      provSel.dataset.aiSig = aiSig;
-      const prevVal = provSel.value;
-      provSel.innerHTML = '';
-      const validProvIds = new Set(providers.map(p => p.id));
-      const defProv = (prevVal && validProvIds.has(prevVal)) ? prevVal : data.ai_status.default_provider;
-      for (const p of providers) {
-        const optEl = document.createElement('option');
-        optEl.value = p.id;
-        optEl.textContent = (p.available ? '🟢 ' : '⚠️ ') + p.name;
-        if (p.id === defProv) optEl.selected = true;
-        provSel.appendChild(optEl);
-      }
-      window.onProviderChange();
-      if (typeof window.refreshAssistantProviders === 'function') {
-        window.refreshAssistantProviders();
-      }
+function syncQuickProviderSelect() {
+  const mainProv = document.getElementById('aiProviderSelect');
+  const wizProv = document.getElementById('wizStep1ProviderSelect');
+  if (!mainProv || !wizProv) return;
+  const sig = Array.from(mainProv.options).map(o => `${o.value}:${o.textContent}`).join('|');
+  if (wizProv.dataset.provSig !== sig) {
+    wizProv.dataset.provSig = sig;
+    wizProv.innerHTML = '';
+    Array.from(mainProv.options).forEach(o => {
+      const opt = document.createElement('option');
+      opt.value = o.value;
+      opt.textContent = o.textContent;
+      wizProv.appendChild(opt);
+    });
+  }
+  if (mainProv.value) wizProv.value = mainProv.value;
+}
+
+window.refreshAiProvidersUI = (aiStatus) => {
+  if (!aiStatus) return;
+  currentAiStatus = aiStatus;
+  const provSel = document.getElementById('aiProviderSelect');
+  if (!provSel) return;
+  const providers = aiStatus.providers || [];
+  const aiSig = JSON.stringify(
+    providers.map(p => [
+      p.id,
+      Boolean(p.available),
+      p.default_model || '',
+      p.execution_mode || '',
+      (p.models || []).map(m => (typeof m === 'object' ? `${m.id}:${m.label || ''}` : m)),
+    ])
+  );
+  if (provSel.dataset.aiSig !== aiSig) {
+    provSel.dataset.aiSig = aiSig;
+    const prevVal = provSel.value;
+    provSel.innerHTML = '';
+    const validProvIds = new Set(providers.map(p => p.id));
+    const defProv = (prevVal && validProvIds.has(prevVal)) ? prevVal : aiStatus.default_provider;
+    for (const p of providers) {
+      const optEl = document.createElement('option');
+      optEl.value = p.id;
+      optEl.textContent = (p.available ? '🟢 ' : '⚠️ ') + p.name;
+      if (p.id === defProv) optEl.selected = true;
+      provSel.appendChild(optEl);
     }
-    syncCriticSelectFromStatus(data.ai_status);
+    window.onProviderChange();
+  }
+  syncQuickProviderSelect();
+  syncCriticSelectFromStatus(aiStatus);
+};
+
+  if (data.ai_status) {
+    window.refreshAiProvidersUI(data.ai_status);
+  }
+
+  if (data.tools && typeof window.syncExternalCadToolsAvailability === 'function') {
+    window.syncExternalCadToolsAvailability(data.tools);
   }
 
   if (data.mcp_status) {
@@ -4680,9 +4996,14 @@ function applyStateToUI(data, refitCamera = false) {
     `${escapeHtml(spec.ai_reasoning || spec.description)}<br/><span style="color:var(--highlight-blue);">${escapeHtml(stageDesc)}</span>`;
 
   const sfVal = sm.safety_factor;
+  const sfUnreliable = Boolean(sm.coarse_sf_unreliable) && sm.sf_source !== 'final_body';
   const sfBadge = document.getElementById('safetyBadge');
   if (sfBadge) {
-    if (sfVal !== undefined && sfVal !== null && !isNaN(sfVal)) {
+    if (sfUnreliable) {
+      sfBadge.innerText = isEn ? 'SF unreliable (coarse mesh)' : 'SF niewiarygodny (siatka za rzadka)';
+      sfBadge.style.background = 'rgba(245, 158, 11, 0.22)';
+      sfBadge.style.color = 'var(--warn-text)';
+    } else if (sfVal !== undefined && sfVal !== null && !isNaN(sfVal)) {
       sfBadge.innerText = `SF = ${sfVal.toFixed(2)} / ${targetSf.toFixed(1)}×`;
       const isSafe = (sm.strength_target_met === false) ? false : (sfVal >= targetSf);
       sfBadge.style.background = isSafe ? 'rgba(16, 185, 129, 0.2)' : 'rgba(239, 68, 68, 0.25)';
@@ -5104,9 +5425,12 @@ function syncCriticSelectFromStatus(aiStatus) {
   }
   cSel.appendChild(agGroup);
 
-  const orderedIds = ['claude_cli', 'claude_api', 'gemini_api', 'gemini_cli', 'openai_api', 'ollama_local', 'heuristic_bionic'];
+  const orderedIds = ['claude_cli', 'codex_cli', 'grok_bridge', 'grok_api', 'claude_api', 'gemini_api', 'gemini_cli', 'openai_api', 'ollama_local', 'heuristic_bionic'];
   const groupLabels = {
     claude_cli: 'Anthropic Claude (CLI)',
+    codex_cli: 'OpenAI Codex (CLI — Abonament)',
+    grok_bridge: 'Grok Bot — SuperGrok (Most)',
+    grok_api: 'SuperGrok / xAI (API)',
     claude_api: 'Anthropic Claude (API)',
     gemini_api: 'Google Gemini (API)',
     gemini_cli: 'Google Gemini (CLI)',
@@ -5221,10 +5545,15 @@ window.updateProviderModelNote = (p, selectedModelId) => {
       ? (isEn
         ? `Missing environment variable <code>${escapeHtml(p.api_key_env)}</code> in server process.`
         : `Brak zmiennej środowiskowej <code>${escapeHtml(p.api_key_env)}</code> w procesie serwera.`)
-      : (isEn ? `Engine is currently unavailable in server environment.` : `Silnik nie jest obecnie dostępny w środowisku serwera.`);
+      : (p.notes
+        ? escapeHtml(p.notes)
+        : (isEn ? `Engine is currently unavailable in server environment.` : `Silnik nie jest obecnie dostępny w środowisku serwera.`));
+    const cfgLabel = isEn ? '⚙️ Configure CLI / API Keys' : '⚙️ Skonfiguruj CLI / Klucze';
     noteEl.style.display = 'block';
     noteEl.innerHTML =
-      `<span style="color:var(--warn-text);">⚠️ <strong>${escapeHtml(p.execution_badge || (isEn ? 'Unavailable' : 'Niedostępny'))}:</strong> ${keyMsg}</span>`;
+      `<div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">` +
+      `<span style="color:var(--warn-text);">⚠️ <strong>${escapeHtml(p.execution_badge || (isEn ? 'Unavailable' : 'Niedostępny'))}:</strong> ${keyMsg}</span>` +
+      `<button type="button" class="btn btn-sm" onclick="openAiSettingsModal()">${cfgLabel}</button></div>`;
     return;
   }
 
@@ -5344,6 +5673,7 @@ window.onProviderChange = () => {
       btnRefine.textContent = '🔧 Zmień Obecny';
     }
   }
+  syncQuickProviderSelect();
   if (typeof promptDirector !== 'undefined' && promptDirector && typeof promptDirector.refreshWizardMeta === 'function') {
     promptDirector.refreshWizardMeta();
   }
@@ -5397,7 +5727,6 @@ async function uploadReferenceFile(file) {
 function renderSelectedRefThumbnails() {
   const wrap = document.getElementById('refThumbWrap');
   if (!wrap) return;
-  if (typeof _updateAssistRefBadge === 'function') _updateAssistRefBadge();
   if (typeof promptDirector !== 'undefined' && promptDirector && typeof promptDirector.refreshWizardMeta === 'function') {
     promptDirector.refreshWizardMeta();
   }
@@ -5981,7 +6310,7 @@ window.launchAntigravityDirect = async (btnEl) => {
       } catch (_parseErr) {
         try { detail = (await res.text()) || detail; } catch (_tErr) {}
       }
-      await window.copyAntigravityTaskCommand(null);
+      await window.copyAntigravityCommand(null);
       showAgToast(
         isEn
           ? `⚠️ Direct launch unavailable (${detail}). Command copied — press Ctrl+V → Enter in Antigravity chat.`
@@ -5998,7 +6327,7 @@ window.launchAntigravityDirect = async (btnEl) => {
     );
     await window.refreshAntigravityStatus();
   } catch (err) {
-    await window.copyAntigravityTaskCommand(null);
+    await window.copyAntigravityCommand(null);
     showAgToast(
       isEn
         ? `⚠️ Direct launch failed (${err?.message || err}). Command copied to clipboard.`
@@ -6727,13 +7056,50 @@ function renderFinalCheck(sm) {
   const L = isEn
     ? { title: 'Finished body', est: 'optimiser estimate', worst: 'weakest spot', at: 'at', path: 'load path', ok: 'OK', broken: 'BROKEN', loose: 'loose parts', src: 'SF source: finished body' }
     : { title: 'Gotowa bryła', est: 'szacunek optymalizacji', worst: 'najsłabsze miejsce', at: 'w', path: 'droga obciążenia', ok: 'OK', broken: 'PRZERWANA', loose: 'luźne kawałki', src: 'SF z gotowej bryły' };
+  const scaleInfo = (fc.scale && fc.scale.real_scale)
+    ? (() => {
+        const massVal = Number(fc.real_mass_kg);
+        const massStr = Number.isFinite(massVal)
+          ? (massVal >= 1000 ? `${(massVal / 1000).toFixed(1)} t` : `${massVal.toFixed(1)} kg`)
+          : '';
+        const hReal = fc.scale.h_real_mm != null ? ` • h ${escapeHtml(fc.scale.h_real_mm)} mm` : '';
+        return `<div class="fc-muted">${isEn ? 'real object' : 'obiekt'} 1:${escapeHtml(fc.scale.model_scale)}${massStr ? ` • ${massStr}` : ''}${hReal}</div>`;
+      })()
+    : '';
+  const fmtForce = (n) => {
+    const val = Number(n);
+    if (!Number.isFinite(val)) return '-';
+    return Math.abs(val) >= 1000 ? `${(val / 1000).toFixed(1)} kN` : `${val.toFixed(0)} N`;
+  };
+  const climateParts = [];
+  if (fc.climate && fc.climate.snow) {
+    climateParts.push(`${isEn ? 'snow' : 'śnieg'} ${fmtForce(fc.climate.snow.force_n)}`);
+  }
+  if (fc.climate && fc.climate.wind) {
+    const wf = fc.climate.wind.force_n_plus ?? fc.climate.wind.force_n_minus;
+    climateParts.push(`${isEn ? 'wind' : 'wiatr'} ±${fmtForce(wf)}`);
+  }
+  const climateInfo = climateParts.length
+    ? `<div class="fc-muted">${isEn ? 'climate' : 'klimat'}: ${escapeHtml(climateParts.join(' • '))}</div>`
+    : '';
+  const supportDofsInfo = Array.isArray(fc.support_dofs) && fc.support_dofs.length
+    ? `<div class="fc-muted">${isEn ? 'bearings' : 'łożyska'}: ${fc.support_dofs.map(s => `${escapeHtml(s.zone)} [${escapeHtml(s.fixed_dofs)}]`).join(', ')}</div>`
+    : '';
+  const eModeInfo = (fc.e_mode && fc.e_mode.applied && fc.e_mode.applied !== 'short')
+    ? `<div class="fc-muted">E (${escapeHtml(fc.e_mode.applied)}): ${escapeHtml(fc.e_mode.E_used_mpa)} MPa</div>`
+    : '';
   box.innerHTML =
     `<div class="fc-main">${ok ? '✅' : '❌'} ${L.title}: <strong>${f2(fc.sf_p98)}</strong> / ${target.toFixed(1)}× ` +
     `<span class="fc-muted">(${L.est} ${f2(coarse)})</span></div>` +
     `<div>${L.worst}: <strong>${f2(fc.sf_max_excl)}</strong> ${L.at} [${escapeHtml(hs)}] mm</div>` +
     `<div>${L.path}: <strong>${fc.load_path_ok ? L.ok : L.broken}</strong>` +
     (fc.loose_parts ? ` • ${L.loose}: <strong>${escapeHtml(String(fc.loose_parts))}</strong>` : '') + `</div>` +
+    scaleInfo +
+    climateInfo +
+    supportDofsInfo +
+    eModeInfo +
     (Array.isArray(fc.not_modelled) && fc.not_modelled.length ? `<div>⚠️ ${isEn ? 'not modelled' : 'nie uwzględniono'}: ${escapeHtml(fc.not_modelled.join(', '))}</div>` : '') +
+    (fc.support_warning ? `<div>⚠️ ${escapeHtml(fc.support_warning)}</div>` : '') +
     (fc.warning ? `<div>⚠️ ${escapeHtml(fc.warning)}</div>` : '') +
     (Array.isArray(fc.load_cases) && fc.load_cases.length > 1
       ? `<div class="fc-muted">${isEn ? 'load cases' : 'przypadki'}: ` +
@@ -7031,7 +7397,81 @@ window.openInBlender = async () => {
   }
 };
 
+window.latestTools = null;
+
+window.syncExternalCadToolsAvailability = (tools = null) => {
+  if (tools && typeof tools === 'object') {
+    window.latestTools = { ...(window.latestTools || {}), ...tools };
+  }
+  const effTools = tools || window.latestTools || currentState?.tools || null;
+  const fcAvail = effTools ? effTools.freecad_available !== false : true;
+  const isEn = window.currentLang === 'en';
+  const unavailLabel = isEn ? '(no FreeCAD)' : '(brak FreeCAD)';
+  const unavailTitle = isEn
+    ? 'FreeCAD 1.1 is not installed on this server — STEP / .FCStd export is unavailable.'
+    : 'FreeCAD 1.1 nie jest zainstalowany na tym serwerze — eksport STEP / .FCStd jest niedostępny.';
+
+  const targets = document.querySelectorAll(
+    'a[href="/api/download/step"], a[href="/api/download/step_body"], .header-menu-freecad'
+  );
+  targets.forEach((el) => {
+    if (!el.dataset.fcClickBound) {
+      el.dataset.fcClickBound = '1';
+      el.addEventListener(
+        'click',
+        (ev) => {
+          const curTools = window.latestTools || currentState?.tools || {};
+          if (curTools.freecad_available === false) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            ev.stopPropagation();
+            window.closeAllHeaderMenus?.();
+            const enNow = window.currentLang === 'en';
+            showAgToast(
+              enNow
+                ? '⚠️ FreeCAD 1.1 is not installed on this server — STEP / .FCStd export is unavailable.'
+                : '⚠️ FreeCAD 1.1 nie jest zainstalowany na tym serwerze — eksport STEP / .FCStd jest niedostępny.',
+              'warn',
+              5500
+            );
+          }
+        },
+        true
+      );
+    }
+
+    el.classList.toggle('menu-item-unavailable', !fcAvail);
+    if (!fcAvail) {
+      el.setAttribute('aria-disabled', 'true');
+      el.title = unavailTitle;
+      let tag = el.querySelector('.cad-unavail-tag');
+      if (!tag) {
+        tag = document.createElement('span');
+        tag.className = 'cad-unavail-tag';
+        el.appendChild(tag);
+      }
+      tag.textContent = unavailLabel;
+    } else {
+      el.removeAttribute('aria-disabled');
+      if (el.title === unavailTitle) el.removeAttribute('title');
+      el.querySelector('.cad-unavail-tag')?.remove();
+    }
+  });
+};
+
 window.openInFreeCAD = async () => {
+  const curTools = window.latestTools || currentState?.tools || {};
+  if (curTools.freecad_available === false) {
+    const isEn = window.currentLang === 'en';
+    showAgToast(
+      isEn
+        ? '⚠️ FreeCAD 1.1 is not installed on this server — STEP / .FCStd export is unavailable.'
+        : '⚠️ FreeCAD 1.1 nie jest zainstalowany na tym serwerze — eksport STEP / .FCStd jest niedostępny.',
+      'warn',
+      5500
+    );
+    return;
+  }
   showLoading('Generowanie projektu FreeCAD (.FCStd / .STEP)...');
   try {
     const res = await apiFetch('/api/open_freecad', { method: 'POST' });
@@ -7188,9 +7628,12 @@ function updateCinemaHud() {
   if (statsEl) {
     const sm = currentState?.solver_meta || {};
     const pr = currentState?.print_report || {};
-    const sfVal = (sm.safety_factor !== undefined && sm.safety_factor !== null && !Number.isNaN(Number(sm.safety_factor)))
-      ? `${Number(sm.safety_factor).toFixed(2)}×`
-      : '-';
+    const sfUnreliable = Boolean(sm.coarse_sf_unreliable) && sm.sf_source !== 'final_body';
+    const sfVal = sfUnreliable
+      ? (isEn ? 'unreliable (coarse mesh)' : 'niewiarygodny (siatka za rzadka)')
+      : ((sm.safety_factor !== undefined && sm.safety_factor !== null && !Number.isNaN(Number(sm.safety_factor)))
+        ? `${Number(sm.safety_factor).toFixed(2)}×`
+        : '-');
     const massRed = (pr.mass_reduction_vs_envelope_pct !== undefined && pr.mass_reduction_vs_envelope_pct !== null)
       ? `-${pr.mass_reduction_vs_envelope_pct}%`
       : '-';
@@ -7501,6 +7944,7 @@ window.undoSpecChange = () => historyMgr.undo();
 window.redoSpecChange = () => historyMgr.redo();
 window.setDesignScope = (scope, trig = true) => {
   manufacturingCtrl.setDesignScope(scope, trig);
+  syncQuickProviderSelect();
   if (typeof promptDirector !== 'undefined' && promptDirector && typeof promptDirector.refreshWizardMeta === 'function') {
     promptDirector.refreshWizardMeta();
   }
@@ -7720,50 +8164,17 @@ function scheduleNextPoll() {
 }
 
 // =========================================================================
-// CONVERSATIONAL PARAMETER ASSISTANT (PL / EN, Multi-Provider + Grok)
+// COPILOT PROVIDERS, CRITIC & PARAMETER BATCH HELPERS
 // =========================================================================
-const ASSIST_I18N = {
-  summary: ['💬 Asystent parametrów (AI)', '💬 Parameter Assistant (AI)'],
-  provLbl: ['Silnik Asystenta:', 'Assistant Engine:'],
-  modelLbl: ['Model:', 'Model:'],
-  effortLbl: ['Effort:', 'Effort:'],
-  placeholder: [
-    'Opisz część, wymiary (np. 200×100×50 mm), obciążenie (np. 15 kg) lub materiał...',
-    'Describe part, size (e.g. 200×100×50 mm), load (e.g. 15 kg) or material...',
-  ],
-  sendBtn: ['Wyślij', 'Send'],
-  sendSelected: ['Wyślij odpowiedzi', 'Send answers'],
-  clearSelected: ['Wyczyść', 'Clear'],
-  cancelPoll: ['✕ Anuluj', '✕ Cancel'],
-  changesTitle: ['Proponowane parametry:', 'Proposed parameters:'],
-  thParam: ['Parametr', 'Parameter'],
-  thCur: ['Obecnie', 'Current'],
-  thNew: ['Proponowane', 'Proposed'],
-  applyBtn: ['✅ Zastosuj parametry', '✅ Apply parameters'],
-  applyRunBtn: ['🚀 Zastosuj i Generuj', '🚀 Apply & Generate'],
-  undoBtn: ['↩️ Cofnij', '↩️ Undo'],
-  usePromptBtn: ['📝 Wstaw opis do promptu', '📝 Insert into prompt'],
-  resetBtn: ['🧹 Nowa rozmowa', '🧹 New chat'],
-  critiqueBtn: ['🧐 Oceń obecny model (Krytyk 4-rzutowy)', '🧐 Critique current model (4-view)'],
+const CRITIC_I18N = {
+  critiqueBtn: ['🧐 Krytyk 4-rzutowy', '🧐 4-View Critic'],
   critiqueRunning: ['🧐 Krytyk analizuje 4 rzuty 3D...', '🧐 Critic analyzing 4-view renders...'],
   critiqueApproved: ['✅ Zatwierdzono', '✅ Approved'],
   critiqueNeedsWork: ['⚠️ Wymaga poprawek', '⚠️ Needs refinement'],
   critiqueStrengths: ['Zalety:', 'Strengths:'],
   critiqueDefects: ['Wady / uwagi:', 'Defects / issues:'],
   critiqueFixBtn: ['🔧 Popraw wg krytyka', '🔧 Refine using critic feedback'],
-  welcome: [
-    'Cześć! Opisz krótko projekt (co to jest, wymiary, obciążenie, materiał lub technologia druku), a ja dobiorę parametry formularza i w razie potrzeby dopytam o braki.',
-    'Hi! Briefly describe your design (function, dimensions, load, material or print process), and I will suggest form parameters or ask a quick clarifying question.',
-  ],
-  thinking: ['⏳ Asystent analizuje parametry...', '⏳ Assistant is analyzing parameters...'],
-  pollingGrok: ['⏳ Oczekiwanie na odpowiedź Grok Bota...', '⏳ Waiting for Grok Bot reply...'],
-  pollCancelled: ['Anulowano oczekiwanie na Grok Bota.', 'Grok Bot polling cancelled.'],
-  pollTimeout: ['Upłynął limit czasu (10 min) oczekiwania na Grok Bota.', 'Grok Bot timed out (10 min).'],
-  appliedLog: ['✅ Zastosowano parametry z Asystenta', '✅ Applied parameters from Assistant'],
-  undoneLog: ['↩️ Cofnięto parametry Asystenta', '↩️ Reverted Assistant parameters'],
-  promptInserted: ['📝 Wstawiono opis z Asystenta do głównego promptu.', '📝 Inserted Assistant description into main prompt.'],
-  yes: ['Tak', 'Yes'],
-  no: ['Nie', 'No'],
+  appliedLog: ['✅ Zastosowano parametry AI', '✅ Applied AI parameters'],
 };
 
 const ASSIST_PARAM_LABELS = {
@@ -7819,121 +8230,13 @@ const ASSIST_PARAM_LABELS = {
 };
 
 function assistT(key) {
-  const pair = ASSIST_I18N[key];
+  const pair = CRITIC_I18N[key];
   if (!pair) return key;
   return window.currentLang === 'en' ? pair[1] : pair[0];
 }
 
 let assistProvidersData = null;
-let assistMessages = [];
-let assistPendingParams = {};
-let assistPendingDesignPrompt = '';
-window.lastAssistActions = [];
-let assistUndoSnapshot = null;
-let assistPollTimer = null;
-let assistPollActive = false;
-let assistPollReqId = null;
 let lastCriticResult = null;
-
-const ASSIST_SESSION_KEY = 'biotop_assist_session';
-const ASSIST_STARTER_CHIPS = [
-  {
-    label: ['🦾 Wspornik Ti64 500N', '🦾 Ti64 Bracket 500N'],
-    prompt: [
-      'Ultralekki wspornik z tytanu Ti64 o wymiarach 180×100×80 mm pod obciążenie 500 N do druku 3D',
-      'Ultralight Ti64 titanium bracket 180×100×80 mm for 500 N load, 3D printed',
-    ],
-  },
-  {
-    label: ['🪑 Krzesło bioniczne', '🪑 Bionic Chair'],
-    prompt: [
-      'Ergonomiczne krzesło bioniczne dla osoby 100 kg, wymiary 500×500×820 mm, tryb koncepcyjny',
-      'Ergonomic bionic chair for 100 kg user, 500×500×820 mm, conceptual physics mode',
-    ],
-  },
-  {
-    label: ['🧱 Szalunek pianka PU', '🧱 PU Foam Formwork'],
-    prompt: [
-      'Szalunek tracony do zalania pianką PU z pistoletu, 220×140×90 mm, PETG, dysza 0.6 mm',
-      'Stay-in-place formwork for PU foam gun fill, 220×140×90 mm, PETG, 0.6 mm nozzle',
-    ],
-  },
-];
-
-function _saveAssistSession() {
-  try {
-    const payload = {
-      messages: assistMessages.slice(-24),
-      pendingParams: assistPendingParams || {},
-      designPrompt: assistPendingDesignPrompt || '',
-    };
-    localStorage.setItem(ASSIST_SESSION_KEY, JSON.stringify(payload));
-  } catch (_e) {}
-}
-
-function _loadAssistSession() {
-  try {
-    const raw = localStorage.getItem(ASSIST_SESSION_KEY);
-    if (!raw) return;
-    const data = JSON.parse(raw);
-    if (Array.isArray(data?.messages)) {
-      assistMessages = data.messages.filter(m => m && (m.role === 'user' || m.role === 'assistant') && m.content).slice(-24);
-    }
-    if (data?.pendingParams && typeof data.pendingParams === 'object') {
-      assistPendingParams = data.pendingParams;
-    }
-    if (typeof data?.designPrompt === 'string') {
-      assistPendingDesignPrompt = data.designPrompt;
-    }
-  } catch (_e) {}
-}
-
-function _updateAssistRefBadge() {
-  const badge = document.getElementById('assistRefBadge');
-  if (!badge) return;
-  const cnt = Array.isArray(selectedRefIds) ? selectedRefIds.length : 0;
-  if (cnt <= 0) {
-    badge.style.display = 'none';
-    badge.textContent = '';
-    return;
-  }
-  const isEn = window.currentLang === 'en';
-  badge.style.display = 'inline-flex';
-  badge.textContent = isEn
-    ? `📷 ${cnt} ref image${cnt > 1 ? 's' : ''} attached`
-    : `📷 Dołączono ${cnt} ref.`;
-}
-
-function _renderAssistStarterChips() {
-  const wrap = document.getElementById('assistStarterChips');
-  if (!wrap) return;
-  if (assistMessages.length > 0) {
-    wrap.style.display = 'none';
-    wrap.innerHTML = '';
-    return;
-  }
-  const idx = window.currentLang === 'en' ? 1 : 0;
-  wrap.style.display = 'flex';
-  wrap.innerHTML = '';
-  ASSIST_STARTER_CHIPS.forEach((item, i) => {
-    const chip = document.createElement('span');
-    chip.className = 'chip';
-    chip.textContent = item.label[idx];
-    chip.onclick = () => window.useAssistStarterChip(i);
-    wrap.appendChild(chip);
-  });
-}
-
-window.useAssistStarterChip = (idx) => {
-  const item = ASSIST_STARTER_CHIPS[idx];
-  if (!item) return;
-  const langIdx = window.currentLang === 'en' ? 1 : 0;
-  const inp = document.getElementById('assistInput');
-  if (inp) {
-    inp.value = item.prompt[langIdx];
-    inp.focus();
-  }
-};
 
 function gatherAssistCurrentDiagnostics() {
   if (!currentState) return {};
@@ -8089,169 +8392,8 @@ window.gatherAssistCurrentParams = () => {
   };
 };
 
-function _renderAssistChangesTable() {
-  const wrap = document.getElementById('assistChangesWrap');
-  const body = document.getElementById('assistChangesBody');
-  const promptBtn = document.getElementById('assistUsePromptBtn');
-  const idleReset = document.getElementById('assistBottomBar');
-  const applyBtn = document.getElementById('assistApplyBtn');
-  const undoBtn = document.getElementById('assistUndoBtn');
-  if (!wrap || !body) return;
-
-  const cur = window.gatherAssistCurrentParams();
-  body.innerHTML = '';
-  const diffEntries = Object.entries(assistPendingParams || {}).filter(
-    ([k, v]) => Object.prototype.hasOwnProperty.call(cur, k) && !_valuesEqual(k, cur[k], v)
-  );
-
-  if (promptBtn) {
-    promptBtn.style.display = assistPendingDesignPrompt ? 'inline-flex' : 'none';
-  }
-  const applyRunBtn = document.getElementById('assistApplyRunBtn');
-  if (undoBtn) {
-    undoBtn.disabled = !assistUndoSnapshot;
-  }
-
-  if (diffEntries.length === 0 && !assistUndoSnapshot && !assistPendingDesignPrompt) {
-    wrap.style.display = 'none';
-    if (idleReset) idleReset.style.display = 'flex';
-    return;
-  }
-
-  wrap.style.display = 'flex';
-  if (idleReset) idleReset.style.display = 'none';
-  if (applyBtn) applyBtn.disabled = diffEntries.length === 0;
-  if (applyRunBtn) applyRunBtn.disabled = (diffEntries.length === 0 && !assistPendingDesignPrompt);
-
-  const isEn = window.currentLang === 'en';
-  for (const [key, nextVal] of diffEntries) {
-    const tr = document.createElement('tr');
-    const tdChk = document.createElement('td');
-    const chk = document.createElement('input');
-    chk.type = 'checkbox';
-    chk.className = 'assist-param-chk';
-    chk.dataset.paramKey = key;
-    chk.checked = true;
-    tdChk.appendChild(chk);
-
-    const tdName = document.createElement('td');
-    const lblPair = ASSIST_PARAM_LABELS[key];
-    tdName.textContent = lblPair ? (isEn ? lblPair[1] : lblPair[0]) : key;
-
-    const tdCur = document.createElement('td');
-    tdCur.style.color = 'var(--muted)';
-    tdCur.textContent = _formatAssistVal(key, cur[key]);
-
-    const tdNew = document.createElement('td');
-    tdNew.style.fontWeight = '700';
-    tdNew.style.color = 'var(--accent)';
-    tdNew.textContent = _formatAssistVal(key, nextVal);
-
-    tr.appendChild(tdChk);
-    tr.appendChild(tdName);
-    tr.appendChild(tdCur);
-    tr.appendChild(tdNew);
-    body.appendChild(tr);
-  }
-}
-
-function _collectAssistSelectedAnswers() {
-  const wrap = document.getElementById('assistQuickReplies');
-  if (!wrap) return { count: 0, text: '' };
-  const blocks = wrap.querySelectorAll('.assist-q-block');
-  const lines = [];
-  let count = 0;
-  for (const blk of blocks) {
-    const qText = (blk.querySelector('.assist-q-text')?.textContent || '').trim();
-    const selected = Array.from(blk.querySelectorAll('.chip.selected'))
-      .map(c => (c.textContent || '').trim())
-      .filter(Boolean);
-    if (selected.length > 0) {
-      count += selected.length;
-      lines.push(qText ? `${qText} ${selected.join(', ')}` : selected.join(', '));
-    }
-  }
-  return { count, text: lines.join('\n') };
-}
-
-function _updateAssistQuickActions() {
-  const actions = document.getElementById('assistQuickActions');
-  const sendSelBtn = document.getElementById('assistSendSelectedBtn');
-  const clearSelBtn = document.getElementById('assistClearSelectedBtn');
-  if (!actions || !sendSelBtn) return;
-  const { count } = _collectAssistSelectedAnswers();
-  actions.style.display = count > 0 ? 'flex' : 'none';
-  sendSelBtn.textContent = `${assistT('sendSelected')} (${count})`;
-  if (clearSelBtn) clearSelBtn.textContent = assistT('clearSelected');
-}
-
-function _renderAssistQuestions(questions) {
-  const wrap = document.getElementById('assistQuickReplies');
-  if (!wrap) return;
-  wrap.innerHTML = '';
-  if (!Array.isArray(questions) || questions.length === 0) {
-    wrap.style.display = 'none';
-    return;
-  }
-  wrap.style.display = 'flex';
-  for (const q of questions) {
-    const blk = document.createElement('div');
-    blk.className = 'assist-q-block';
-    const qTxt = document.createElement('div');
-    qTxt.className = 'assist-q-text';
-    qTxt.textContent = q.text || '';
-    blk.appendChild(qTxt);
-
-    const chips = document.createElement('div');
-    chips.className = 'chip-wrap';
-    for (const opt of (q.options || [])) {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'chip';
-      chip.textContent = opt;
-      chip.setAttribute('aria-pressed', 'false');
-      chip.onclick = () => {
-        const next = !chip.classList.contains('selected');
-        chip.classList.toggle('selected', next);
-        chip.setAttribute('aria-pressed', next ? 'true' : 'false');
-        _updateAssistQuickActions();
-      };
-      chips.appendChild(chip);
-    }
-    blk.appendChild(chips);
-    wrap.appendChild(blk);
-  }
-
-  const actions = document.createElement('div');
-  actions.id = 'assistQuickActions';
-  actions.style.cssText = 'display:none; gap:6px; align-items:center; margin-top:4px; flex-wrap:wrap;';
-
-  const sendSelBtn = document.createElement('button');
-  sendSelBtn.type = 'button';
-  sendSelBtn.id = 'assistSendSelectedBtn';
-  sendSelBtn.className = 'btn btn-primary btn-sm';
-  sendSelBtn.onclick = () => window.sendAssistMessage();
-
-  const clearSelBtn = document.createElement('button');
-  clearSelBtn.type = 'button';
-  clearSelBtn.id = 'assistClearSelectedBtn';
-  clearSelBtn.className = 'btn btn-sm';
-  clearSelBtn.onclick = () => {
-    wrap.querySelectorAll('.chip.selected').forEach(c => {
-      c.classList.remove('selected');
-      c.setAttribute('aria-pressed', 'false');
-    });
-    _updateAssistQuickActions();
-  };
-
-  actions.appendChild(sendSelBtn);
-  actions.appendChild(clearSelBtn);
-  wrap.appendChild(actions);
-  _updateAssistQuickActions();
-}
-
 function _syncCopilotModelSelect(providerObj) {
-  const mSel = document.getElementById('copilotModelSelect') || document.getElementById('assistModelSelect');
+  const mSel = document.getElementById('copilotModelSelect');
   if (!mSel || !providerObj) return;
   const models = providerObj.models || [];
   if (!models.length) {
@@ -8276,19 +8418,32 @@ function _syncCopilotModelSelect(providerObj) {
   mSel.style.display = 'inline-block';
 }
 
-function _populateAssistProviderSelect() {
+function _syncCopilotProviderNote(providerObj) {
+  const noteEl = document.getElementById('copilotProviderNote');
+  if (!noteEl) return;
+  if (!providerObj) {
+    noteEl.style.display = 'none';
+    return;
+  }
+  const isEn = window.currentLang === 'en';
+  const note = isEn ? (providerObj.note_en || '') : (providerObj.note_pl || '');
+  if (!note) {
+    noteEl.style.display = 'none';
+    return;
+  }
+  noteEl.style.display = 'block';
+  noteEl.textContent = (providerObj.available ? '🟢 ' : '⚠️ ') + note;
+}
+
+function _populateCopilotProviderSelect() {
   if (!assistProvidersData) return;
   const providers = assistProvidersData.providers || [];
-  const sel = document.getElementById('assistProviderSelect') || document.getElementById('copilotProviderSelect');
-  if (!sel) return;
+  const dst = document.getElementById('copilotProviderSelect');
+  const spotDst = document.getElementById('morfoSpotlightProviderSelect');
+  if (!dst && !spotDst) return;
   const savedProv = localStorage.getItem('biotop_assist_provider');
-  const currentVal = sel.value || savedProv || assistProvidersData.default_provider || 'claude_cli';
+  const currentVal = dst?.value || spotDst?.value || savedProv || assistProvidersData.default_provider || 'claude_cli';
   const isEn = window.currentLang === 'en';
-
-  const targets = [
-    document.getElementById('copilotProviderSelect'),
-    document.getElementById('assistProviderSelect'),
-  ].filter(Boolean);
 
   let chosen = null;
   for (const p of providers) {
@@ -8299,161 +8454,54 @@ function _populateAssistProviderSelect() {
     chosen = fallback ? fallback.id : 'heuristic_assistant';
   }
 
-  for (const dst of targets) {
-    dst.innerHTML = '';
+  for (const sel of [dst, spotDst]) {
+    if (!sel) continue;
+    sel.innerHTML = '';
     for (const p of providers) {
       const opt = document.createElement('option');
       opt.value = p.id;
       const baseLbl = isEn ? (p.label_en || p.id) : (p.label_pl || p.id);
       opt.textContent = p.available ? baseLbl : `⚠️ ${baseLbl}`;
       opt.disabled = !p.available;
-      dst.appendChild(opt);
+      sel.appendChild(opt);
     }
-    dst.value = chosen;
+    sel.value = chosen;
   }
   const activeProv = providers.find(x => x.id === chosen);
-  if (activeProv) _syncCopilotModelSelect(activeProv);
-  window.onAssistProviderChange(false);
-}
-
-function _syncCopilotProviderSelect() {
-  const src = document.getElementById('assistProviderSelect');
-  const dst = document.getElementById('copilotProviderSelect');
-  if (!src || !dst) return;
-  const prevVal = dst.value;
-  dst.innerHTML = '';
-  Array.from(src.options).forEach((o) => {
-    const opt = document.createElement('option');
-    opt.value = o.value;
-    opt.textContent = o.textContent;
-    opt.disabled = o.disabled;
-    dst.appendChild(opt);
-  });
-  const hasPrev = prevVal && Array.from(dst.options).some((o) => o.value === prevVal && !o.disabled);
-  dst.value = hasPrev ? prevVal : src.value;
+  if (activeProv) {
+    _syncCopilotModelSelect(activeProv);
+    _syncCopilotProviderNote(activeProv);
+  }
 }
 
 window.onCopilotProviderChange = () => {
   const copSel = document.getElementById('copilotProviderSelect');
-  const astSel = document.getElementById('assistProviderSelect');
+  const spotSel = document.getElementById('morfoSpotlightProviderSelect');
   if (!copSel) return;
-  if (astSel && Array.from(astSel.options).some((o) => o.value === copSel.value && !o.disabled)) {
-    astSel.value = copSel.value;
-  }
+  if (spotSel && spotSel.value !== copSel.value) spotSel.value = copSel.value;
   const p = (assistProvidersData?.providers || []).find(x => x.id === copSel.value);
   if (p) {
     localStorage.setItem('biotop_assist_provider', p.id);
     _syncCopilotModelSelect(p);
+    _syncCopilotProviderNote(p);
   }
-  window.onAssistProviderChange(true);
+};
+
+window.onMorfoSpotlightProviderChange = () => {
+  const spotSel = document.getElementById('morfoSpotlightProviderSelect');
+  const copSel = document.getElementById('copilotProviderSelect');
+  if (!spotSel) return;
+  if (copSel) copSel.value = spotSel.value;
+  window.onCopilotProviderChange();
 };
 
 window.onCopilotModelChange = () => {
-  const pId = document.getElementById('copilotProviderSelect')?.value || document.getElementById('assistProviderSelect')?.value;
-  const mVal = document.getElementById('copilotModelSelect')?.value || document.getElementById('assistModelSelect')?.value;
+  const pId = document.getElementById('copilotProviderSelect')?.value;
+  const mVal = document.getElementById('copilotModelSelect')?.value;
   if (pId && mVal) {
     localStorage.setItem('biotop_assist_model', mVal);
     localStorage.setItem(`biotop_assist_model_${pId}`, mVal);
   }
-};
-
-window.onAssistProviderChange = (saveStorage = true) => {
-  const pSel = document.getElementById('assistProviderSelect') || document.getElementById('copilotProviderSelect');
-  const mSel = document.getElementById('assistModelSelect') || document.getElementById('copilotModelSelect');
-  const eSel = document.getElementById('assistEffortSelect');
-  const eWrap = document.getElementById('assistEffortWrap');
-  const noteEl = document.getElementById('assistProviderNote');
-  if (!pSel || !assistProvidersData) return;
-
-  const p = (assistProvidersData.providers || []).find(x => x.id === pSel.value);
-  if (!p) return;
-
-  if (saveStorage) localStorage.setItem('biotop_assist_provider', p.id);
-  const copSel = document.getElementById('copilotProviderSelect');
-  if (copSel && Array.from(copSel.options).some((o) => o.value === p.id && !o.disabled)) {
-    copSel.value = p.id;
-  }
-
-  if (mSel) {
-    _syncCopilotModelSelect(p);
-  }
-
-  const efforts = p.efforts || [];
-  if (eSel && eWrap) {
-    eSel.innerHTML = '';
-    if (efforts.length > 0) {
-      eWrap.style.display = 'block';
-      const savedEff = localStorage.getItem('biotop_assist_effort') || p.default_effort || 'low';
-      const wantEff = efforts.includes(savedEff) ? savedEff : efforts[0];
-      for (const ef of efforts) {
-        const opt = document.createElement('option');
-        opt.value = ef;
-        opt.textContent = ef.toUpperCase();
-        if (ef === wantEff) opt.selected = true;
-        eSel.appendChild(opt);
-      }
-    } else {
-      eWrap.style.display = 'none';
-    }
-  }
-
-  if (noteEl) {
-    const isEn = window.currentLang === 'en';
-    const note = isEn ? (p.note_en || '') : (p.note_pl || '');
-    if (note) {
-      noteEl.style.display = 'block';
-      noteEl.textContent = note;
-    } else {
-      noteEl.style.display = 'none';
-    }
-  }
-  window.onAssistModelOrEffortChange(saveStorage);
-};
-
-window.onAssistModelOrEffortChange = (saveStorage = true) => {
-  if (!saveStorage) return;
-  const pId = document.getElementById('assistProviderSelect')?.value;
-  const mVal = document.getElementById('assistModelSelect')?.value;
-  const eVal = document.getElementById('assistEffortSelect')?.value;
-  if (pId && mVal) {
-    localStorage.setItem('biotop_assist_model', mVal);
-    localStorage.setItem(`biotop_assist_model_${pId}`, mVal);
-  }
-  if (eVal) localStorage.setItem('biotop_assist_effort', eVal);
-};
-
-window.renderAssistStaticTexts = () => {
-  const setTxt = (id, key) => {
-    const el = document.getElementById(id);
-    if (el) el.textContent = assistT(key);
-  };
-  setTxt('assistSummary', 'summary');
-  setTxt('assistProvLbl', 'provLbl');
-  setTxt('assistModelLbl', 'modelLbl');
-  setTxt('assistEffortLbl', 'effortLbl');
-  setTxt('assistSendBtn', 'sendBtn');
-  setTxt('assistCancelPollBtn', 'cancelPoll');
-  setTxt('assistChangesTitle', 'changesTitle');
-  setTxt('assistThParam', 'thParam');
-  setTxt('assistThCur', 'thCur');
-  setTxt('assistThNew', 'thNew');
-  setTxt('assistApplyBtn', 'applyBtn');
-  setTxt('assistApplyRunBtn', 'applyRunBtn');
-  setTxt('assistUndoBtn', 'undoBtn');
-  setTxt('assistUsePromptBtn', 'usePromptBtn');
-  setTxt('assistResetBtn', 'resetBtn');
-  setTxt('assistResetIdleBtn', 'resetBtn');
-  setTxt('btnCritiqueCurrent', 'critiqueBtn');
-  const inp = document.getElementById('assistInput');
-  if (inp) inp.placeholder = assistT('placeholder');
-  _populateAssistProviderSelect();
-  _renderAssistLogFromMessages();
-  _renderAssistStarterChips();
-  _updateAssistRefBadge();
-  _renderAssistChangesTable();
-  _renderAssistActions(window.lastAssistActions);
-  _updateAssistQuickActions();
-  if (lastCriticResult) _renderCriticResultCard(lastCriticResult);
 };
 
 window.refreshAssistantProviders = async () => {
@@ -8461,7 +8509,7 @@ window.refreshAssistantProviders = async () => {
     const resp = await apiFetch('/api/ai/assistant/providers');
     if (resp.ok) {
       assistProvidersData = await resp.json();
-      _populateAssistProviderSelect();
+      _populateCopilotProviderSelect();
     }
   } catch (_e) {
     // Keep silent if providers endpoint unreachable
@@ -8469,212 +8517,9 @@ window.refreshAssistantProviders = async () => {
 };
 
 window.initAssistant = async () => {
-  _loadAssistSession();
   await window.refreshAssistantProviders();
-  _renderAssistLogFromMessages();
-  _renderAssistStarterChips();
-  _updateAssistRefBadge();
-  _renderAssistChangesTable();
-  _renderAssistActions(window.lastAssistActions);
   if (typeof aiCopilot !== 'undefined' && aiCopilot) {
     aiCopilot.loadDesignerMemory().catch(() => {});
-  }
-};
-
-function _setAssistBusy(busy, statusText = '', showCancel = false) {
-  const sendBtn = document.getElementById('assistSendBtn');
-  const inp = document.getElementById('assistInput');
-  const row = document.getElementById('assistStatusRow');
-  const txt = document.getElementById('assistStatusText');
-  const cancelBtn = document.getElementById('assistCancelPollBtn');
-  if (sendBtn) sendBtn.disabled = busy;
-  if (inp) inp.disabled = busy;
-  if (row) row.style.display = busy ? 'flex' : 'none';
-  if (txt && statusText) txt.textContent = statusText;
-  if (cancelBtn) cancelBtn.style.display = showCancel ? 'inline-flex' : 'none';
-}
-
-window.cancelAssistPolling = () => {
-  assistPollActive = false;
-  assistPollReqId = null;
-  if (assistPollTimer) {
-    clearTimeout(assistPollTimer);
-    assistPollTimer = null;
-  }
-  _setAssistBusy(false);
-  assistMessages.push({ role: 'assistant', content: assistT('pollCancelled') });
-  _renderAssistLogFromMessages();
-};
-
-function _renderAssistActions(actions) {
-  const wrap = document.getElementById('assistActionsWrap');
-  const chipsEl = document.getElementById('assistActionsChips');
-  const execBtn = document.getElementById('assistExecActionsBtn');
-  if (!wrap || !chipsEl) return;
-
-  const list = Array.isArray(actions) ? actions.filter((a) => a && typeof a === 'object') : [];
-  if (list.length === 0) {
-    wrap.style.display = 'none';
-    chipsEl.innerHTML = '';
-    return;
-  }
-
-  const isEn = window.currentLang === 'en';
-  wrap.style.display = 'flex';
-  chipsEl.innerHTML = '';
-
-  list.forEach((act) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'btn btn-sm copilot-action-chip';
-    const typeStr = String(act.type || act.action || 'action');
-    const detail = act.tab || act.scope || act.view || act.format || act.stage || act.name || '';
-    btn.textContent = act.label || (detail ? `⚡ ${typeStr}: ${detail}` : `⚡ ${typeStr}`);
-    btn.addEventListener('click', async () => {
-      btn.disabled = true;
-      const res = await aiCopilot.executeSingleAction(act);
-      btn.disabled = false;
-      if (res?.ok) {
-        btn.classList.add('btn-active', 'done');
-      }
-    });
-    chipsEl.appendChild(btn);
-  });
-
-  if (execBtn) {
-    execBtn.textContent = isEn ? '▶ Execute actions' : '▶ Wykonaj akcje';
-  }
-}
-
-function _handleAssistResultPayload(data) {
-  const meta = data.used ? `${data.used}` : '';
-  const warn = data.warning || '';
-  assistMessages.push({
-    role: 'assistant',
-    content: data.reply || '',
-    meta,
-    warning: warn,
-  });
-  _renderAssistLogFromMessages();
-
-  if (data.params && typeof data.params === 'object') {
-    assistPendingParams = { ...assistPendingParams, ...data.params };
-  }
-  if (data.design_prompt) {
-    assistPendingDesignPrompt = String(data.design_prompt);
-  }
-  window.lastAssistActions = Array.isArray(data.actions) ? data.actions : [];
-  _renderAssistQuestions(data.questions || []);
-  _renderAssistChangesTable();
-  _renderAssistActions(window.lastAssistActions);
-  _renderAssistStarterChips();
-  _saveAssistSession();
-}
-
-async function _pollGrokAssistant(reqId, attempt = 0) {
-  if (!assistPollActive || assistPollReqId !== reqId) return;
-  if (attempt >= 120) {
-    assistPollActive = false;
-    _setAssistBusy(false);
-    assistMessages.push({ role: 'assistant', content: assistT('pollTimeout') });
-    _renderAssistLogFromMessages();
-    return;
-  }
-  try {
-    const resp = await apiFetch(`/api/ai/assistant/poll/${encodeURIComponent(reqId)}?lang=${encodeURIComponent(window.currentLang || 'pl')}`);
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const data = await resp.json();
-    if (!assistPollActive || assistPollReqId !== reqId) return;
-    if (data.pending) {
-      assistPollTimer = setTimeout(() => _pollGrokAssistant(reqId, attempt + 1), 5000);
-      return;
-    }
-    assistPollActive = false;
-    assistPollReqId = null;
-    _setAssistBusy(false);
-    _handleAssistResultPayload(data);
-  } catch (err) {
-    assistPollActive = false;
-    _setAssistBusy(false);
-    assistMessages.push({ role: 'assistant', content: `Error: ${err.message || err}` });
-    _renderAssistLogFromMessages();
-  }
-}
-
-window.onAssistInputKeydown = (ev) => {
-  if (ev.key === 'Enter' && !ev.shiftKey) {
-    ev.preventDefault();
-    window.sendAssistMessage();
-  }
-};
-
-window.sendAssistMessage = async (overrideText = null) => {
-  if (assistPollActive) return;
-  const inp = document.getElementById('assistInput');
-  let text = '';
-  if (overrideText !== null) {
-    text = String(overrideText).trim();
-  } else {
-    const selectedText = _collectAssistSelectedAnswers().text;
-    const typedText = (inp?.value || '').trim();
-    text = [selectedText, typedText].filter(Boolean).join('\n');
-  }
-  if (!text) return;
-  if (overrideText === null && inp) inp.value = '';
-
-  assistMessages.push({ role: 'user', content: text });
-  _renderAssistLogFromMessages();
-  _renderAssistStarterChips();
-  _renderAssistQuestions([]);
-  _saveAssistSession();
-
-  const provider = document.getElementById('copilotProviderSelect')?.value || document.getElementById('assistProviderSelect')?.value || 'claude_cli';
-  const model = document.getElementById('copilotModelSelect')?.value || document.getElementById('assistModelSelect')?.value || undefined;
-  const eWrap = document.getElementById('assistEffortWrap');
-  const effort = (eWrap && eWrap.style.display !== 'none')
-    ? (document.getElementById('assistEffortSelect')?.value || 'low')
-    : undefined;
-
-  _setAssistBusy(true, assistT('thinking'), false);
-
-  try {
-    const payload = {
-      messages: assistMessages.map(m => ({ role: m.role, content: m.content })),
-      lang: window.currentLang || 'pl',
-      provider,
-      model,
-      effort,
-      current_params: window.gatherAssistCurrentParams(),
-      reference_ids: Array.isArray(selectedRefIds) ? selectedRefIds : [],
-      current_diagnostics: gatherAssistCurrentDiagnostics(),
-    };
-    if (document.getElementById('chkAssistIncludeViewport')?.checked && typeof aiCopilot !== 'undefined' && aiCopilot) {
-      const vpSnap = await aiCopilot.captureViewportSnapshotBase64();
-      if (vpSnap) payload.viewport_snapshot_base64 = vpSnap;
-    }
-    const resp = await apiFetch('/api/ai/assistant/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (!resp.ok) {
-      const errTxt = await resp.text();
-      throw new Error(errTxt || `HTTP ${resp.status}`);
-    }
-    const data = await resp.json();
-    if (data.pending && data.request_id) {
-      assistPollActive = true;
-      assistPollReqId = data.request_id;
-      _setAssistBusy(true, `${assistT('pollingGrok')} (${data.request_id})`, true);
-      assistPollTimer = setTimeout(() => _pollGrokAssistant(data.request_id, 0), 5000);
-      return;
-    }
-    _setAssistBusy(false);
-    _handleAssistResultPayload(data);
-  } catch (err) {
-    _setAssistBusy(false);
-    assistMessages.push({ role: 'assistant', content: `Error: ${err.message || err}` });
-    _renderAssistLogFromMessages();
   }
 };
 
@@ -9122,91 +8967,13 @@ function pushCopilotUndoSnapshot() {
 
 function applyAssistParamsObj(paramsObj) {
   if (!paramsObj || typeof paramsObj !== 'object' || Object.keys(paramsObj).length === 0) return false;
-  const cur = window.gatherAssistCurrentParams();
-  const snapshot = {};
-  for (const k of Object.keys(paramsObj)) {
-    if (Object.prototype.hasOwnProperty.call(cur, k)) snapshot[k] = cur[k];
-  }
-  assistUndoSnapshot = snapshot;
   _applyControlValuesBatch(paramsObj, true);
-  _renderAssistChangesTable();
   window.logActivity(`${assistT('appliedLog')} (${Object.keys(paramsObj).length})`, 'info');
   window.scheduleRebuild(false);
   return true;
 }
 
 window.applyAssistParamsObj = applyAssistParamsObj;
-
-window.applyAssistParams = () => {
-  const checked = Array.from(document.querySelectorAll('.assist-param-chk:checked'));
-  if (checked.length === 0) return;
-
-  const cur = window.gatherAssistCurrentParams();
-  const patch = {};
-  const snapshot = {};
-  for (const chk of checked) {
-    const k = chk.dataset.paramKey;
-    if (k && Object.prototype.hasOwnProperty.call(assistPendingParams, k)) {
-      patch[k] = assistPendingParams[k];
-      snapshot[k] = cur[k];
-      if (k === 'live_load_mass_kg' && !Object.prototype.hasOwnProperty.call(snapshot, 'force_n')) {
-        snapshot.force_n = cur.force_n;
-      }
-      if (k === 'force_n' && !Object.prototype.hasOwnProperty.call(snapshot, 'live_load_mass_kg')) {
-        snapshot.live_load_mass_kg = cur.live_load_mass_kg;
-      }
-    }
-  }
-  if (Object.keys(patch).length === 0) return;
-
-  pushCopilotUndoSnapshot();
-  assistUndoSnapshot = snapshot;
-  _applyControlValuesBatch(patch, true);
-  _renderAssistChangesTable();
-  window.logActivity(`${assistT('appliedLog')} (${Object.keys(patch).length})`, 'info');
-  window.scheduleRebuild(false);
-};
-
-window.undoAssistParams = () => {
-  if (!assistUndoSnapshot) return;
-  _applyControlValuesBatch(assistUndoSnapshot, false);
-  assistUndoSnapshot = null;
-  _renderAssistChangesTable();
-  window.logActivity(assistT('undoneLog'), 'info');
-  window.scheduleRebuild(false);
-};
-
-window.useAssistDesignPrompt = () => {
-  if (!assistPendingDesignPrompt) return;
-  const inp = document.getElementById('aiPromptInput');
-  if (inp) {
-    inp.value = assistPendingDesignPrompt;
-    inp.focus();
-  }
-  window.logActivity(assistT('promptInserted'), 'info');
-};
-
-window.applyAssistAndGenerate = () => {
-  const checked = document.querySelectorAll('.assist-param-chk:checked');
-  if (checked.length > 0) {
-    window.applyAssistParams();
-  }
-  if (assistPendingDesignPrompt) {
-    const inp = document.getElementById('aiPromptInput');
-    if (inp) inp.value = assistPendingDesignPrompt;
-  }
-  const promptNow = (document.getElementById('aiPromptInput')?.value || '').trim();
-  if (!promptNow) {
-    showAgToast(
-      window.currentLang === 'en'
-        ? '⚠️ Describe your design first or ask the Assistant to build a prompt.'
-        : '⚠️ Wpisz opis projektu lub poproś Asystenta o przygotowanie opisu.',
-      'warn'
-    );
-    return;
-  }
-  window.generateWithAI(false);
-};
 
 function _renderCriticResultCard(res) {
   const card = document.getElementById('aiCritiqueResultCard');
@@ -9298,22 +9065,6 @@ window.applyCriticFixInstructions = () => {
   window.generateWithAI(true);
 };
 
-window.resetAssistConversation = () => {
-  if (assistPollActive) window.cancelAssistPolling();
-  assistMessages = [];
-  assistPendingParams = {};
-  assistPendingDesignPrompt = '';
-  window.lastAssistActions = [];
-  assistUndoSnapshot = null;
-  try { localStorage.removeItem(ASSIST_SESSION_KEY); } catch (_e) {}
-  _clearAssistHighlights();
-  _renderAssistQuestions([]);
-  _renderAssistLogFromMessages();
-  _renderAssistStarterChips();
-  _renderAssistChangesTable();
-  _renderAssistActions([]);
-};
-
 // =========================================================================
 // AI STUDIO COPILOT CONTROLLER (Ctrl+K Omni-Bar, Actions, Vision, Memory)
 // =========================================================================
@@ -9334,6 +9085,7 @@ const aiCopilot = createAiCopilotController({
   getRenderer: () => renderer,
   getScene: () => scene,
   getCamera: () => camera,
+  // Used by ai_copilot.js captureViewportSnapshotBase64() -> viewport_snapshot_base64
   renderOnce: () => {
     if (controls && renderer && scene && camera) {
       controls.update();
@@ -9368,7 +9120,7 @@ window.runMorfoSpotlightCommand = () => {
 };
 window.closeCopilotOmniBar = () => aiCopilot.closeOmniBar();
 window.runCopilotOmniCommand = (promptOverride = null, options = {}) => aiCopilot.runOmniCommand(promptOverride, options);
-window.executeCopilotActions = (actions, options = {}) => aiCopilot.executeStudioActions(actions ?? window.lastAssistActions, options);
+window.executeCopilotActions = (actions, options = {}) => aiCopilot.executeStudioActions(actions ?? [], options);
 window.applyCopilotPendingParams = (customParams = null) => aiCopilot.applyPendingParams(customParams);
 window.diagnoseModelWithAI = (focusTopic = '') => {
   const topic = String(focusTopic || '').trim().toLowerCase();
@@ -10206,6 +9958,167 @@ window.closeAiIntegrationModal = () => {
   if (modal) modal.style.display = 'none';
 };
 
+const _AI_SETTINGS_KEY_FIELDS = [
+  'XAI_API_KEY',
+  'GEMINI_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'OPENAI_API_KEY',
+  'GROK_BRIDGE_DIR',
+];
+
+function _renderAiSettingsPayload(data) {
+  if (!data) return;
+  const isEn = window.currentLang === 'en';
+  const subList = document.getElementById('aiSettingsSubList');
+  if (subList) {
+    subList.innerHTML = '';
+    for (const eng of (data.subscription_engines || [])) {
+      const card = document.createElement('div');
+      card.className = `ai-settings-sub-card${eng.available ? ' is-ready' : ''}`;
+      const badgeCls = eng.available ? 'ai-settings-status-pill ok' : 'ai-settings-status-pill';
+      const hint = isEn ? (eng.hint_en || eng.hint_pl || '') : (eng.hint_pl || '');
+      const copyLabel = isEn ? 'Copy' : 'Kopiuj';
+      card.innerHTML =
+        `<div class="ai-settings-sub-top">` +
+        `<span>${eng.available ? '🟢' : '⚠️'} ${escapeHtml(eng.title || eng.id)}</span>` +
+        `<span class="${badgeCls}">${escapeHtml(eng.badge || '')}</span>` +
+        `</div>` +
+        `<div class="ai-settings-sub-hint">${escapeHtml(hint)}</div>` +
+        (eng.binary ? `<div class="ai-settings-sub-hint" style="font-family:monospace;">${escapeHtml(eng.binary)}</div>` : '') +
+        (eng.login_cmd
+          ? `<div class="ai-settings-sub-cmd"><code>${escapeHtml(eng.login_cmd)}</code>` +
+            `<button type="button" class="btn btn-sm" data-copy-cmd="${escapeHtml(eng.login_cmd)}">${copyLabel}</button></div>`
+          : '');
+      const copyBtn = card.querySelector('[data-copy-cmd]');
+      if (copyBtn) {
+        copyBtn.addEventListener('click', async () => {
+          const cmdTxt = copyBtn.getAttribute('data-copy-cmd') || '';
+          try {
+            await navigator.clipboard.writeText(cmdTxt);
+            showAgToast(isEn ? `📋 Copied: ${cmdTxt}` : `📋 Skopiowano: ${cmdTxt}`);
+          } catch (_e) {}
+        });
+      }
+      subList.appendChild(card);
+    }
+  }
+
+  const envEl = document.getElementById('aiSettingsEnvPath');
+  if (envEl && data.env_file_path) envEl.textContent = data.env_file_path;
+
+  const keysMap = data.api_keys || {};
+  for (const keyName of _AI_SETTINGS_KEY_FIELDS) {
+    const info = keysMap[keyName] || {};
+    const statEl = document.getElementById(`keyStat_${keyName}`);
+    const inpEl = document.getElementById(`inpKey_${keyName}`);
+    if (statEl) {
+      statEl.className = `ai-settings-status-pill${info.configured ? ' ok' : ''}`;
+      if (info.configured) {
+        statEl.textContent = info.secret
+          ? `${isEn ? 'Configured' : 'Zapisany'} (${info.masked || '***'})`
+          : (info.masked || (isEn ? 'Configured' : 'Ustawiony'));
+      } else {
+        statEl.textContent = keyName === 'GROK_BRIDGE_DIR'
+          ? (isEn ? 'Default (~/bridge)' : 'Domyślny (~/bridge)')
+          : (isEn ? 'Missing' : 'Brak');
+      }
+    }
+    if (inpEl) {
+      inpEl.value = (!info.secret && info.configured) ? (info.masked || '') : '';
+      if (info.secret && info.configured) {
+        inpEl.placeholder = `${info.masked || '••••'} (${isEn ? 'leave blank to keep' : 'zostaw puste aby zachować'})`;
+      }
+    }
+  }
+}
+
+window.refreshAiSettingsModal = async () => {
+  const isEn = window.currentLang === 'en';
+  try {
+    const resp = await apiFetch('/api/ai/settings');
+    if (!resp.ok) throw new Error(await resp.text());
+    const data = await resp.json();
+    _renderAiSettingsPayload(data);
+    if (data.ai_status) window.refreshAiProvidersUI?.(data.ai_status);
+    if (data.assistant_providers) {
+      assistProvidersData = data.assistant_providers;
+      _populateCopilotProviderSelect();
+    }
+    return data;
+  } catch (err) {
+    showAgToast(`❌ ${isEn ? 'Failed to load AI settings' : 'Błąd odczytu ustawień AI'}: ${err?.message || err}`, 'err');
+    return null;
+  }
+};
+
+window.openAiSettingsModal = async () => {
+  window.closeAllHeaderMenus?.();
+  const modal = document.getElementById('aiSettingsModal');
+  if (!modal) return;
+  modal.style.display = 'flex';
+  await window.refreshAiSettingsModal();
+};
+
+window.closeAiSettingsModal = () => {
+  const modal = document.getElementById('aiSettingsModal');
+  if (modal) modal.style.display = 'none';
+};
+
+window.saveAiSettingsKeys = async () => {
+  const isEn = window.currentLang === 'en';
+  const keys = {};
+  for (const keyName of _AI_SETTINGS_KEY_FIELDS) {
+    const inp = document.getElementById(`inpKey_${keyName}`);
+    if (!inp) continue;
+    const val = inp.value.trim();
+    if (val) keys[keyName] = val;
+  }
+  const btn = document.getElementById('btnSaveAiSettingsKeys');
+  if (btn) btn.disabled = true;
+  try {
+    const resp = await apiFetch('/api/ai/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keys }),
+    });
+    if (!resp.ok) throw new Error(await resp.text());
+    const res = await resp.json();
+    _renderAiSettingsPayload(res);
+    if (res.ai_status) window.refreshAiProvidersUI?.(res.ai_status);
+    if (res.assistant_providers) {
+      assistProvidersData = res.assistant_providers;
+      _populateCopilotProviderSelect();
+    }
+    showAgToast(isEn ? '✅ Saved to .env and refreshed AI engines!' : '✅ Zapisano w .env i odświeżono silniki AI!');
+  } catch (err) {
+    showAgToast(`❌ ${isEn ? 'Save error' : 'Błąd zapisu'}: ${err?.message || err}`, 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+
+window.clearAiSettingsKey = async (keyName) => {
+  const isEn = window.currentLang === 'en';
+  try {
+    const resp = await apiFetch('/api/ai/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keys: { [keyName]: '' } }),
+    });
+    if (!resp.ok) throw new Error(await resp.text());
+    const res = await resp.json();
+    _renderAiSettingsPayload(res);
+    if (res.ai_status) window.refreshAiProvidersUI?.(res.ai_status);
+    if (res.assistant_providers) {
+      assistProvidersData = res.assistant_providers;
+      _populateCopilotProviderSelect();
+    }
+    showAgToast(isEn ? `🗑️ Removed ${keyName}` : `🗑️ Usunięto ${keyName} z .env`);
+  } catch (err) {
+    showAgToast(`❌ ${err?.message || err}`, 'err');
+  }
+};
+
 window.copyAiIntegrationField = async (elId) => {
   const isEn = window.currentLang === 'en';
   const el = document.getElementById(elId);
@@ -10264,4 +10177,15 @@ initTooltips();
 init3D();
 initAssistant();
 apiFetch('/api/state').then(r => (r.ok ? r.json() : null)).then(d => { if (d) applyStateToUI(d, true); });
+apiFetch('/api/health').then(r => (r.ok ? r.json() : null)).then(h => {
+  const verEl = document.getElementById('appVersionBadge');
+  if (verEl && h) {
+    const label = h.version_info?.display || (h.version ? `v${h.version}` : '');
+    if (label) verEl.textContent = label;
+    if (h.version_info?.tooltip) verEl.title = h.version_info.tooltip;
+  }
+  if (h?.tools && typeof window.syncExternalCadToolsAvailability === 'function') {
+    window.syncExternalCadToolsAvailability(h.tools);
+  }
+}).catch(() => {});
 scheduleNextPoll();

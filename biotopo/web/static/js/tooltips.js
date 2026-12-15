@@ -293,55 +293,6 @@ export const TOOLTIP_CATALOG = [
     ],
   },
   {
-    selector: '#assistSummary',
-    title: ['Asystent Parametrów (AI)', 'Parameter Assistant (AI)'],
-    desc: [
-      'Rozmowa krok-po-kroku: opisz cel, wymiary, materiał lub obciążenie, a asystent dobierze parametry formularza.',
-      'Conversational helper: describe purpose, size, load, or material and it fills matching form parameters.',
-    ],
-    tip: ['Możesz dołączyć zdjęcia referencyjne i zobaczyć tabelę zmian przed zastosowaniem.', 'Supports attached reference photos and previews a parameter diff before applying.'],
-  },
-  {
-    selector: '#assistProviderSelect, #assistModelSelect, #assistEffortSelect',
-    title: ['Silnik i poziom analizy Asystenta', 'Assistant Engine & Effort'],
-    desc: [
-      'Wybiera model AI (lub szybki tryb regułowy offline) używany przez okienko rozmowy o parametrach.',
-      'Selects the AI provider/model (or offline rule engine) used by the parameter chat assistant.',
-    ],
-  },
-  {
-    selector: '#assistApplyBtn',
-    title: ['Zastosuj zaznaczone parametry', 'Apply Selected Parameters'],
-    desc: [
-      'Wpisuje zaznaczone w tabeli propozycje Asystenta do kontrolek formularza i odświeża model.',
-      'Writes the checked parameter suggestions into Studio controls and schedules a model update.',
-    ],
-  },
-  {
-    selector: '#assistApplyRunBtn',
-    title: ['Zastosuj i generuj z AI', 'Apply & Generate with AI'],
-    desc: [
-      'Jednym kliknięciem stosuje parametry z tabeli, przenosi wygenerowany opis do promptu i uruchamia projektowanie AI.',
-      'One-click workflow: applies suggested parameters, fills the main prompt, and starts AI generation.',
-    ],
-  },
-  {
-    selector: '#assistUndoBtn',
-    title: ['Cofnij parametry Asystenta', 'Undo Assistant Parameters'],
-    desc: [
-      'Przywraca wartości kontrolek sprzed ostatniego kliknięcia „Zastosuj parametry”.',
-      'Reverts UI controls to their values prior to the last applied Assistant patch.',
-    ],
-  },
-  {
-    selector: '#assistUsePromptBtn',
-    title: ['Wstaw opis do głównego promptu', 'Insert Description into Prompt'],
-    desc: [
-      'Kopiuje doprecyzowany przez Asystenta opis inżynierski bezpośrednio do pola „Opisz co chcesz zaprojektować”.',
-      'Copies the refined engineering brief from the Assistant into the main AI prompt input.',
-    ],
-  },
-  {
     selector: '#aiProviderSelect, #aiModelSelect, #aiEffortSelect',
     title: ['Główny silnik projektowy AI', 'Main AI Design Engine'],
     desc: [

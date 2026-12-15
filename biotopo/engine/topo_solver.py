@@ -1,10 +1,11 @@
 """Bridge between BionicSpec (geometry, material, gravity, wind, snow, point loads) and 3D Hex8 FEM Solver."""
 
 from __future__ import annotations
+import math
 import re
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
-from scipy.ndimage import distance_transform_edt, gaussian_filter, zoom
+from scipy.ndimage import distance_transform_edt, gaussian_filter, map_coordinates, zoom
 import trimesh
 
 from biotopo.engine.fem import FEMProblem, FEMResult, TopologyOptimizer, element_nodes
@@ -27,11 +28,26 @@ def get_grid_resolution(
     spec: BionicSpec,
     extents: Optional[Tuple[float, float, float]] = None,
 ) -> Tuple[int, int, int, float]:
-    """Determine 3D voxel grid dimensions (Nx, Ny, Nz) from mesh quality tier, hardware profile & tight extents."""
+    """Determine 3D voxel grid dimensions (Nx, Ny, Nz) from explicit voxel_size_mm or mesh quality tier & tight extents."""
     bx, by, bz = extents if extents is not None else spec.bounding_box_mm
     bx = max(float(bx), 12.0)
     by = max(float(by), 12.0)
     bz = max(float(bz), 12.0)
+
+    explicit_vox = getattr(spec.bionic, "voxel_size_mm", None)
+    if explicit_vox is not None and float(explicit_vox) > 0.0:
+        voxel_mm = float(explicit_vox)
+        nx = max(16, int(round(bx / voxel_mm)))
+        ny = max(16, int(round(by / voxel_mm)))
+        nz = max(16, int(round(bz / voxel_mm)))
+        max_vox_cap = 8_000_000
+        if nx * ny * nz > max_vox_cap:
+            scale_f = (float(nx * ny * nz) / float(max_vox_cap)) ** (1.0 / 3.0)
+            voxel_mm *= scale_f
+            nx = max(16, int(round(bx / voxel_mm)))
+            ny = max(16, int(round(by / voxel_mm)))
+            nz = max(16, int(round(bz / voxel_mm)))
+        return nx, ny, nz, float(voxel_mm)
 
     quality = getattr(spec.bionic, "mesh_quality", "high")
     q_table = {
@@ -58,6 +74,18 @@ def get_grid_resolution(
     ny = max(32, int(round(by / voxel_mm)))
     nz = max(32, int(round(bz / voxel_mm)))
     return nx, ny, nz, float(voxel_mm)
+
+
+def estimate_solver_voxel_mm(spec: BionicSpec) -> float:
+    """Single source of truth for solver voxel size [mm] shared by validator and mesh generator."""
+    bounds = compute_tight_active_bounds(spec, None)
+    extents = (
+        float(bounds[0][1] - bounds[0][0]),
+        float(bounds[1][1] - bounds[1][0]),
+        float(bounds[2][1] - bounds[2][0]),
+    )
+    _, _, _, voxel_mm = get_grid_resolution(spec, extents=extents)
+    return float(voxel_mm)
 
 
 def get_fem_resolution(
@@ -102,10 +130,22 @@ def compute_fem_domain_bounds(
     spec: BionicSpec,
 ) -> Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]:
     """
-    Compute 3D FEM domain bounds: centered [-b/2, b/2] by default, or shifted onto active
-    geometry AABB (e.g. bottom-origin [0..bz]) when geometry extends outside [-b/2, b/2].
+    Compute 3D FEM domain bounds: explicit min/center if provided, centered [-b/2, b/2] by default,
+    or shifted onto active geometry AABB (e.g. bottom-origin [0..bz]) when geometry extends outside [-b/2, b/2].
     """
     bx, by, bz = [max(float(v), 1.0) for v in spec.bounding_box_mm]
+    explicit_min = getattr(spec, "bounding_box_min_mm", None)
+    explicit_center = getattr(spec, "bounding_box_center_mm", None)
+    if explicit_min is not None:
+        mx, my, mz = [float(v) for v in explicit_min]
+        return ((mx, mx + bx), (my, my + by), (mz, mz + bz))
+    if explicit_center is not None:
+        cx, cy, cz = [float(v) for v in explicit_center]
+        return (
+            (cx - 0.5 * bx, cx + 0.5 * bx),
+            (cy - 0.5 * by, cy + 0.5 * by),
+            (cz - 0.5 * bz, cz + 0.5 * bz),
+        )
     half = (bx * 0.5, by * 0.5, bz * 0.5)
     xs_pts: List[float] = []
     ys_pts: List[float] = []
@@ -113,14 +153,22 @@ def compute_fem_domain_bounds(
     for z in spec.zones:
         if z.role in ("opening", "keep_out"):
             continue
-        r_xy = max(float(z.radius), float(getattr(z, "hole_radius", 0.0)))
-        ex = float(z.height) * 0.5 if (z.shape == "cylinder" and z.axis == "x") else r_xy
-        ey = (
-            float(z.hole_radius)
-            if (z.shape in ("box", "dome", "ellipsoid") and z.hole_radius > 0.2)
-            else (float(z.height) * 0.5 if (z.shape == "cylinder" and z.axis == "y") else r_xy)
-        )
-        ez = float(z.height) * 0.5 if (z.shape in ("box", "dome", "ellipsoid") or z.axis == "z") else r_xy
+        if z.shape == "polygon" and getattr(z, "polygon_xy", None) and len(z.polygon_xy) >= 3:
+            pxs = [float(p[0]) for p in z.polygon_xy]
+            pys = [float(p[1]) for p in z.polygon_xy]
+            xs_pts.extend([min(pxs), max(pxs)])
+            ys_pts.extend([min(pys), max(pys)])
+            zs_pts.extend([float(z.center[2]) - float(z.height) * 0.5, float(z.center[2]) + float(z.height) * 0.5])
+            continue
+        if z.shape in ("box", "dome", "ellipsoid"):
+            ex = max(float(z.radius), 2.0)
+            ey = max(float(z.hole_radius) if float(z.hole_radius) > 0.0 else float(z.radius), 2.0)
+            ez = max(float(z.height) * 0.5, 2.0)
+        else:
+            r_xy = max(float(z.radius), float(getattr(z, "hole_radius", 0.0)))
+            ex = float(z.height) * 0.5 if (z.shape == "cylinder" and z.axis == "x") else r_xy
+            ey = float(z.height) * 0.5 if (z.shape == "cylinder" and z.axis == "y") else r_xy
+            ez = float(z.height) * 0.5 if (z.axis == "z") else r_xy
         xs_pts.extend([float(z.center[0]) - ex, float(z.center[0]) + ex])
         ys_pts.extend([float(z.center[1]) - ey, float(z.center[1]) + ey])
         zs_pts.extend([float(z.center[2]) - ez, float(z.center[2]) + ez])
@@ -129,12 +177,21 @@ def compute_fem_domain_bounds(
         if st.kind == "cutout":
             continue
         pts = st.points or []
-        if st.kind == "ring" and pts:
-            p0 = pts[0]
-            rm = float(st.radius_start) + float(st.radius_end)
-            xs_pts.extend([float(p0[0]) - rm, float(p0[0]) + rm])
-            ys_pts.extend([float(p0[1]) - rm, float(p0[1]) + rm])
-            zs_pts.extend([float(p0[2]) - rm, float(p0[2]) + rm])
+        if st.kind in ("shell", "wall"):
+            sx0, sx1, sy0, sy1, sz0, sz1 = _shell_or_wall_aabb(st, pad_mm=4.0)
+            xs_pts.extend([sx0, sx1])
+            ys_pts.extend([sy0, sy1])
+            zs_pts.extend([sz0, sz1])
+        elif st.kind == "ring" and pts:
+            rx0, rx1, ry0, ry1, rz0, rz1 = _ring_stroke_aabb(st, pad_mm=0.0)
+            xs_pts.extend([rx0, rx1])
+            ys_pts.extend([ry0, ry1])
+            zs_pts.extend([rz0, rz1])
+        elif st.kind == "plate" and pts:
+            px0, px1, py0, py1, pz0, pz1 = _plate_stroke_aabb(st, _stroke_samples(st), pad_mm=0.0)
+            xs_pts.extend([px0, px1])
+            ys_pts.extend([py0, py1])
+            zs_pts.extend([pz0, pz1])
         else:
             rx_m = max(float(st.radius_start), float(st.radius_end))
             ry_m = rx_m * max(1.0, float(st.flatten_y))
@@ -169,25 +226,73 @@ def _is_pocket_cutout_stroke(st: OrganicStroke) -> bool:
     return any(k in name_l for k in ("nadkole", "wheel", "fender", "wneka", "wnęka", "kieszen", "pocket"))
 
 
+_ARCH_NAME_RE = re.compile(
+    r"(?:^|[^a-ząćęłńóśźż])(mikrodom|dom|domek|domy|house|pok[oó]j|[lł]azienk[a-ząćęłńóśźż]*|salon|pawilon|kopu[lł][a-ząćęłńóśźż]*|habitat|schron)(?:$|[^a-ząćęłńóśźż])"
+)
+_ARCH_ZONE_RE = re.compile(
+    r"(?:^|[_\-\s])(room|bath|bathroom|living|salon|lazien\w*|pokoj|hall|kitchen)(?:$|[_\-\s0-9])"
+)
+
+
+def is_architectural_heuristic_only(spec: BionicSpec) -> bool:
+    """Return True iff architectural dome mode would trigger solely from name/description/zone-name regex."""
+    if spec.bionic.archetype == "bionic_architecture":
+        return False
+    if any(z.role == "room_cavity" for z in spec.zones):
+        return False
+    if any(st.kind != "cutout" for st in (spec.strokes or ())):
+        return False
+    text = f"{spec.project_name} {spec.description}".lower()
+    if _ARCH_NAME_RE.search(text):
+        return True
+    return any(_ARCH_ZONE_RE.search(z.name.lower()) for z in spec.zones)
+
+
 def is_architectural_or_room_spec(spec: BionicSpec) -> bool:
     """Detect whether the specification describes a Bionic House / Dome / Habitat / Room structure."""
     if spec.bionic.archetype == "bionic_architecture":
         return True
-    text = f"{spec.project_name} {spec.description}".lower()
-    if re.search(
-        r"(?:^|[^a-ząćęłńóśźż])(mikrodom|dom|domek|domy|house|pok[oó]j|[lł]azienk[a-ząćęłńóśźż]*|salon|pawilon|kopu[lł][a-ząćęłńóśźż]*|habitat|schron)(?:$|[^a-ząćęłńóśźż])",
-        text,
-    ):
+    if any(z.role == "room_cavity" for z in spec.zones):
         return True
-    for z in spec.zones:
-        if z.role == "room_cavity":
-            return True
-        if re.search(
-            r"(?:^|[_\-\s])(room|bath|bathroom|living|salon|lazien\w*|pokoj|hall|kitchen)(?:$|[_\-\s0-9])",
-            z.name.lower(),
-        ):
-            return True
-    return False
+    if any(st.kind != "cutout" for st in (spec.strokes or ())):
+        return False
+    return is_architectural_heuristic_only(spec)
+
+
+def _polygon_2d_sdf(
+    px: np.ndarray,
+    py: np.ndarray,
+    poly: List[Tuple[float, float]],
+) -> np.ndarray:
+    """Exact vectorized 2D signed distance [mm] to a closed polygon (negative inside)."""
+    n_verts = len(poly)
+    if n_verts < 3:
+        return np.full_like(px, 1e6, dtype=np.float32)
+    min_d2 = np.full_like(px, 1e18, dtype=np.float64)
+    inside = np.zeros(px.shape, dtype=bool)
+    px64 = px.astype(np.float64, copy=False)
+    py64 = py.astype(np.float64, copy=False)
+
+    for i in range(n_verts):
+        x1, y1 = float(poly[i][0]), float(poly[i][1])
+        x2, y2 = float(poly[(i + 1) % n_verts][0]), float(poly[(i + 1) % n_verts][1])
+        ex, ey = x2 - x1, y2 - y1
+        len2 = ex * ex + ey * ey
+        if len2 > 1e-12:
+            t = np.clip(((px64 - x1) * ex + (py64 - y1) * ey) / len2, 0.0, 1.0)
+        else:
+            t = 0.0
+        dx = px64 - (x1 + t * ex)
+        dy = py64 - (y1 + t * ey)
+        min_d2 = np.minimum(min_d2, dx * dx + dy * dy)
+
+        cond = (y1 > py64) != (y2 > py64)
+        if np.any(cond):
+            x_int = (x2 - x1) * (py64 - y1) / ((y2 - y1) if abs(y2 - y1) > 1e-12 else 1e-12) + x1
+            inside ^= cond & (px64 < x_int)
+
+    dist = np.sqrt(np.maximum(min_d2, 0.0))
+    return np.where(inside, -dist, dist).astype(np.float32)
 
 
 def zone_sdf(
@@ -204,6 +309,13 @@ def zone_sdf(
     dz = Z - cz
     r = zone.hole_radius if (use_hole and zone.hole_radius > 0.05) else zone.radius
     half_h = zone.height * 0.5
+
+    if zone.shape == "polygon" and getattr(zone, "polygon_xy", None) and len(zone.polygon_xy) >= 3:
+        d2d = _polygon_2d_sdf(X, Y, list(zone.polygon_xy))
+        axial = np.abs(dz) - half_h
+        outside = np.sqrt(np.maximum(d2d, 0.0) ** 2 + np.maximum(axial, 0.0) ** 2)
+        inside = np.minimum(np.maximum(d2d, axial), 0.0)
+        return (outside + inside).astype(np.float32)
 
     if zone.shape == "sphere":
         return (np.sqrt(dx * dx + dy * dy + dz * dz) - r).astype(np.float32)
@@ -321,7 +433,95 @@ def _eval_segment_capsules(
     return min_d
 
 
-def _eval_segment_plates(
+def _eval_oriented_elliptic_capsules(
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    samples: List[Tuple[np.ndarray, float]],
+    fy: float = 1.0,
+    fz: float = 1.0,
+    width_start: Optional[float] = None,
+    width_end: Optional[float] = None,
+    thickness_start: Optional[float] = None,
+    thickness_end: Optional[float] = None,
+    plane_normal: Optional[Tuple[float, float, float]] = None,
+) -> np.ndarray:
+    """Evaluate exact elliptic-section capsules with decoupled width/thickness in an oriented plane."""
+    min_d = np.full_like(X, 1e6, dtype=np.float32)
+    if len(samples) < 2:
+        return min_d
+
+    pts_s = [np.asarray(s[0], dtype=np.float32) for s in samples]
+    seg_lens = [float(np.linalg.norm(pts_s[i + 1] - pts_s[i])) for i in range(len(pts_s) - 1)]
+    cum_s = [0.0]
+    for sl in seg_lens:
+        cum_s.append(cum_s[-1] + sl)
+    tot_s = max(cum_s[-1], 1e-6)
+
+    n_pref: Optional[np.ndarray] = None
+    if plane_normal is not None:
+        nv = np.asarray(plane_normal, dtype=np.float32)
+        nn = float(np.linalg.norm(nv))
+        if nn > 1e-5:
+            n_pref = nv / nn
+    z_up = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+
+    for idx in range(len(samples) - 1):
+        a, ra = pts_s[idx], float(samples[idx][1])
+        b, rb = pts_s[idx + 1], float(samples[idx + 1][1])
+        seg_len = seg_lens[idx]
+        if seg_len < 1e-4:
+            continue
+        t_dir = (b - a) / seg_len
+        ref_n = n_pref if n_pref is not None else z_up
+        v_proj = ref_n - float(np.dot(ref_n, t_dir)) * t_dir
+        v_norm = float(np.linalg.norm(v_proj))
+        if v_norm > 1e-4:
+            v_dir = (v_proj / v_norm).astype(np.float32)
+        else:
+            alt = np.array([1.0, 0.0, 0.0], dtype=np.float32) if abs(float(t_dir[2])) > 0.94 else z_up
+            v_dir = np.cross(t_dir, alt)
+            v_dir = (v_dir / max(float(np.linalg.norm(v_dir)), 1e-5)).astype(np.float32)
+        u_dir = np.cross(v_dir, t_dir)
+        u_dir = (u_dir / max(float(np.linalg.norm(u_dir)), 1e-5)).astype(np.float32)
+
+        px = X - float(a[0])
+        py = Y - float(a[1])
+        pz = Z - float(a[2])
+        proj_t = px * float(t_dir[0]) + py * float(t_dir[1]) + pz * float(t_dir[2])
+        h = np.clip(proj_t / seg_len, 0.0, 1.0)
+        dt = np.maximum(-proj_t, np.maximum(proj_t - seg_len, 0.0))
+        u_signed = px * float(u_dir[0]) + py * float(u_dir[1]) + pz * float(u_dir[2])
+        v_signed = px * float(v_dir[0]) + py * float(v_dir[1]) + pz * float(v_dir[2])
+
+        f0 = cum_s[idx] / tot_s
+        f1 = cum_s[idx + 1] / tot_s
+        f_glob = f0 + (f1 - f0) * h
+        r_interp = ra + (rb - ra) * h
+
+        if width_start is not None or width_end is not None:
+            w0 = float(width_start if width_start is not None else width_end)
+            w1 = float(width_end if width_end is not None else width_start)
+            half_w = np.maximum(0.5 * (w0 + (w1 - w0) * f_glob), 0.25)
+        else:
+            half_w = np.maximum(r_interp * max(0.04, float(fy)), 0.25)
+
+        if thickness_start is not None or thickness_end is not None:
+            t0 = float(thickness_start if thickness_start is not None else thickness_end)
+            t1 = float(thickness_end if thickness_end is not None else thickness_start)
+            half_t = np.maximum(0.5 * (t0 + (t1 - t0) * f_glob), 0.25)
+        else:
+            half_t = np.maximum(r_interp * max(0.04, float(fz)), 0.25)
+
+        c_cap = np.minimum(half_w, half_t)
+        k0 = np.sqrt((u_signed / half_w) ** 2 + (v_signed / half_t) ** 2 + (dt / c_cap) ** 2)
+        k1 = np.sqrt((u_signed / (half_w * half_w)) ** 2 + (v_signed / (half_t * half_t)) ** 2 + (dt / (c_cap * c_cap)) ** 2)
+        d_seg = np.where(k1 > 1e-6, k0 * (k0 - 1.0) / np.maximum(k1, 1e-6), -c_cap)
+        min_d = np.minimum(min_d, d_seg.astype(np.float32))
+    return min_d
+
+
+def _eval_segment_plates_with_top(
     X: np.ndarray,
     Y: np.ndarray,
     Z: np.ndarray,
@@ -329,13 +529,34 @@ def _eval_segment_plates(
     fy: float = 1.0,
     fz: float = 1.0,
     allow_dish: bool = True,
-) -> np.ndarray:
-    """Evaluate smooth beveled, subtly contoured lofted plate along a sampled 3D curve."""
+    flat_top: bool = False,
+    foot_pad_mm: float = 4.0,
+    width_start: Optional[float] = None,
+    width_end: Optional[float] = None,
+    thickness_start: Optional[float] = None,
+    thickness_end: Optional[float] = None,
+    plane_normal: Optional[Tuple[float, float, float]] = None,
+) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+    """Evaluate smooth beveled lofted plate along a sampled 3D curve, optionally returning flat-top ceiling SDF."""
     min_d: Optional[np.ndarray] = None
+    best_d_top: Optional[np.ndarray] = None
+    best_in_fp: Optional[np.ndarray] = None
     z_up = np.array([0.0, 0.0, 1.0], dtype=np.float32)
     mean_y = float(np.mean([float(pt[0][1]) for pt in samples])) if samples else 0.0
     prev_u: Optional[np.ndarray] = None
     prev_v_world: Optional[np.ndarray] = None
+
+    seg_lens = [float(np.linalg.norm(samples[i + 1][0] - samples[i][0])) for i in range(max(0, len(samples) - 1))]
+    cum_s = [0.0]
+    for sl in seg_lens:
+        cum_s.append(cum_s[-1] + sl)
+    tot_s = max(cum_s[-1], 1e-6)
+    n_pref: Optional[np.ndarray] = None
+    if plane_normal is not None:
+        nv = np.asarray(plane_normal, dtype=np.float32)
+        nn = float(np.linalg.norm(nv))
+        if nn > 1e-5:
+            n_pref = nv / nn
 
     for idx in range(len(samples) - 1):
         a, ra = samples[idx]
@@ -345,27 +566,41 @@ def _eval_segment_plates(
         if seg_len < 1e-4:
             continue
         t_dir = ab / seg_len
-        if prev_u is None:
-            if abs(float(t_dir[2])) > 0.94:
-                u_dir = np.array([1.0, 0.0, 0.0], dtype=np.float32)
-            else:
-                u_dir = np.cross(z_up, t_dir)
-                u_dir = u_dir / max(float(np.linalg.norm(u_dir)), 1e-5)
-                if abs(float(u_dir[0])) > 0.1 and float(u_dir[0]) < 0.0:
-                    u_dir = -u_dir
-        else:
-            u_proj = prev_u - float(np.dot(prev_u, t_dir)) * t_dir
-            u_norm = float(np.linalg.norm(u_proj))
-            if u_norm > 1e-4:
-                u_dir = (u_proj / u_norm).astype(np.float32)
-            else:
-                ref = np.array([1.0, 0.0, 0.0], dtype=np.float32) if abs(float(t_dir[2])) > 0.94 else z_up
-                u_dir = np.cross(ref, t_dir)
+        if n_pref is not None:
+            v_proj = n_pref - float(np.dot(n_pref, t_dir)) * t_dir
+            v_norm = float(np.linalg.norm(v_proj))
+            if v_norm > 1e-4:
+                v_dir = (v_proj / v_norm).astype(np.float32)
+                u_dir = np.cross(v_dir, t_dir)
                 u_dir = (u_dir / max(float(np.linalg.norm(u_dir)), 1e-5)).astype(np.float32)
-                if float(np.dot(u_dir, prev_u)) < 0.0:
-                    u_dir = -u_dir
-        v_dir = np.cross(t_dir, u_dir)
-        v_dir = (v_dir / max(float(np.linalg.norm(v_dir)), 1e-5)).astype(np.float32)
+            else:
+                alt = np.array([1.0, 0.0, 0.0], dtype=np.float32) if abs(float(t_dir[2])) > 0.94 else z_up
+                u_dir = np.cross(alt, t_dir)
+                u_dir = (u_dir / max(float(np.linalg.norm(u_dir)), 1e-5)).astype(np.float32)
+                v_dir = np.cross(t_dir, u_dir)
+                v_dir = (v_dir / max(float(np.linalg.norm(v_dir)), 1e-5)).astype(np.float32)
+        else:
+            if prev_u is None:
+                if abs(float(t_dir[2])) > 0.94:
+                    u_dir = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+                else:
+                    u_dir = np.cross(z_up, t_dir)
+                    u_dir = u_dir / max(float(np.linalg.norm(u_dir)), 1e-5)
+                    if abs(float(u_dir[0])) > 0.1 and float(u_dir[0]) < 0.0:
+                        u_dir = -u_dir
+            else:
+                u_proj = prev_u - float(np.dot(prev_u, t_dir)) * t_dir
+                u_norm = float(np.linalg.norm(u_proj))
+                if u_norm > 1e-4:
+                    u_dir = (u_proj / u_norm).astype(np.float32)
+                else:
+                    ref = np.array([1.0, 0.0, 0.0], dtype=np.float32) if abs(float(t_dir[2])) > 0.94 else z_up
+                    u_dir = np.cross(ref, t_dir)
+                    u_dir = (u_dir / max(float(np.linalg.norm(u_dir)), 1e-5)).astype(np.float32)
+                    if float(np.dot(u_dir, prev_u)) < 0.0:
+                        u_dir = -u_dir
+            v_dir = np.cross(t_dir, u_dir)
+            v_dir = (v_dir / max(float(np.linalg.norm(v_dir)), 1e-5)).astype(np.float32)
         prev_u = u_dir
 
         px = X - float(a[0])
@@ -379,12 +614,25 @@ def _eval_segment_plates(
         u_signed = px * float(u_dir[0]) + py * float(u_dir[1]) + pz * float(u_dir[2])
         v_signed = px * float(v_dir[0]) + py * float(v_dir[1]) + pz * float(v_dir[2])
 
+        f0 = cum_s[idx] / tot_s
+        f1 = cum_s[idx + 1] / tot_s
+        f_glob = f0 + (f1 - f0) * h
         r_interp = float(ra) + (float(rb) - float(ra)) * h
-        half_w = r_interp * max(0.04, float(fy))
-        half_t = r_interp * max(0.04, float(fz))
+        if width_start is not None or width_end is not None:
+            w0 = float(width_start if width_start is not None else width_end)
+            w1 = float(width_end if width_end is not None else width_start)
+            half_w = 0.5 * (w0 + (w1 - w0) * f_glob)
+        else:
+            half_w = r_interp * max(0.04, float(fy))
+        if thickness_start is not None or thickness_end is not None:
+            t0 = float(thickness_start if thickness_start is not None else thickness_end)
+            t1 = float(thickness_end if thickness_end is not None else thickness_start)
+            half_t = 0.5 * (t0 + (t1 - t0) * f_glob)
+        else:
+            half_t = r_interp * max(0.04, float(fz))
 
         u_norm = np.clip(u_signed / np.maximum(half_w, 1.0), -1.15, 1.15)
-        if allow_dish:
+        if allow_dish and not flat_top:
             dish_amp = np.where(half_w > half_t * 2.4, np.minimum(half_t * 0.42, half_w * 0.055), 0.0)
         else:
             dish_amp = 0.0
@@ -406,19 +654,79 @@ def _eval_segment_plates(
         qy = dv - np.maximum(0.25, half_t - bevel)
         d_seg = np.sqrt(np.maximum(qx, 0.0) ** 2 + np.maximum(qy, 0.0) ** 2 + dt * dt) + np.minimum(np.maximum(qx, qy), 0.0) - bevel
         d_seg32 = d_seg.astype(np.float32)
-        if min_d is None:
-            min_d = d_seg32
+
+        if flat_top:
+            if abs(float(v_dir[2])) >= 1e-4:
+                v_up = v_dir if float(v_dir[2]) >= 0.0 else -v_dir
+            else:
+                v_up = v_dir * float(v_orient)
+            mid = 0.5 * (a + b)
+            v_up_signed = (
+                (X - float(mid[0])) * float(v_up[0])
+                + (Y - float(mid[1])) * float(v_up[1])
+                + (Z - float(mid[2])) * float(v_up[2])
+            )
+            d_top_seg = (v_up_signed - half_t).astype(np.float32)
+            d_seg32 = np.maximum(d_seg32, d_top_seg)
+            in_fp_seg = (du <= (half_w + foot_pad_mm)) & (dt <= foot_pad_mm) & (v_up_signed >= -half_t * 1.5)
+            top_band_lim = np.minimum(half_t * 2.0, max(2.5, float(foot_pad_mm)))
+            in_band_seg = in_fp_seg & (d_top_seg <= top_band_lim)
+            if min_d is None:
+                min_d = d_seg32
+                best_d_top = d_top_seg
+                best_in_fp = in_band_seg
+            else:
+                is_better = d_seg32 < min_d
+                min_d = np.minimum(min_d, d_seg32)
+                best_d_top = np.where(is_better, d_top_seg, best_d_top)
+                best_in_fp = np.where(is_better, in_band_seg, best_in_fp)
         else:
-            seg_k = max(1.6, min(float(ra), float(rb)) * max(0.04, float(fz)) * 0.65)
-            min_d = _smin(min_d, d_seg32, seg_k)
-    return min_d if min_d is not None else np.full_like(X, 1e6, dtype=np.float32)
+            if min_d is None:
+                min_d = d_seg32
+            else:
+                seg_k = max(1.6, min(float(ra), float(rb)) * max(0.04, float(fz)) * 0.65)
+                min_d = _smin(min_d, d_seg32, seg_k)
+
+    if min_d is None:
+        return np.full_like(X, 1e6, dtype=np.float32), None
+    ceil_d = (
+        np.where(best_in_fp, best_d_top, np.float32(1e6)).astype(np.float32)
+        if (flat_top and best_d_top is not None and best_in_fp is not None)
+        else None
+    )
+    return min_d, ceil_d
+
+
+def _eval_segment_plates(
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    samples: List[Tuple[np.ndarray, float]],
+    fy: float = 1.0,
+    fz: float = 1.0,
+    allow_dish: bool = True,
+    flat_top: bool = False,
+    width_start: Optional[float] = None,
+    width_end: Optional[float] = None,
+    thickness_start: Optional[float] = None,
+    thickness_end: Optional[float] = None,
+    plane_normal: Optional[Tuple[float, float, float]] = None,
+) -> np.ndarray:
+    """Evaluate smooth beveled, subtly contoured lofted plate along a sampled 3D curve."""
+    d_plate, _ = _eval_segment_plates_with_top(
+        X, Y, Z, samples, fy=fy, fz=fz, allow_dish=allow_dish, flat_top=flat_top,
+        width_start=width_start, width_end=width_end,
+        thickness_start=thickness_start, thickness_end=thickness_end,
+        plane_normal=plane_normal,
+    )
+    return d_plate
 
 
 def _stroke_samples(stroke: OrganicStroke) -> List[Tuple[np.ndarray, float]]:
     """Sample polyline/Catmull-Rom control points for an OrganicStroke (fast 2-pt path when straight)."""
-    pts = stroke.points if stroke.points else [(0.0, 0.0, 0.0), (20.0, 0.0, 0.0)]
-    if stroke.kind == "ring":
+    if stroke.kind in ("ring", "shell", "wall"):
         return []
+    pts = stroke.points if stroke.points else [(0.0, 0.0, 0.0), (20.0, 0.0, 0.0)]
     if len(pts) == 1:
         return [(np.array(pts[0], dtype=np.float32), float(stroke.radius_start))]
     arr = np.array(pts, dtype=np.float32)
@@ -448,6 +756,301 @@ def _stroke_samples(stroke: OrganicStroke) -> List[Tuple[np.ndarray, float]]:
     return samples
 
 
+def _plate_stroke_aabb(
+    stroke: OrganicStroke,
+    samples: List[Tuple[np.ndarray, float]],
+    pad_mm: float = 4.0,
+) -> Tuple[float, float, float, float, float, float]:
+    """Compute tight anisotropic world AABB for a `plate` stroke using its local (t_hat, u_perp, v_up) frame."""
+    fy = max(0.04, float(stroke.flatten_y))
+    fz = max(0.04, float(stroke.flatten_z))
+    pts = stroke.points if stroke.points else [(0.0, 0.0, 0.0), (20.0, 0.0, 0.0)]
+    if len(samples) < 2:
+        p0 = samples[0][0] if samples else np.array(pts[0], dtype=np.float32)
+        r0 = float(samples[0][1]) if samples else float(stroke.radius_start)
+        ex0 = r0 * 1.06 + pad_mm
+        ey0 = r0 * fy * 1.06 + pad_mm
+        ez0 = r0 * fz * 1.06 + pad_mm
+        return (
+            float(p0[0]) - ex0,
+            float(p0[0]) + ex0,
+            float(p0[1]) - ey0,
+            float(p0[1]) + ey0,
+            float(p0[2]) - ez0,
+            float(p0[2]) + ez0,
+        )
+
+    z_up = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+    prev_u: Optional[np.ndarray] = None
+    xs_b: List[float] = []
+    ys_b: List[float] = []
+    zs_b: List[float] = []
+
+    for idx in range(len(samples) - 1):
+        a, ra = samples[idx]
+        b, rb = samples[idx + 1]
+        ab = b - a
+        seg_len = float(np.linalg.norm(ab))
+        if seg_len < 1e-4:
+            continue
+        t_hat = ab / seg_len
+        if prev_u is None:
+            if abs(float(t_hat[2])) > 0.94:
+                u_perp = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+            else:
+                u_perp = np.cross(z_up, t_hat)
+                u_perp = u_perp / max(float(np.linalg.norm(u_perp)), 1e-5)
+                if abs(float(u_perp[0])) > 0.1 and float(u_perp[0]) < 0.0:
+                    u_perp = -u_perp
+        else:
+            u_proj = prev_u - float(np.dot(prev_u, t_hat)) * t_hat
+            u_norm = float(np.linalg.norm(u_proj))
+            if u_norm > 1e-4:
+                u_perp = (u_proj / u_norm).astype(np.float32)
+            else:
+                ref = np.array([1.0, 0.0, 0.0], dtype=np.float32) if abs(float(t_hat[2])) > 0.94 else z_up
+                u_perp = np.cross(ref, t_hat)
+                u_perp = (u_perp / max(float(np.linalg.norm(u_perp)), 1e-5)).astype(np.float32)
+                if float(np.dot(u_perp, prev_u)) < 0.0:
+                    u_perp = -u_perp
+        v_up = np.cross(t_hat, u_perp)
+        v_up = (v_up / max(float(np.linalg.norm(v_up)), 1e-5)).astype(np.float32)
+        prev_u = u_perp
+
+        ux, uy, uz = abs(float(u_perp[0])), abs(float(u_perp[1])), abs(float(u_perp[2]))
+        vx, vy, vz = abs(float(v_up[0])), abs(float(v_up[1])), abs(float(v_up[2]))
+        for pt, rad in ((a, ra), (b, rb)):
+            half_w = float(rad) * fy
+            half_t = float(rad) * fz
+            ex = ux * half_w + vx * half_t + pad_mm
+            ey = uy * half_w + vy * half_t + pad_mm
+            ez = uz * half_w + vz * half_t + pad_mm
+            xs_b.extend([float(pt[0]) - ex, float(pt[0]) + ex])
+            ys_b.extend([float(pt[1]) - ey, float(pt[1]) + ey])
+            zs_b.extend([float(pt[2]) - ez, float(pt[2]) + ez])
+
+    if not xs_b:
+        pts_arr = np.asarray([s[0] for s in samples], dtype=np.float32)
+        r_max = max(float(s[1]) for s in samples)
+        return (
+            float(pts_arr[:, 0].min()) - r_max - pad_mm,
+            float(pts_arr[:, 0].max()) + r_max + pad_mm,
+            float(pts_arr[:, 1].min()) - r_max * fy - pad_mm,
+            float(pts_arr[:, 1].max()) + r_max * fy + pad_mm,
+            float(pts_arr[:, 2].min()) - r_max * fz - pad_mm,
+            float(pts_arr[:, 2].max()) + r_max * fz + pad_mm,
+        )
+    return (min(xs_b), max(xs_b), min(ys_b), max(ys_b), min(zs_b), max(zs_b))
+
+
+def _ring_stroke_aabb(
+    stroke: OrganicStroke,
+    pad_mm: float = 0.0,
+) -> Tuple[float, float, float, float, float, float]:
+    """Compute tight world AABB for a ring stroke in its local plane rather than inflating all axes isotropically."""
+    pts = stroke.points if stroke.points else [(0.0, 0.0, 0.0), (0.0, 0.0, 1.0)]
+    cx, cy, cz = float(pts[0][0]), float(pts[0][1]), float(pts[0][2])
+    if len(pts) >= 2:
+        nx_v, ny_v, nz_v = float(pts[1][0]), float(pts[1][1]), float(pts[1][2])
+        n_norm = math.sqrt(nx_v * nx_v + ny_v * ny_v + nz_v * nz_v)
+        if n_norm > 1e-6:
+            nx_v, ny_v, nz_v = nx_v / n_norm, ny_v / n_norm, nz_v / n_norm
+        else:
+            nx_v, ny_v, nz_v = 0.0, 0.0, 1.0
+    else:
+        nx_v, ny_v, nz_v = 0.0, 0.0, 1.0
+
+    R = float(stroke.radius_start)
+    r = float(stroke.radius_end)
+    fy = max(0.04, float(stroke.flatten_y))
+    fz = max(0.04, float(stroke.flatten_z))
+    r_inplane = R + r * max(1.0, fy)
+    r_axial = r * fz
+
+    ext_x = (r_inplane * math.sqrt(max(0.0, 1.0 - nx_v * nx_v)) + r_axial * abs(nx_v)) * 1.06 + pad_mm
+    ext_y = (r_inplane * math.sqrt(max(0.0, 1.0 - ny_v * ny_v)) + r_axial * abs(ny_v)) * 1.06 + pad_mm
+    ext_z = (r_inplane * math.sqrt(max(0.0, 1.0 - nz_v * nz_v)) + r_axial * abs(nz_v)) * 1.06 + pad_mm
+    return (cx - ext_x, cx + ext_x, cy - ext_y, cy + ext_y, cz - ext_z, cz + ext_z)
+
+
+def _eval_shell_stroke_sdf(
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    stroke: OrganicStroke,
+) -> np.ndarray:
+    """Evaluate smooth mid-surface heightfield shell SDF: |z - z_mid(x,y)| * cos(slope) - t/2 (pkt 58/67/72)."""
+    sd = getattr(stroke, "shell_data", None) or {}
+    grid = sd.get("grid") or {}
+    x0 = float(grid.get("x0_mm", 0.0))
+    y0 = float(grid.get("y0_mm", 0.0))
+    h_mm = max(float(grid.get("h_mm", 1.0)), 1e-4)
+    z_raw = sd.get("z_mid_mm")
+    if not z_raw:
+        return np.full_like(X, 1e6, dtype=np.float32)
+
+    z_arr = np.array([[np.nan if v is None else float(v) for v in row] for row in z_raw], dtype=np.float64)
+    nx_g, ny_g = z_arr.shape
+    t_mm = float(sd.get("thickness_mm") or getattr(stroke, "thickness_start", None) or (2.0 * float(stroke.radius_start) * max(0.04, float(stroke.flatten_z))))
+    half_t = 0.5 * max(t_mm, 0.2)
+
+    valid = np.isfinite(z_arr)
+    if not np.any(valid):
+        return np.full_like(X, 1e6, dtype=np.float32)
+
+    dist_out_cells, nearest_idx = distance_transform_edt(~valid, return_indices=True)
+    z_filled = z_arr[nearest_idx[0], nearest_idx[1]]
+    dist_out_mm = dist_out_cells * h_mm
+
+    gx, gy = np.gradient(z_filled, h_mm)
+    cos_slope = 1.0 / np.sqrt(1.0 + gx * gx + gy * gy)
+
+    ix = (X.astype(np.float64) - x0) / h_mm
+    iy = (Y.astype(np.float64) - y0) / h_mm
+    coords = np.array([ix.ravel(), iy.ravel()])
+
+    z_xy = map_coordinates(z_filled, coords, order=1, mode="nearest").reshape(X.shape)
+    cos_xy = map_coordinates(cos_slope, coords, order=1, mode="nearest").reshape(X.shape)
+    dout_xy = map_coordinates(dist_out_mm, coords, order=1, mode="nearest").reshape(X.shape)
+    x_hi = x0 + (nx_g - 1) * h_mm
+    y_hi = y0 + (ny_g - 1) * h_mm
+    dx_box = np.maximum(0.0, np.maximum(x0 - X, X - x_hi))
+    dy_box = np.maximum(0.0, np.maximum(y0 - Y, Y - y_hi))
+    dout_xy = np.maximum(dout_xy, np.hypot(dx_box, dy_box))
+
+    d_normal = np.abs(Z.astype(np.float64) - z_xy) * cos_xy - half_t
+    d_plan = np.maximum(dout_xy, 0.0)
+    outside = np.sqrt(d_plan * d_plan + np.maximum(d_normal, 0.0) ** 2)
+    return np.where(d_plan > 1e-4, outside, d_normal).astype(np.float32)
+
+
+def _eval_wall_stroke_sdf(
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    stroke: OrganicStroke,
+) -> np.ndarray:
+    """Evaluate planar wall/panel SDF with polygon or raster mask openings extruded along plane normal (pkt 77)."""
+    wd = getattr(stroke, "wall_data", None) or {}
+    origin = np.asarray(wd.get("origin_mm", (0.0, 0.0, 0.0)), dtype=np.float64)
+    u_ax = np.asarray(wd.get("u", (1.0, 0.0, 0.0)), dtype=np.float64)
+    v_ax = np.asarray(wd.get("v", (0.0, 0.0, 1.0)), dtype=np.float64)
+    u_ax = u_ax / max(float(np.linalg.norm(u_ax)), 1e-9)
+    v_ax = v_ax - float(np.dot(v_ax, u_ax)) * u_ax
+    v_ax = v_ax / max(float(np.linalg.norm(v_ax)), 1e-9)
+    n_ax = np.asarray(wd.get("n", np.cross(u_ax, v_ax)), dtype=np.float64)
+    n_ax = n_ax / max(float(np.linalg.norm(n_ax)), 1e-9)
+
+    t_mm = float(wd.get("thickness_mm") or getattr(stroke, "thickness_start", None) or (2.0 * float(stroke.radius_start) * max(0.04, float(stroke.flatten_z))))
+    half_t = 0.5 * max(t_mm, 0.2)
+
+    rx = X.astype(np.float64) - origin[0]
+    ry = Y.astype(np.float64) - origin[1]
+    rz = Z.astype(np.float64) - origin[2]
+    U = rx * u_ax[0] + ry * u_ax[1] + rz * u_ax[2]
+    V = rx * v_ax[0] + ry * v_ax[1] + rz * v_ax[2]
+    N = rx * n_ax[0] + ry * n_ax[1] + rz * n_ax[2]
+
+    d2d: Optional[np.ndarray] = None
+    outline = wd.get("outline_uv_mm")
+    if outline and len(outline) >= 3:
+        d2d = _polygon_2d_sdf(U, V, [(float(p[0]), float(p[1])) for p in outline]).astype(np.float64)
+
+    mask_raw = wd.get("mask")
+    if mask_raw is not None:
+        m_arr = np.asarray(mask_raw, dtype=bool)
+        if m_arr.ndim == 2 and m_arr.size > 0:
+            cell_mm = max(float(wd.get("cell_mm", 2.0)), 1e-4)
+            uv_min = wd.get("uv_min_mm", (0.0, 0.0))
+            u0, v0 = float(uv_min[0]), float(uv_min[1])
+            nu_m, nv_m = m_arr.shape
+            d_in = distance_transform_edt(m_arr) * cell_mm
+            d_out = distance_transform_edt(~m_arr) * cell_mm
+            d_mask = np.where(m_arr, -(np.maximum(d_in - 0.5 * cell_mm, 0.0)), d_out + 0.5 * cell_mm)
+            iu = (U - u0) / cell_mm - 0.5
+            iv = (V - v0) / cell_mm - 0.5
+            coords = np.array([iu.ravel(), iv.ravel()])
+            d_m = map_coordinates(d_mask, coords, order=1, mode="nearest").reshape(U.shape)
+            u_hi = u0 + nu_m * cell_mm
+            v_hi = v0 + nv_m * cell_mm
+            du_box = np.maximum(0.0, np.maximum(u0 - U, U - u_hi))
+            dv_box = np.maximum(0.0, np.maximum(v0 - V, V - v_hi))
+            d_m = np.maximum(d_m, np.hypot(du_box, dv_box))
+            d2d = d_m if d2d is None else np.maximum(d2d, d_m)
+
+    if d2d is None:
+        return np.full_like(X, 1e6, dtype=np.float32)
+
+    for op_poly in wd.get("openings_uv_mm") or ():
+        if len(op_poly) >= 3:
+            d_op = _polygon_2d_sdf(U, V, [(float(p[0]), float(p[1])) for p in op_poly]).astype(np.float64)
+            d2d = np.maximum(d2d, -d_op)
+
+    d_n = np.abs(N) - half_t
+    outside = np.sqrt(np.maximum(d2d, 0.0) ** 2 + np.maximum(d_n, 0.0) ** 2)
+    inside = np.minimum(np.maximum(d2d, d_n), 0.0)
+    return (outside + inside).astype(np.float32)
+
+
+def _shell_or_wall_aabb(stroke: OrganicStroke, pad_mm: float = 4.0) -> Tuple[float, float, float, float, float, float]:
+    """Compute world AABB for `shell` or `wall` strokes."""
+    if stroke.kind == "shell":
+        sd = getattr(stroke, "shell_data", None) or {}
+        grid = sd.get("grid") or {}
+        x0 = float(grid.get("x0_mm", 0.0))
+        y0 = float(grid.get("y0_mm", 0.0))
+        h_mm = float(grid.get("h_mm", 1.0))
+        z_raw = sd.get("z_mid_mm") or []
+        nx_g = int(grid.get("nx", len(z_raw) or 2))
+        ny_g = int(grid.get("ny", (len(z_raw[0]) if z_raw else 2)))
+        z_vals = [float(v) for row in z_raw for v in row if v is not None and math.isfinite(float(v))]
+        zmin = min(z_vals) if z_vals else -10.0
+        zmax = max(z_vals) if z_vals else 10.0
+        half_t = 0.5 * float(sd.get("thickness_mm") or getattr(stroke, "thickness_start", None) or 4.0)
+        return (
+            x0 - pad_mm,
+            x0 + max(nx_g - 1, 1) * h_mm + pad_mm,
+            y0 - pad_mm,
+            y0 + max(ny_g - 1, 1) * h_mm + pad_mm,
+            zmin - half_t - pad_mm,
+            zmax + half_t + pad_mm,
+        )
+    wd = getattr(stroke, "wall_data", None) or {}
+    origin = np.asarray(wd.get("origin_mm", (0.0, 0.0, 0.0)), dtype=np.float64)
+    u_ax = np.asarray(wd.get("u", (1.0, 0.0, 0.0)), dtype=np.float64)
+    v_ax = np.asarray(wd.get("v", (0.0, 0.0, 1.0)), dtype=np.float64)
+    n_ax = np.asarray(wd.get("n", np.cross(u_ax, v_ax)), dtype=np.float64)
+    u_ax = u_ax / max(float(np.linalg.norm(u_ax)), 1e-9)
+    v_ax = v_ax / max(float(np.linalg.norm(v_ax)), 1e-9)
+    n_ax = n_ax / max(float(np.linalg.norm(n_ax)), 1e-9)
+    half_t = 0.5 * float(wd.get("thickness_mm") or getattr(stroke, "thickness_start", None) or 4.0)
+    uv_pts: List[Tuple[float, float]] = list(wd.get("outline_uv_mm") or [])
+    if not uv_pts and wd.get("mask") is not None:
+        m_arr = np.asarray(wd["mask"])
+        cell_mm = float(wd.get("cell_mm", 2.0))
+        u0, v0 = wd.get("uv_min_mm", (0.0, 0.0))
+        nu_m, nv_m = m_arr.shape
+        uv_pts = [(u0, v0), (u0 + nu_m * cell_mm, v0 + nv_m * cell_mm)]
+    if not uv_pts:
+        return (-10.0, 10.0, -10.0, 10.0, -10.0, 10.0)
+    corners = []
+    us = [float(p[0]) for p in uv_pts]
+    vs = [float(p[1]) for p in uv_pts]
+    for uu in (min(us), max(us)):
+        for vv in (min(vs), max(vs)):
+            for nn in (-half_t, half_t):
+                corners.append(origin + uu * u_ax + vv * v_ax + nn * n_ax)
+    arr = np.asarray(corners, dtype=np.float64)
+    return (
+        float(arr[:, 0].min()) - pad_mm,
+        float(arr[:, 0].max()) + pad_mm,
+        float(arr[:, 1].min()) - pad_mm,
+        float(arr[:, 1].max()) + pad_mm,
+        float(arr[:, 2].min()) - pad_mm,
+        float(arr[:, 2].max()) + pad_mm,
+    )
+
+
 def _stroke_aabb_bounds(
     stroke: OrganicStroke,
     samples: List[Tuple[np.ndarray, float]],
@@ -456,10 +1059,12 @@ def _stroke_aabb_bounds(
     fz = max(0.04, float(stroke.flatten_z))
     fy = max(0.04, float(stroke.flatten_y))
     pts = stroke.points if stroke.points else [(0.0, 0.0, 0.0), (20.0, 0.0, 0.0)]
+    if stroke.kind in ("shell", "wall"):
+        return _shell_or_wall_aabb(stroke, pad_mm=4.0)
     if stroke.kind == "ring":
-        cx, cy, cz = pts[0]
-        r_bound = (float(stroke.radius_start) + float(stroke.radius_end)) * max(1.0, fy, fz) * 1.06
-        return (cx - r_bound, cx + r_bound, cy - r_bound, cy + r_bound, cz - r_bound, cz + r_bound)
+        return _ring_stroke_aabb(stroke, pad_mm=0.0)
+    if stroke.kind == "plate":
+        return _plate_stroke_aabb(stroke, samples, pad_mm=4.0)
     if len(samples) <= 1:
         p0 = samples[0][0] if samples else np.array(pts[0], dtype=np.float32)
         r0 = float(stroke.radius_start) * 1.06
@@ -473,13 +1078,9 @@ def _stroke_aabb_bounds(
         )
     pts_arr = np.asarray([s[0] for s in samples], dtype=np.float32)
     r_max = max(float(s[1]) for s in samples)
-    if stroke.kind == "plate":
-        pad = r_max * max(1.0, fy, fz * 1.45) * 1.06
-        px_m = py_m = pz_m = pad
-    else:
-        px_m = r_max * 1.06
-        py_m = r_max * fy * 1.06
-        pz_m = r_max * fz * 1.06
+    px_m = r_max * 1.06
+    py_m = r_max * fy * 1.06
+    pz_m = r_max * fz * 1.06
     return (
         float(pts_arr[:, 0].min()) - px_m,
         float(pts_arr[:, 0].max()) + px_m,
@@ -579,6 +1180,11 @@ def _eval_stroke_direct(
         dist = np.sqrt(q_xy * q_xy + dz * dz) - r_tube
         return (dist * min(1.0, fz, fy)).astype(np.float32)
 
+    if stroke.kind == "shell":
+        return _eval_shell_stroke_sdf(X, Y, Z, stroke)
+    if stroke.kind == "wall":
+        return _eval_wall_stroke_sdf(X, Y, Z, stroke)
+
     if len(samples) == 1:
         p0 = samples[0][0]
         dx = X - float(p0[0])
@@ -590,9 +1196,107 @@ def _eval_stroke_direct(
         k1 = np.sqrt(dx * dx + (dy / fy) ** 2 + (dz / fz) ** 2)
         return np.where(k1 > 1e-6, k0 * (k0 - stroke.radius_start) / np.maximum(k1, 1e-6), -stroke.radius_start * min(1.0, fy, fz)).astype(np.float32)
 
+    w0 = getattr(stroke, "width_start", None)
+    w1 = getattr(stroke, "width_end", None)
+    t0 = getattr(stroke, "thickness_start", None)
+    t1 = getattr(stroke, "thickness_end", None)
+    pnorm = getattr(stroke, "plane_normal", None)
+
     if stroke.kind == "plate":
-        return _eval_segment_plates(X, Y, Z, samples, fy=fy, fz=fz, allow_dish=allow_dish)
+        return _eval_segment_plates(
+            X,
+            Y,
+            Z,
+            samples,
+            fy=fy,
+            fz=fz,
+            allow_dish=allow_dish,
+            flat_top=bool(getattr(stroke, "flat_top", False)),
+            width_start=w0,
+            width_end=w1,
+            thickness_start=t0,
+            thickness_end=t1,
+            plane_normal=pnorm,
+        )
+    if w0 is not None or w1 is not None or t0 is not None or t1 is not None or pnorm is not None:
+        return _eval_oriented_elliptic_capsules(
+            X,
+            Y,
+            Z,
+            samples,
+            fy=fy,
+            fz=fz,
+            width_start=w0,
+            width_end=w1,
+            thickness_start=t0,
+            thickness_end=t1,
+            plane_normal=pnorm,
+        )
     return _eval_segment_capsules(X, Y, Z, samples, fy=fy, fz=fz)
+
+
+def _eval_stroke_direct_with_top(
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    stroke: OrganicStroke,
+    samples: List[Tuple[np.ndarray, float]],
+    allow_dish: bool = True,
+    foot_pad_mm: float = 4.0,
+) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+    """Evaluate stroke SDF and optional flat-top ceiling SDF for flat_top plates."""
+    if stroke.kind == "plate" and len(samples) >= 2 and bool(getattr(stroke, "flat_top", False)):
+        fz = max(0.04, stroke.flatten_z)
+        fy = max(0.04, stroke.flatten_y)
+        return _eval_segment_plates_with_top(
+            X,
+            Y,
+            Z,
+            samples,
+            fy=fy,
+            fz=fz,
+            allow_dish=allow_dish,
+            flat_top=True,
+            foot_pad_mm=foot_pad_mm,
+            width_start=getattr(stroke, "width_start", None),
+            width_end=getattr(stroke, "width_end", None),
+            thickness_start=getattr(stroke, "thickness_start", None),
+            thickness_end=getattr(stroke, "thickness_end", None),
+            plane_normal=getattr(stroke, "plane_normal", None),
+        )
+    return _eval_stroke_direct(X, Y, Z, stroke, samples, allow_dish=allow_dish), None
+
+
+def stroke_sdf_slice_with_top(
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    stroke: OrganicStroke,
+    margin_mm: float = 28.0,
+    allow_dish: bool = True,
+    axes: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
+    foot_pad_mm: float = 4.0,
+) -> Tuple[Optional[Tuple[slice, slice, slice]], Optional[np.ndarray], Optional[np.ndarray]]:
+    """Evaluate a stroke strictly on its tight AABB slice, also returning optional flat-top ceiling SDF."""
+    samples = _stroke_samples(stroke)
+    grid_axes = axes if axes is not None else _grid_axes_if_regular(X, Y, Z)
+    if grid_axes is not None:
+        xs, ys, zs = grid_axes
+        bounds = _stroke_aabb_bounds(stroke, samples)
+        sl = _aabb_to_slices(xs, ys, zs, bounds, margin_mm)
+        if sl is None:
+            return None, None, None
+        sub_vox = (sl[0].stop - sl[0].start) * (sl[1].stop - sl[1].start) * (sl[2].stop - sl[2].start)
+        if sub_vox < 0.72 * X.size:
+            d_sub, ceil_sub = _eval_stroke_direct_with_top(
+                X[sl], Y[sl], Z[sl], stroke, samples, allow_dish=allow_dish, foot_pad_mm=foot_pad_mm
+            )
+            return sl, d_sub, ceil_sub
+    full_sl = tuple(slice(None) for _ in range(X.ndim))
+    d_full, ceil_full = _eval_stroke_direct_with_top(
+        X, Y, Z, stroke, samples, allow_dish=allow_dish, foot_pad_mm=foot_pad_mm
+    )
+    return full_sl, d_full, ceil_full
 
 
 def stroke_sdf_slice(
@@ -616,7 +1320,7 @@ def stroke_sdf_slice(
         sub_vox = (sl[0].stop - sl[0].start) * (sl[1].stop - sl[1].start) * (sl[2].stop - sl[2].start)
         if sub_vox < 0.72 * X.size:
             return sl, _eval_stroke_direct(X[sl], Y[sl], Z[sl], stroke, samples, allow_dish=allow_dish)
-    full_sl = (slice(None), slice(None), slice(None))
+    full_sl = tuple(slice(None) for _ in range(X.ndim))
     return full_sl, _eval_stroke_direct(X, Y, Z, stroke, samples, allow_dish=allow_dish)
 
 
@@ -655,7 +1359,7 @@ def _stroke_sdf_single(
     return _eval_stroke_direct(X, Y, Z, stroke, samples, allow_dish=allow_dish)
 
 
-def _eval_pos_strokes_body(
+def _eval_pos_strokes_body_with_ceiling(
     X: np.ndarray,
     Y: np.ndarray,
     Z: np.ndarray,
@@ -663,20 +1367,28 @@ def _eval_pos_strokes_body(
     blend_k: float,
     allow_dish: bool,
     axes: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]],
-) -> np.ndarray:
-    """Evaluate smooth union of non-cutout OrganicStrokes with Mattheck concave junction relief."""
+    voxel_mm: float = 0.0,
+    smoothing_iterations: int = 0,
+) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+    """Evaluate smooth union of non-cutout OrganicStrokes with Mattheck concave junction relief and flat-top ceiling."""
     body = np.full_like(X, 1e6, dtype=np.float32)
     first_sdf = np.full_like(X, 1e6, dtype=np.float32)
     second_sdf = np.full_like(X, 1e6, dtype=np.float32)
+    has_flat_top = any(st.kind == "plate" and bool(getattr(st, "flat_top", False)) for st in pos_strokes)
+    flat_top_ceiling_sdf = np.full_like(X, 1e6, dtype=np.float32) if has_flat_top else None
     pos_count = 0
     cull_margin = max(24.0, float(blend_k) * 3.5)
+    foot_pad = max(float(blend_k) * 1.5, 3.0)
+
+    grouped_bodies: Dict[str, np.ndarray] = {}
+    grouped_k: Dict[str, float] = {}
 
     for st in pos_strokes:
         if st.kind == "cutout":
             continue
         pos_count += 1
-        sl, d_sub = stroke_sdf_slice(
-            X, Y, Z, st, margin_mm=cull_margin, allow_dish=allow_dish, axes=axes
+        sl, d_sub, ceil_sub = stroke_sdf_slice_with_top(
+            X, Y, Z, st, margin_mm=cull_margin, allow_dish=allow_dish, axes=axes, foot_pad_mm=foot_pad
         )
         if sl is None or d_sub is None:
             continue
@@ -684,15 +1396,43 @@ def _eval_pos_strokes_body(
         fz = max(0.04, float(st.flatten_z))
         if st.kind == "ring":
             r_char = float(st.radius_end) * min(1.0, fy, fz)
+        elif getattr(st, "thickness_start", None) is not None or getattr(st, "thickness_end", None) is not None:
+            t_vals = [float(v) for v in (getattr(st, "thickness_start", None), getattr(st, "thickness_end", None)) if v is not None]
+            r_char = 0.5 * min(t_vals)
         else:
             r_char = min(float(st.radius_start), float(st.radius_end)) * min(1.0, fy, fz)
+
+        # Item 26/78/86: mild Taubin shrinkage compensation for slender spine/ring struts (< 3.5 voxels)
+        if st.kind in ("spine", "ring") and smoothing_iterations >= 4 and voxel_mm > 0.0 and r_char < 3.5 * voxel_mm:
+            comp_mm = min(0.22 * voxel_mm, 0.025 * smoothing_iterations * voxel_mm)
+            d_sub = (d_sub - np.float32(comp_mm)).astype(np.float32)
+
+        if flat_top_ceiling_sdf is not None and ceil_sub is not None:
+            flat_top_ceiling_sdf[sl] = np.minimum(flat_top_ceiling_sdf[sl], ceil_sub)
+
         k_st = min(float(blend_k), max(0.9, r_char * 0.72))
+        grp_name = (getattr(st, "group", None) or "").strip()
+        if grp_name:
+            if grp_name not in grouped_bodies:
+                grouped_bodies[grp_name] = np.full_like(X, 1e6, dtype=np.float32)
+                grouped_k[grp_name] = k_st
+            else:
+                grouped_k[grp_name] = min(grouped_k[grp_name], k_st)
+            grouped_bodies[grp_name][sl] = np.minimum(grouped_bodies[grp_name][sl], d_sub)
+            continue
 
         body[sl] = _smin(body[sl], d_sub, k_st)
         f_sl = first_sdf[sl]
         is_smaller = d_sub < f_sl
         second_sdf[sl] = np.where(is_smaller, f_sl, np.minimum(second_sdf[sl], d_sub))
         first_sdf[sl] = np.minimum(f_sl, d_sub)
+
+    for grp_name, grp_body in grouped_bodies.items():
+        k_grp = grouped_k[grp_name]
+        body = _smin(body, grp_body, k_grp)
+        is_smaller = grp_body < first_sdf
+        second_sdf = np.where(is_smaller, first_sdf, np.minimum(second_sdf, grp_body))
+        first_sdf = np.minimum(first_sdf, grp_body)
 
     if pos_count >= 2 and blend_k > 0.5:
         # Mattheck concave junction relief scaled cleanly so dense multi-stroke shells don't blob
@@ -706,29 +1446,162 @@ def _eval_pos_strokes_body(
                 fillet_amp * np.exp(-((f_pos * f_pos + s_pos * s_pos) / (2.0 * r_band * r_band)))
             ).astype(np.float32)
             body = np.where(near_junc, body - junction_fillet, body)
-    return body.astype(np.float32)
+    return body.astype(np.float32), flat_top_ceiling_sdf
 
 
-def evaluate_strokes_sdf(
+def _eval_pos_strokes_body(
     X: np.ndarray,
     Y: np.ndarray,
     Z: np.ndarray,
-    strokes: List[OrganicStroke],
-    blend_k: float = 4.5,
-    allow_dish: bool = True,
+    pos_strokes: List[OrganicStroke],
+    blend_k: float,
+    allow_dish: bool,
+    axes: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]],
+    voxel_mm: float = 0.0,
+    smoothing_iterations: int = 0,
 ) -> np.ndarray:
-    """Combine all OrganicStrokes (spines & rings unified smoothly with Mattheck junction fillets, cutouts subtracted)."""
-    axes = _grid_axes_if_regular(X, Y, Z)
-    cull_margin = max(24.0, float(blend_k) * 3.5)
-    pos_strokes = [st for st in strokes if st.kind != "cutout"]
-    plate_strokes = [st for st in pos_strokes if st.kind == "plate"]
-    rib_strokes = [st for st in pos_strokes if st.kind != "plate"]
+    """Evaluate smooth union of non-cutout OrganicStrokes with Mattheck concave junction relief."""
+    body, _ = _eval_pos_strokes_body_with_ceiling(
+        X, Y, Z, pos_strokes, blend_k, allow_dish, axes,
+        voxel_mm=voxel_mm, smoothing_iterations=smoothing_iterations,
+    )
+    return body
 
-    body = _eval_pos_strokes_body(X, Y, Z, pos_strokes, blend_k, allow_dish, axes)
+
+def _stroke_passes_above_flat_top(
+    st: OrganicStroke,
+    flat_plates: List[OrganicStroke],
+) -> bool:
+    """Return True if a non-plate stroke extends strictly above a flat_top plate top surface within its XY footprint."""
+    if not flat_plates or st.kind in ("plate", "cutout", "shell", "wall"):
+        return False
+    if st.kind == "ring":
+        st_samples = [(np.asarray(st.points[0], dtype=np.float32), float(st.radius_end))] if st.points else []
+    else:
+        st_samples = _stroke_samples(st)
+        if not st_samples and st.points:
+            st_samples = [(np.asarray(p, dtype=np.float32), float(st.radius_start)) for p in st.points]
+    if not st_samples:
+        return False
+
+    z_up = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+    for pl in flat_plates:
+        pl_samples = _stroke_samples(pl)
+        if len(pl_samples) < 2:
+            continue
+        fy = max(0.04, float(pl.flatten_y))
+        fz = max(0.04, float(pl.flatten_z))
+        w_s, w_e = getattr(pl, "width_start", None), getattr(pl, "width_end", None)
+        t_s, t_e = getattr(pl, "thickness_start", None), getattr(pl, "thickness_end", None)
+        pnorm = getattr(pl, "plane_normal", None)
+        n_pref = None
+        if pnorm is not None:
+            nv = np.asarray(pnorm, dtype=np.float32)
+            if float(np.linalg.norm(nv)) > 1e-5:
+                n_pref = nv / float(np.linalg.norm(nv))
+        seg_lens = [float(np.linalg.norm(pl_samples[i + 1][0] - pl_samples[i][0])) for i in range(len(pl_samples) - 1)]
+        cum_s = [0.0]
+        for sl in seg_lens:
+            cum_s.append(cum_s[-1] + sl)
+        tot_s = max(cum_s[-1], 1e-6)
+        prev_u: Optional[np.ndarray] = None
+
+        for idx in range(len(pl_samples) - 1):
+            a, ra = pl_samples[idx]
+            b, rb = pl_samples[idx + 1]
+            seg_len = seg_lens[idx]
+            if seg_len < 1e-4:
+                continue
+            t_dir = (b - a) / seg_len
+            if n_pref is not None:
+                v_proj = n_pref - float(np.dot(n_pref, t_dir)) * t_dir
+                if float(np.linalg.norm(v_proj)) > 1e-4:
+                    v_dir = (v_proj / float(np.linalg.norm(v_proj))).astype(np.float32)
+                    u_dir = np.cross(v_dir, t_dir)
+                    u_dir = (u_dir / max(float(np.linalg.norm(u_dir)), 1e-5)).astype(np.float32)
+                else:
+                    alt = np.array([1.0, 0.0, 0.0], dtype=np.float32) if abs(float(t_dir[2])) > 0.94 else z_up
+                    u_dir = np.cross(alt, t_dir)
+                    u_dir = (u_dir / max(float(np.linalg.norm(u_dir)), 1e-5)).astype(np.float32)
+                    v_dir = np.cross(t_dir, u_dir)
+                    v_dir = (v_dir / max(float(np.linalg.norm(v_dir)), 1e-5)).astype(np.float32)
+            else:
+                if prev_u is None:
+                    u_dir = np.array([1.0, 0.0, 0.0], dtype=np.float32) if abs(float(t_dir[2])) > 0.94 else np.cross(z_up, t_dir)
+                    u_dir = (u_dir / max(float(np.linalg.norm(u_dir)), 1e-5)).astype(np.float32)
+                    if abs(float(u_dir[0])) > 0.1 and float(u_dir[0]) < 0.0:
+                        u_dir = -u_dir
+                else:
+                    u_proj = prev_u - float(np.dot(prev_u, t_dir)) * t_dir
+                    if float(np.linalg.norm(u_proj)) > 1e-4:
+                        u_dir = (u_proj / float(np.linalg.norm(u_proj))).astype(np.float32)
+                    else:
+                        alt = np.array([1.0, 0.0, 0.0], dtype=np.float32) if abs(float(t_dir[2])) > 0.94 else z_up
+                        u_dir = np.cross(alt, t_dir)
+                        u_dir = (u_dir / max(float(np.linalg.norm(u_dir)), 1e-5)).astype(np.float32)
+                v_dir = np.cross(t_dir, u_dir)
+                v_dir = (v_dir / max(float(np.linalg.norm(v_dir)), 1e-5)).astype(np.float32)
+            prev_u = u_dir
+            v_up = v_dir if (abs(float(v_dir[2])) < 1e-4 or float(v_dir[2]) >= 0.0) else -v_dir
+            mid = 0.5 * (a + b)
+
+            for pt, rad in st_samples:
+                rel = pt - a
+                proj_t = float(np.dot(rel, t_dir))
+                h = float(np.clip(proj_t / seg_len, 0.0, 1.0))
+                dt = max(-proj_t, proj_t - seg_len, 0.0)
+                du = abs(float(np.dot(rel, u_dir)))
+                f_glob = (cum_s[idx] + seg_len * h) / tot_s
+                r_pl = float(ra) + (float(rb) - float(ra)) * h
+                half_w = (
+                    0.5 * (float(w_s if w_s is not None else w_e) + (float(w_e if w_e is not None else w_s) - float(w_s if w_s is not None else w_e)) * f_glob)
+                    if (w_s is not None or w_e is not None)
+                    else r_pl * fy
+                )
+                half_t = (
+                    0.5 * (float(t_s if t_s is not None else t_e) + (float(t_e if t_e is not None else t_s) - float(t_s if t_s is not None else t_e)) * f_glob)
+                    if (t_s is not None or t_e is not None)
+                    else r_pl * fz
+                )
+                v_up_signed = float(np.dot(pt - mid, v_up))
+                if du <= (half_w + float(rad) + 4.0) and dt <= (float(rad) + 4.0) and v_up_signed > (half_t + max(1.5, 0.5 * half_t)):
+                    return True
+    return False
+
+
+def _eval_pos_with_flat_top_preservation(
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    sub_pos_strokes: List[OrganicStroke],
+    blend_k: float,
+    allow_dish: bool,
+    axes: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]],
+    eff_voxel: float,
+    eff_smooth: int,
+) -> np.ndarray:
+    """Evaluate positive strokes, applying flat_top ceiling to plates/under-ribs while preserving passing-through trunks."""
+    flat_plates = [st for st in sub_pos_strokes if st.kind == "plate" and bool(getattr(st, "flat_top", False))]
+    passing_strokes = [st for st in sub_pos_strokes if _stroke_passes_above_flat_top(st, flat_plates)] if flat_plates else []
+    other_strokes = [st for st in sub_pos_strokes if st not in passing_strokes] if passing_strokes else sub_pos_strokes
+
+    plate_strokes = [st for st in other_strokes if st.kind == "plate"]
+    rib_strokes = [st for st in other_strokes if st.kind != "plate"]
+
+    body, flat_top_ceiling_sdf = _eval_pos_strokes_body_with_ceiling(
+        X, Y, Z, other_strokes, blend_k, allow_dish, axes,
+        voxel_mm=eff_voxel, smoothing_iterations=eff_smooth,
+    )
 
     if plate_strokes and rib_strokes and X.ndim == 3 and min(X.shape) >= 4 and blend_k > 0.5:
-        plate_only = _eval_pos_strokes_body(X, Y, Z, plate_strokes, blend_k, allow_dish, axes)
-        rib_only = _eval_pos_strokes_body(X, Y, Z, rib_strokes, blend_k, allow_dish, axes)
+        plate_only, _ = _eval_pos_strokes_body_with_ceiling(
+            X, Y, Z, plate_strokes, blend_k, allow_dish, axes,
+            voxel_mm=eff_voxel, smoothing_iterations=eff_smooth,
+        )
+        rib_only, _ = _eval_pos_strokes_body_with_ceiling(
+            X, Y, Z, rib_strokes, blend_k, allow_dish, axes,
+            voxel_mm=eff_voxel, smoothing_iterations=eff_smooth,
+        )
         cand = (
             (plate_only > -0.8)
             & (plate_only < float(blend_k) * 1.6)
@@ -753,13 +1626,89 @@ def evaluate_strokes_sdf(
             clean_u = np.minimum(plate_only, rib_only)
             body = np.where(bleed_w > 1e-3, bleed_w * clean_u + (1.0 - bleed_w) * body, body).astype(np.float32)
 
-    for st in strokes:
-        if st.kind == "cutout":
-            sl, d_sub = stroke_sdf_slice(
-                X, Y, Z, st, margin_mm=cull_margin, allow_dish=allow_dish, axes=axes
+    has_ceil: Optional[np.ndarray] = None
+    if flat_top_ceiling_sdf is not None:
+        has_ceil = flat_top_ceiling_sdf < 1e5
+        if np.any(has_ceil):
+            body = np.where(has_ceil, np.maximum(body, flat_top_ceiling_sdf), body).astype(np.float32)
+
+    if passing_strokes:
+        pass_body, _ = _eval_pos_strokes_body_with_ceiling(
+            X, Y, Z, passing_strokes, blend_k, allow_dish, axes,
+            voxel_mm=eff_voxel, smoothing_iterations=eff_smooth,
+        )
+        smin_res = _smin(body, pass_body, min(float(blend_k), 2.5))
+        if has_ceil is not None:
+            body = np.where(has_ceil, np.minimum(body, pass_body), smin_res).astype(np.float32)
+        else:
+            body = smin_res.astype(np.float32)
+
+    return body.astype(np.float32)
+
+
+def evaluate_strokes_sdf(
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    strokes: List[OrganicStroke],
+    blend_k: float = 4.5,
+    allow_dish: bool = True,
+    voxel_mm: Optional[float] = None,
+    smoothing_iterations: int = 0,
+    spec: Optional[BionicSpec] = None,
+) -> np.ndarray:
+    """Combine all OrganicStrokes (spines & rings unified smoothly with Mattheck junction fillets, cutouts subtracted)."""
+    axes = _grid_axes_if_regular(X, Y, Z)
+    cull_margin = max(24.0, float(blend_k) * 3.5)
+    pos_strokes = [st for st in strokes if st.kind != "cutout"]
+
+    eff_smooth = (
+        int(getattr(spec.bionic, "smoothing_iterations", 0) or 0)
+        if spec is not None
+        else int(smoothing_iterations or 0)
+    )
+    eff_voxel = float(voxel_mm) if (voxel_mm is not None and float(voxel_mm) > 0.0) else 0.0
+
+    cutout_strokes = [st for st in strokes if st.kind == "cutout"]
+    global_cutouts = [st for st in cutout_strokes if not getattr(st, "applies_to", None)]
+    targeted_cutouts = [st for st in cutout_strokes if getattr(st, "applies_to", None)]
+
+    if not targeted_cutouts:
+        body = _eval_pos_with_flat_top_preservation(
+            X, Y, Z, pos_strokes, blend_k, allow_dish, axes, eff_voxel, eff_smooth
+        )
+    else:
+        buckets: Dict[Tuple[int, ...], List[OrganicStroke]] = {}
+        for st in pos_strokes:
+            st_grp = (getattr(st, "group", None) or "").strip()
+            hit_ids = tuple(
+                ci
+                for ci, tc in enumerate(targeted_cutouts)
+                if st.name in (tc.applies_to or ()) or (st_grp and st_grp in (tc.applies_to or ()))
             )
-            if sl is not None and d_sub is not None:
-                body[sl] = np.maximum(body[sl], -d_sub)
+            buckets.setdefault(hit_ids, []).append(st)
+
+        cut_slices = [
+            stroke_sdf_slice(X, Y, Z, tc, margin_mm=cull_margin, allow_dish=allow_dish, axes=axes)
+            for tc in targeted_cutouts
+        ]
+        body = np.full_like(X, 1e6, dtype=np.float32)
+        for hit_ids, sub_strokes in buckets.items():
+            sub_body = _eval_pos_with_flat_top_preservation(
+                X, Y, Z, sub_strokes, blend_k, allow_dish, axes, eff_voxel, eff_smooth
+            )
+            for ci in hit_ids:
+                sl, d_cut = cut_slices[ci]
+                if sl is not None and d_cut is not None:
+                    sub_body[sl] = np.maximum(sub_body[sl], -d_cut)
+            body = np.minimum(body, sub_body)
+
+    for st in global_cutouts:
+        sl, d_sub = stroke_sdf_slice(
+            X, Y, Z, st, margin_mm=cull_margin, allow_dish=allow_dish, axes=axes
+        )
+        if sl is not None and d_sub is not None:
+            body[sl] = np.maximum(body[sl], -d_sub)
     return body.astype(np.float32)
 
 
@@ -806,6 +1755,39 @@ def _point_hits_keepout(pt: np.ndarray, keep_outs: List[FunctionalZone], pad_mm:
     return False
 
 
+def _is_exact_thickness_solid_body(sb: FunctionalZone) -> bool:
+    """Return True when a solid_body zone must keep exact CAD thickness without organic morphing."""
+    if bool(getattr(sb, "preserve_exact_thickness", False)):
+        return True
+    if sb.shape == "box":
+        rx = float(sb.radius)
+        ry = float(sb.hole_radius) if float(sb.hole_radius) > 0.2 else rx
+        rz = float(sb.height) * 0.5
+        s_dims = sorted([rx, ry, rz])
+        if s_dims[1] > 1e-6 and s_dims[0] <= 0.18 * s_dims[1]:
+            return True
+    return False
+
+
+def _load_zone_adds_boss(ld: FunctionalZone, plate_strokes: List[OrganicStroke]) -> bool:
+    """Return True if a 'load' zone should materialize as a solid boss block in FEM/SDF."""
+    boss_flag = getattr(ld, "add_solid_boss", None)
+    if boss_flag is False:
+        return False
+    if boss_flag is True:
+        return True
+    if not plate_strokes or float(getattr(ld, "hole_radius", 0.0) or 0.0) > 0.0:
+        return True
+    px = np.array([float(ld.center[0])], dtype=np.float32)
+    py = np.array([float(ld.center[1])], dtype=np.float32)
+    pz = np.array([float(ld.center[2])], dtype=np.float32)
+    tol = max(float(ld.radius), float(ld.height) * 0.5, 2.0)
+    for st in plate_strokes:
+        if float(_stroke_sdf_single(px, py, pz, st, allow_dish=False)[0]) <= tol:
+            return False
+    return True
+
+
 def bionic_solid_body_sdf(
     X: np.ndarray,
     Y: np.ndarray,
@@ -819,6 +1801,8 @@ def bionic_solid_body_sdf(
     - Broad `box` plates (seats, backrests, tabletops) get leaf/pebble planform rounding & ergonomic saddle curvature.
     - `cylinder` legs/columns get organic S-curve limb sweep, hourglass waist, flared root/bone ends & biomimetic fluting.
     """
+    if _is_exact_thickness_solid_body(sb):
+        return zone_sdf(X, Y, Z, sb, use_hole=False)
     pattern = getattr(spec.bionic, "bio_pattern", "trabecular_bone")
     mode = getattr(spec.bionic, "construction_mode", "solid_shell")
     is_sculpt = spec.bionic.archetype == "organic_sculpt"
@@ -1102,7 +2086,7 @@ def _ground_pad_params(
     if has_leg:
         r_neck = max(min(r_leg * 0.94, r_base * 0.95), 2.2)
         r_bot_raw = max(r_base * 1.24, r_leg * 1.72, r_leg + 3.0) * share_scale
-        r_bot = min(r_bot_raw, max(r_leg * 1.92, r_base * 1.30))
+        r_bot = min(r_bot_raw, max(r_base * 1.25, min(r_leg * 1.50, r_base * 1.35)))
         pad_h = float(np.clip(max(float(gz.height) * 1.30, (r_bot - r_neck) * 1.75, float(voxel_mm) * 3.6), 6.8, 9.6))
         leg_z0 = float(leg_geom["leg_z0"])
         if leg_z0 > z_ground + pad_h * 0.85:
@@ -1204,6 +2188,8 @@ def _eval_single_ground_pad_sdf(
         np.maximum(radial, axial), 0.0
     )
     r_axis = np.sqrt(dx * dx + dy * dy)
+    if gz.shape == "cylinder" and 0.2 < float(gz.hole_radius) < float(gz.radius) - 0.5:
+        d_pad = np.maximum(d_pad, -(r_axis - float(gz.hole_radius)))
     return d_pad.astype(np.float32), t.astype(np.float32), r_prof.astype(np.float32), r_axis.astype(np.float32), flare_curve.astype(np.float32)
 
 
@@ -1353,7 +2339,10 @@ def build_bionic_member_gussets_sdf(
     plus an under-seat vaulted root X-canopy).
     """
     gusset_sdf = np.full_like(X, 1e6, dtype=np.float32)
-    solid_bodies = [z for z in spec.zones if z.role == "solid_body"]
+    solid_bodies = [
+        z for z in spec.zones
+        if z.role == "solid_body" and not bool(getattr(z, "preserve_exact_thickness", False))
+    ]
     if len(solid_bodies) < 2:
         return gusset_sdf
 
@@ -1361,7 +2350,7 @@ def build_bionic_member_gussets_sdf(
     keep_outs = [z for z in spec.zones if z.role == "keep_out"]
     cyls = [z for z in solid_bodies if z.shape == "cylinder"]
     boxes = [z for z in solid_bodies if z.shape == "box"]
-    blend_k = max(4.5, spec.bionic.organic_blend_radius * 0.85, max_dim * 0.028)
+    blend_k = max(1.2 * float(voxel_mm), float(spec.bionic.organic_blend_radius) * 0.85)
 
     # Identify broad plates vs thin bars among boxes
     plates: List[FunctionalZone] = []
@@ -1848,10 +2837,15 @@ _BASE_MODES_SET = set(BASE_CONSTRUCTION_MODES)
 
 
 def has_explicit_stroke_skeleton(spec: BionicSpec) -> bool:
-    """Return True for non-sculpt specs with >= 3 explicit positive OrganicStroke structural members."""
+    """Return True for non-sculpt specs with >= 3 explicit strokes, or any shell/wall/plate/ring primitive."""
     if getattr(spec.bionic, "archetype", "mechanical_bracket") == "organic_sculpt":
         return False
-    pos_strokes = [st for st in (spec.strokes or []) if st.kind != "cutout" and len(st.points) >= 1]
+    strokes = spec.strokes or []
+    if any(st.kind in ("shell", "wall") for st in strokes):
+        return True
+    if any(st.kind in ("plate", "ring") and len(st.points) >= 1 for st in strokes):
+        return True
+    pos_strokes = [st for st in strokes if st.kind != "cutout" and len(st.points) >= 1]
     return len(pos_strokes) >= 3
 
 
@@ -2346,6 +3340,7 @@ def run_fem_analysis_and_optimization(
     void = np.zeros(nel, dtype=bool)
     anchor_fixed_elems = np.zeros(nel, dtype=bool)
     ground_fixed_elems = np.zeros(nel, dtype=bool)
+    zone_support_specs: List[Tuple[np.ndarray, bool, Optional[str]]] = []
 
     load_cases: List[np.ndarray] = []
     load_names: List[str] = []
@@ -2355,6 +3350,7 @@ def run_fem_analysis_and_optimization(
 
     is_arch = is_architectural_or_room_spec(spec)
     solid_bodies = [z for z in spec.zones if z.role == "solid_body"]
+    plate_strokes_all = [st for st in (spec.strokes or []) if st.kind == "plate"]
     is_pure_sculpt = spec.bionic.archetype == "organic_sculpt"
     ground_zones_all = get_ground_contact_zones(spec)
     body_sdf: Optional[np.ndarray] = None
@@ -2396,9 +3392,8 @@ def run_fem_analysis_and_optimization(
             sculpt_k = float(np.clip(spec.bionic.organic_blend_radius * 0.65, max(2.2, elem_mm * 0.9), max(5.5, spec.bionic.organic_blend_radius * 0.85)))
         else:
             sculpt_k = max(
-                3.5,
-                spec.bionic.organic_blend_radius * 0.65,
-                max(bx, by, bz) * (0.032 if solid_bodies else 0.012),
+                1.2 * float(elem_mm),
+                float(spec.bionic.organic_blend_radius) * 0.85,
             )
         base_strokes_fem = pos_strokes_fem if use_hollow_fem else spec.strokes
         body_sdf = (
@@ -2407,8 +3402,12 @@ def run_fem_analysis_and_optimization(
             else np.full_like(X, 1e6, dtype=np.float32)
         )
         for sb in solid_bodies:
-            body_sdf = _smin(body_sdf, bionic_solid_body_sdf(X, Y, Z, sb, spec), k=sculpt_k)
-        if len(solid_bodies) >= 2:
+            if _is_exact_thickness_solid_body(sb):
+                body_sdf = np.minimum(body_sdf, zone_sdf(X, Y, Z, sb, use_hole=False))
+            else:
+                body_sdf = _smin(body_sdf, bionic_solid_body_sdf(X, Y, Z, sb, spec), k=sculpt_k)
+        non_exact_sb_fem = [z for z in solid_bodies if not bool(getattr(z, "preserve_exact_thickness", False))]
+        if len(non_exact_sb_fem) >= 2:
             body_sdf = _smin(body_sdf, build_bionic_member_gussets_sdf(X, Y, Z, spec, elem_mm), k=sculpt_k)
 
         ground_zones = ground_zones_all
@@ -2458,7 +3457,7 @@ def run_fem_analysis_and_optimization(
 
         void = outside_sculpt.ravel()
         for cst in spec.strokes:
-            if cst.kind == "cutout":
+            if cst.kind == "cutout" and not getattr(cst, "applies_to", None):
                 if use_hollow_fem and _is_pocket_cutout_stroke(cst):
                     continue
                 d_cut = _stroke_sdf_single(X, Y, Z, cst).ravel()
@@ -2477,12 +3476,16 @@ def run_fem_analysis_and_optimization(
                     z_min_pad = float(np.min(Z.ravel()[mask_pad]))
                     mask_a = mask_pad & (Z.ravel() <= z_min_pad + elem_mm * 0.45)
                     ground_fixed_elems |= mask_a
+                    zone_support_specs.append((mask_a, True, getattr(anc, "fixed_dofs", None)))
             else:
                 d_anc = zone_sdf(X, Y, Z, anc, use_hole=False).ravel()
                 mask_a = (d_anc <= elem_mm * 1.1) & (~void)
                 anchor_fixed_elems |= mask_a
                 solid |= mask_a
+                zone_support_specs.append((mask_a, False, getattr(anc, "fixed_dofs", None)))
         for ld in loads_fem:
+            if not _load_zone_adds_boss(ld, plate_strokes_all):
+                continue
             d_ld = zone_sdf(X, Y, Z, ld, use_hole=False).ravel()
             solid |= (d_ld <= elem_mm * 0.95) & (~void)
         if not np.any(anchor_fixed_elems | ground_fixed_elems) and np.any(~void):
@@ -2520,18 +3523,21 @@ def run_fem_analysis_and_optimization(
                     z_min_pad = float(np.min(Z.ravel()[mask_pad]))
                     mask_a = mask_pad & (Z.ravel() <= z_min_pad + elem_mm * 0.45)
                     ground_fixed_elems |= mask_a
+                    zone_support_specs.append((mask_a, True, getattr(anc, "fixed_dofs", None)))
             else:
                 d_anc = zone_sdf(X, Y, Z, anc, use_hole=False).ravel()
                 mask_a = d_anc <= elem_mm * 0.75
                 solid |= mask_a
                 anchor_fixed_elems |= mask_a
+                zone_support_specs.append((mask_a, False, getattr(anc, "fixed_dofs", None)))
             if anc.shape == "cylinder" and 0.1 < anc.hole_radius < anc.radius:
                 d_hole = zone_sdf(X, Y, Z, anc.model_copy(update={"height": anc.height + 6.0}), use_hole=True).ravel()
                 void |= d_hole < -elem_mm * 0.35
 
         for ld in loads:
-            d_ld = zone_sdf(X, Y, Z, ld, use_hole=False).ravel()
-            solid |= d_ld <= elem_mm * 0.75
+            if _load_zone_adds_boss(ld, plate_strokes_all):
+                d_ld = zone_sdf(X, Y, Z, ld, use_hole=False).ravel()
+                solid |= d_ld <= elem_mm * 0.75
             if ld.shape == "cylinder" and 0.1 < ld.hole_radius < ld.radius:
                 d_hole = zone_sdf(X, Y, Z, ld.model_copy(update={"height": ld.height + 6.0}), use_hole=True).ravel()
                 void |= d_hole < -elem_mm * 0.35
@@ -2543,16 +3549,21 @@ def run_fem_analysis_and_optimization(
         if spec.strokes:
             pos_strokes_mech = [st for st in spec.strokes if st.kind != "cutout"]
             cut_strokes_mech = [st for st in spec.strokes if st.kind == "cutout"]
+            targeted_cuts_mech = [st for st in cut_strokes_mech if getattr(st, "applies_to", None)]
+            global_cuts_mech = [st for st in cut_strokes_mech if not getattr(st, "applies_to", None)]
             if has_explicit_stroke_skeleton(spec) and pos_strokes_mech:
                 skel_k = max(2.0, min(spec.bionic.organic_blend_radius * 0.55, 4.0))
-                body_sdf = evaluate_strokes_sdf(X, Y, Z, pos_strokes_mech, blend_k=skel_k, allow_dish=False)
+                body_sdf = evaluate_strokes_sdf(X, Y, Z, pos_strokes_mech + targeted_cuts_mech, blend_k=skel_k, allow_dish=False)
                 for sb in solid_bodies:
-                    body_sdf = _smin(body_sdf, bionic_solid_body_sdf(X, Y, Z, sb, spec), k=skel_k)
-                for zn in anchors + loads:
+                    if _is_exact_thickness_solid_body(sb):
+                        body_sdf = np.minimum(body_sdf, zone_sdf(X, Y, Z, sb, use_hole=False))
+                    else:
+                        body_sdf = _smin(body_sdf, bionic_solid_body_sdf(X, Y, Z, sb, spec), k=skel_k)
+                for zn in anchors + [ld for ld in loads if _load_zone_adds_boss(ld, plate_strokes_all)]:
                     body_sdf = np.minimum(body_sdf, zone_sdf(X, Y, Z, zn, use_hole=False))
                 void |= body_sdf.ravel() > elem_mm * 1.10
                 solid |= (body_sdf.ravel() <= -elem_mm * 0.45) & (~void)
-                for cst in cut_strokes_mech:
+                for cst in global_cuts_mech:
                     void |= _stroke_sdf_single(X, Y, Z, cst).ravel() < -elem_mm * 0.20
             else:
                 st_pos = evaluate_strokes_sdf(X, Y, Z, spec.strokes, blend_k=max(3.0, spec.bionic.organic_blend_radius * 0.5)).ravel()
@@ -2582,6 +3593,20 @@ def run_fem_analysis_and_optimization(
         # undergoes physical compression/shear and develops real Von Mises stress at ground contact.
         fixed_node_parts.append(enodes[ground_fixed_elems, :4].ravel())
     fixed_nodes = np.unique(np.concatenate(fixed_node_parts))
+
+    fixed_dofs_arr: Optional[np.ndarray] = None
+    if any(d is not None and d != "xyz" for _m, _g, d in zone_support_specs):
+        axis_map = {"x": 0, "y": 1, "z": 2}
+        fixed_dof_mask = np.zeros(ndof, dtype=bool)
+        for m_elem, is_g, dof_str in zone_support_specs:
+            m_eff = m_elem & (~void)
+            if not np.any(m_eff):
+                continue
+            znodes = enodes[m_eff, :4].ravel() if is_g else enodes[m_eff].ravel()
+            for ax_ch in (dof_str or "xyz"):
+                fixed_dof_mask[3 * znodes + axis_map[ax_ch]] = True
+        if np.any(fixed_dof_mask):
+            fixed_dofs_arr = np.flatnonzero(fixed_dof_mask)
 
     if (
         is_pure_sculpt
@@ -2615,6 +3640,8 @@ def run_fem_analysis_and_optimization(
             continue
         d_ld = zone_sdf(X, Y, Z, ld, use_hole=False).ravel()
         ld_elems = np.flatnonzero((d_ld <= elem_mm * 1.1) & (~void))
+        if len(ld_elems) == 0 and not _load_zone_adds_boss(ld, plate_strokes_all):
+            ld_elems = np.flatnonzero((d_ld <= elem_mm * 2.5) & (~void))
         if len(ld_elems) == 0:
             # Nearest non-void element to load center
             dist2 = ((X - ld.center[0]) ** 2 + (Y - ld.center[1]) ** 2 + (Z - ld.center[2]) ** 2).ravel()
@@ -2648,6 +3675,101 @@ def run_fem_analysis_and_optimization(
 
     active_3d = (~void).reshape(nx, ny, nz)
     snow_force_n = 0.0
+    plate_pressure_vert_n = 0.0
+
+    # Distributed surface pressure (kPa = 1e-3 N/mm^2) directly on plate strokes without protruding load bosses
+    plate_pressure_strokes = [
+        st for st in plate_strokes_all
+        if float(getattr(st, "surface_pressure_kpa", 0.0) or 0.0) > 0.0
+    ]
+    if plate_pressure_strokes and np.any(active_3d):
+        for idx_pst, pst in enumerate(plate_pressure_strokes):
+            p_kpa = float(getattr(pst, "surface_pressure_kpa", 0.0) or 0.0)
+            p_mpa = p_kpa * 1e-3  # N/mm^2
+            p_sdf = _stroke_sdf_single(X, Y, Z, pst, allow_dish=False)
+            plate_mask_3d = (p_sdf <= max(elem_mm * 1.15, 1.0)) & active_3d
+            if not np.any(plate_mask_3d):
+                plate_mask_3d = (p_sdf <= max(elem_mm * 2.2, 2.0)) & active_3d
+            if not np.any(plate_mask_3d):
+                continue
+
+            pts_p = np.asarray(pst.points or [], dtype=np.float32)
+            v_up = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+            if pts_p.ndim == 2 and len(pts_p) >= 2:
+                ab_p = pts_p[-1] - pts_p[0]
+                slen_p = float(np.linalg.norm(ab_p))
+                if slen_p > 1e-4:
+                    t_p = ab_p / slen_p
+                    u_p = (
+                        np.array([1.0, 0.0, 0.0], dtype=np.float32)
+                        if abs(float(t_p[2])) > 0.94
+                        else np.cross(np.array([0.0, 0.0, 1.0], dtype=np.float32), t_p)
+                    )
+                    u_p = u_p / max(float(np.linalg.norm(u_p)), 1e-5)
+                    v_cand = np.cross(t_p, u_p)
+                    v_cand = (v_cand / max(float(np.linalg.norm(v_cand)), 1e-5)).astype(np.float32)
+                    if abs(float(v_cand[2])) >= 1e-4 and float(v_cand[2]) < 0.0:
+                        v_cand = -v_cand
+                    v_up = v_cand
+
+            F_plate = np.zeros(ndof, dtype=float)
+            if abs(float(v_up[2])) >= 0.35:
+                col_has_p = np.any(plate_mask_3d, axis=2)
+                ii_p, jj_p = np.nonzero(col_has_p)
+                if len(ii_p) == 0:
+                    continue
+                k_top_p = nz - 1 - np.argmax(plate_mask_3d[ii_p, jj_p, ::-1], axis=1)
+                top_elems_p = ii_p * (ny * nz) + jj_p * nz + k_top_p
+                top_nodes_p = np.unique(enodes[top_elems_p, 4:].ravel())
+                if len(top_nodes_p) == 0:
+                    top_nodes_p = np.unique(enodes[top_elems_p].ravel())
+                area_proj_mm2 = len(top_elems_p) * (dx * scale) * (dy * scale)
+                if abs(float(v_up[2])) >= 0.85:
+                    f_vec = np.array([0.0, 0.0, -(p_mpa * area_proj_mm2 * dyn)], dtype=float)
+                else:
+                    area_true_mm2 = area_proj_mm2 / max(abs(float(v_up[2])), 0.35)
+                    f_vec = -(p_mpa * area_true_mm2 * dyn) * v_up.astype(float)
+            else:
+                ax_n = 0 if abs(float(v_up[0])) >= abs(float(v_up[1])) else 1
+                if ax_n == 0:
+                    col_has_p = np.any(plate_mask_3d, axis=0)
+                    jj_p, kk_p = np.nonzero(col_has_p)
+                    if len(jj_p) == 0:
+                        continue
+                    ii_p = (
+                        nx - 1 - np.argmax(plate_mask_3d[::-1, jj_p, kk_p], axis=0)
+                        if float(v_up[0]) >= 0.0
+                        else np.argmax(plate_mask_3d[:, jj_p, kk_p], axis=0)
+                    )
+                    top_elems_p = ii_p * (ny * nz) + jj_p * nz + kk_p
+                    face_slice = slice(4, 8) if float(v_up[0]) >= 0.0 else slice(0, 4)
+                    area_proj_mm2 = len(top_elems_p) * (dy * scale) * (dz * scale)
+                else:
+                    col_has_p = np.any(plate_mask_3d, axis=1)
+                    ii_p, kk_p = np.nonzero(col_has_p)
+                    if len(ii_p) == 0:
+                        continue
+                    jj_p = (
+                        ny - 1 - np.argmax(plate_mask_3d[ii_p, ::-1, kk_p], axis=1)
+                        if float(v_up[1]) >= 0.0
+                        else np.argmax(plate_mask_3d[ii_p, :, kk_p], axis=1)
+                    )
+                    top_elems_p = ii_p * (ny * nz) + jj_p * nz + kk_p
+                    face_slice = slice(None)
+                    area_proj_mm2 = len(top_elems_p) * (dx * scale) * (dz * scale)
+                top_nodes_p = np.unique(enodes[top_elems_p, face_slice].ravel())
+                if len(top_nodes_p) == 0:
+                    top_nodes_p = np.unique(enodes[top_elems_p].ravel())
+                area_true_mm2 = area_proj_mm2 / max(abs(float(v_up[ax_n])), 0.35)
+                f_vec = -(p_mpa * area_true_mm2 * dyn) * v_up.astype(float)
+
+            for d_ax in range(3):
+                if abs(f_vec[d_ax]) > 1e-9:
+                    F_plate[3 * top_nodes_p + d_ax] += f_vec[d_ax] / len(top_nodes_p)
+            plate_pressure_vert_n += abs(float(f_vec[2]))
+            F_combined += F_plate
+            st_lbl = str(getattr(pst, "name", "") or f"plate_{idx_pst}")
+            separate_cases.append((f"cisnienie_{st_lbl}", F_plate))
 
     # Snow load (kPa = 1e-3 N/mm^2) acting downward on the 1-voxel top exposed projected roof surface
     if spec.loads.snow_kpa > 1e-3 and np.any(active_3d):
@@ -2776,6 +3898,9 @@ def run_fem_analysis_and_optimization(
             )
         initial_x_1d = np.clip(arr3.ravel(), 0.02, 0.98).astype(float)
 
+    has_skel_or_sb = has_explicit_stroke_skeleton(spec) or bool(solid_bodies)
+    min_vf_clamp = 0.06 if has_skel_or_sb else 0.14
+
     prob = FEMProblem(
         nx=nx,
         ny=ny,
@@ -2791,7 +3916,7 @@ def run_fem_analysis_and_optimization(
         load_cases=load_cases,
         load_case_names=load_names,
         gravity_acc=gravity_acc,
-        volfrac=float(np.clip(spec.bionic.volume_fraction, 0.14, 0.85)),
+        volfrac=float(np.clip(spec.bionic.volume_fraction, min_vf_clamp, 0.85)),
         penal=spec.optimizer.penal,
         rmin=rmin_elems,
         method=spec.optimizer.method,
@@ -2811,15 +3936,24 @@ def run_fem_analysis_and_optimization(
         spatial_dropout_rate=float(getattr(spec.optimizer, "spatial_dropout_rate", 0.10)),
         random_seed=int(getattr(spec.optimizer, "random_seed", 42)),
         initial_x=initial_x_1d,
+        symmetry=tuple(getattr(spec.optimizer, "symmetry", []) or ()),
+        fixed_dofs=fixed_dofs_arr,
     )
 
     opt = TopologyOptimizer(prob, preview_every=0)
     res = opt.run()
+    fem_undilated_vol_mm3: Optional[float] = None
+    if body_sdf is not None:
+        undilated_mask = (body_sdf.ravel() <= 0.0) & (~void)
+        if np.any(undilated_mask):
+            fem_undilated_vol_mm3 = float(np.sum(np.clip(res.xphys, 0.0, 1.0)[undilated_mask]) * (dx * dy * dz))
     res.solver_stats = {
         **(res.solver_stats or {}),
         "fem_bounds": fem_bounds,
         "snow_force_n": round(float(snow_force_n), 2),
+        "plate_pressure_force_n": round(float(plate_pressure_vert_n), 2),
         "load_case_names": list(load_names),
+        **({"fem_undilated_vol_mm3": round(fem_undilated_vol_mm3, 2)} if fem_undilated_vol_mm3 is not None else {}),
         **({"fft_homogenization": hom["fft_homogenization"]} if "fft_homogenization" in hom else {}),
         **({"genetic_report": ga_report} if ga_report is not None else {}),
     }
@@ -3005,6 +4139,7 @@ def build_fem_metrics(
     fny: int,
     fnz: int,
     genetic_report: Optional[Dict[str, Any]] = None,
+    sdf_solid_volume_mm3: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Build standardized FEM engineering metrics dict from a solved FEMResult."""
     mat = get_effective_structural_material(spec)
@@ -3025,13 +4160,25 @@ def build_fem_metrics(
     design_allow = round(float(spec.optimizer.stress_limit_mpa or (allowable / target_sf)), 2)
     ground_stats = compute_ground_contact_fem_stats(spec, fem_res, fnx, fny, fnz)
 
-    fem_bounds_m = (getattr(fem_res, "solver_stats", None) or {}).get("fem_bounds") or compute_fem_domain_bounds(spec)
+    stats = getattr(fem_res, "solver_stats", None) or {}
+    fem_bounds_m = stats.get("fem_bounds") or compute_fem_domain_bounds(spec)
     (m_fx0, m_fx1), (m_fy0, m_fy1), (m_fz0, m_fz1) = fem_bounds_m
     bx, by, bz = m_fx1 - m_fx0, m_fy1 - m_fy0, m_fz1 - m_fz0
     elem_mm = float(((bx / max(fnx, 1)) * (by / max(fny, 1)) * (bz / max(fnz, 1))) ** (1.0 / 3.0))
-    h_real = elem_mm * max(1.0, float(spec.loads.model_scale))
+    scale_sw = max(1.0, float(spec.loads.model_scale))
+    h_real = elem_mm * scale_sw
     dyn = max(0.1, float(spec.loads.dynamic_factor))
-    sw_mass_kg = float(np.sum(np.clip(fem_res.xphys, 0.0, 1.0)) * mat.density_kg_m3 * (h_real ** 3) * 1e-9)
+    eff_sdf_vol = (
+        float(sdf_solid_volume_mm3)
+        if sdf_solid_volume_mm3 is not None
+        else (float(stats["sdf_solid_volume_mm3"]) if stats.get("sdf_solid_volume_mm3") is not None else None)
+    )
+    if eff_sdf_vol is not None and eff_sdf_vol > 0.0:
+        sw_mass_kg = eff_sdf_vol * 1e-9 * (scale_sw ** 3) * float(mat.density_kg_m3)
+    elif stats.get("fem_undilated_vol_mm3") is not None and float(stats["fem_undilated_vol_mm3"]) > 0.0:
+        sw_mass_kg = float(stats["fem_undilated_vol_mm3"]) * 1e-9 * (scale_sw ** 3) * float(mat.density_kg_m3)
+    else:
+        sw_mass_kg = float(np.sum(np.clip(fem_res.xphys, 0.0, 1.0)) * mat.density_kg_m3 * (h_real ** 3) * 1e-9)
     include_sw = bool(getattr(spec.loads, "include_self_weight", True))
     sw_factor = max(0.0, float(getattr(spec.loads, "self_weight_factor", 1.0))) if include_sw else 0.0
     sw_force_n = sw_mass_kg * 9.81 * float(spec.loads.gravity_g) * dyn * sw_factor
@@ -3065,22 +4212,93 @@ def build_fem_metrics(
         live_force_n = 0.0
         live_vert_n = 0.0
 
-    snow_vert_n = float((getattr(fem_res, "solver_stats", None) or {}).get("snow_force_n", 0.0))
-    total_vertical_n = live_vert_n + sw_force_n * g_uz + snow_vert_n
+    snow_vert_n = float(stats.get("snow_force_n", 0.0))
+    plate_pressure_vert_n = float(stats.get("plate_pressure_force_n", 0.0))
+    total_vertical_n = live_vert_n + sw_force_n * g_uz + snow_vert_n + plate_pressure_vert_n
 
     ga_rep = (
         genetic_report
         if genetic_report is not None
-        else (fem_res.solver_stats or {}).get("genetic_report")
+        else stats.get("genetic_report")
     )
-    stats = getattr(fem_res, "solver_stats", None) or {}
     first_eigenfreq_hz = round(float(stats.get("first_eigenfreq_hz") or 0.0), 2)
     raw_blf = stats.get("buckling_load_factor")
     buckling_load_factor = round(float(raw_blf if raw_blf is not None else 50.0), 2)
     raw_stab = stats.get("stability_ok")
     stability_ok = bool(raw_stab) if raw_stab is not None else bool(buckling_load_factor >= 1.25)
+
+    warnings_list: List[str] = []
+    vf_target = float(spec.bionic.volume_fraction)
+    vf_solver_target = float(stats.get("volume_fraction_target", vf_target))
+    vf_mean_fb = float(np.mean(np.clip(fem_res.xphys, 0.0, 1.0)))
+    vf_design = float(stats.get("volume_fraction_design_achieved", vf_mean_fb))
+    vf_total = float(stats.get("volume_fraction_total_achieved", vf_mean_fb))
+    passive_solid_frac = float(stats.get("passive_solid_fraction", 0.0))
+    if vf_total > vf_target * 1.15:
+        warnings_list.append(
+            f"Osiągnięty udział objętości ({vf_total:.2f}, projektowy {vf_design:.2f}) przekracza cel volume_fraction={vf_target:.2f} o >15% "
+            f"z powodu pasywnych brył solid_body/stref stałych (udział pasywny {passive_solid_frac:.2f}) lub dolnego progu gęstości ({vf_solver_target:.2f})."
+        )
+
+    member_thicknesses: List[float] = []
+    for st in getattr(spec, "strokes", ()) or ():
+        if st.kind == "cutout":
+            continue
+        fy_st = max(0.04, float(st.flatten_y))
+        fz_st = max(0.04, float(st.flatten_z))
+        min_r_st = float(st.radius_end) if st.kind == "ring" else min(float(st.radius_start), float(st.radius_end))
+        member_thicknesses.append(2.0 * min_r_st * min(1.0, fy_st, fz_st))
+    for sb in getattr(spec, "zones", ()) or ():
+        if sb.role != "solid_body":
+            continue
+        if sb.shape in ("box", "dome", "ellipsoid"):
+            rx_sb = float(sb.radius)
+            ry_sb = float(sb.hole_radius) if float(sb.hole_radius) > 0.2 else rx_sb
+            rz_sb = float(sb.height) * 0.5
+            member_thicknesses.append(2.0 * min(rx_sb, ry_sb, rz_sb))
+        elif sb.shape == "cylinder":
+            member_thicknesses.append(min(2.0 * float(sb.radius), float(sb.height)))
+        else:
+            member_thicknesses.append(2.0 * float(sb.radius))
+    min_member_thickness_mm = min(member_thicknesses) if member_thicknesses else None
+    real_max_dim_mm = max(float(v) for v in spec.bounding_box_mm) * max(1.0, float(getattr(spec.loads, "model_scale", 1.0) or 1.0))
+    coarse_sf_unreliable = bool(
+        (min_member_thickness_mm is not None and elem_mm > 1e-6 and min_member_thickness_mm < 3.0 * elem_mm)
+        or (real_max_dim_mm > 1000.0 and elem_mm > 20.0)
+    )
+    if coarse_sf_unreliable:
+        if min_member_thickness_mm is not None and elem_mm > 1e-6 and min_member_thickness_mm < 3.0 * elem_mm:
+            warnings_list.append(
+                f"Pręty/płyty mają mniej niż 3 elementy MES na przekrój (min. {min_member_thickness_mm:.1f} mm < 3×{elem_mm:.1f} mm) — szacunek SF z siatki zgrubnej jest niewiarygodny; uruchom Sprawdzenie gotowej bryły (final_check)."
+            )
+        else:
+            warnings_list.append(
+                f"Obiekt wielkogabarytowy ({real_max_dim_mm / 1000.0:.2f} m) przy elemencie MES {elem_mm:.1f} mm — szacunek SF z siatki zgrubnej jest niewiarygodny; uruchom Sprawdzenie gotowej bryły (final_check)."
+            )
+
+    stress_constraint_active = bool(
+        getattr(fem_res, "stress_constraint_active", False) or stats.get("stress_constraint_active", False)
+    )
+    peak_stress_ratio = float(
+        stats.get("peak_stress_ratio", getattr(fem_res, "peak_stress_ratio", 0.0) or (max_vm / max(design_allow, 0.25)))
+    )
+
+    archetype_stroke_mode_note: Optional[str] = None
+    if has_explicit_stroke_skeleton(spec):
+        arch_name = str(getattr(spec.bionic, "archetype", "mechanical_bracket"))
+        n_pos_st = len([s for s in (spec.strokes or []) if s.kind != "cutout"])
+        if arch_name == "bionic_architecture" and is_architectural_or_room_spec(spec):
+            archetype_stroke_mode_note = (
+                f"Tryb bionic_architecture + {n_pos_st} jawnych krzywych strokes: geometria pomieszczeń/kopuły steruje powłoką bazową, a strokes dodają żebra i stropy."
+            )
+        else:
+            archetype_stroke_mode_note = (
+                f"Jawne krzywe strokes ({n_pos_st} elementów) sterują geometrią pierwotną bezpośrednio; archetyp '{arch_name}' nie moduluje współczynników gusset/taper w trybie szkieletu krzywych."
+            )
+
     return {
         "fem_grid": [fnx, fny, fnz],
+        "fem_elem_mm": round(elem_mm, 2),
         "fem_iterations": fem_res.iterations,
         "fem_time_sec": round(fem_res.time_s, 2),
         "compliance_mJ": round(fem_res.compliance, 3),
@@ -3093,14 +4311,22 @@ def build_fem_metrics(
         "target_safety_factor": round(target_sf, 2),
         "stress_utilization_pct": round(min(999.0, 100.0 * max_vm / max(design_allow, 0.25)), 1),
         "strength_target_met": bool(safety_factor >= target_sf - 0.05),
+        "stress_constraint_active": stress_constraint_active,
+        "peak_stress_ratio": round(peak_stress_ratio, 4),
+        "coarse_sf_unreliable": coarse_sf_unreliable,
+        "min_member_thickness_mm": round(min_member_thickness_mm, 2) if min_member_thickness_mm is not None else None,
         "first_eigenfreq_hz": first_eigenfreq_hz,
         "buckling_load_factor": buckling_load_factor,
         "stability_ok": stability_ok,
-        "adaptive_volfrac": float((fem_res.solver_stats or {}).get("adaptive_volfrac", spec.bionic.volume_fraction)),
-        "structural_label": str((fem_res.solver_stats or {}).get("structural_label", f"{getattr(spec.bionic, 'construction_mode', 'solid_shell')}:{getattr(spec.bionic, 'bio_pattern', 'solid')}")),
-        "E_eff_ratio": float((fem_res.solver_stats or {}).get("E_eff_ratio", 1.0)),
-        "stress_k_factor": float((fem_res.solver_stats or {}).get("stress_k_factor", 1.0)),
-        "aniso_axes": (fem_res.solver_stats or {}).get("aniso_axes", [1.0, 1.0, 1.0]),
+        "adaptive_volfrac": float(stats.get("adaptive_volfrac", spec.bionic.volume_fraction)),
+        "volume_fraction_target": round(vf_target, 4),
+        "volume_fraction_design_achieved": round(vf_design, 4),
+        "volume_fraction_total_achieved": round(vf_total, 4),
+        "passive_solid_fraction": round(passive_solid_frac, 4),
+        "structural_label": str(stats.get("structural_label", f"{getattr(spec.bionic, 'construction_mode', 'solid_shell')}:{getattr(spec.bionic, 'bio_pattern', 'solid')}")),
+        "E_eff_ratio": float(stats.get("E_eff_ratio", 1.0)),
+        "stress_k_factor": float(stats.get("stress_k_factor", 1.0)),
+        "aniso_axes": stats.get("aniso_axes", [1.0, 1.0, 1.0]),
         "disp_scale_note": "Dwuskalowy Hex8 MES (8 pkt Gaussa + homogenizacja charakteru struktury)",
         "max_displacement_mm": round(fem_res.max_disp_mm, 4),
         "material_id": mat.id,
@@ -3116,20 +4342,33 @@ def build_fem_metrics(
         "self_weight_force_n": round(sw_force_n, 2),
         "live_load_mass_kg": round(live_mass_kg, 2),
         "live_load_force_n": round(live_force_n, 1),
+        "plate_pressure_force_n": round(plate_pressure_vert_n, 2),
         "total_vertical_load_n": round(total_vertical_n, 1),
         "primary_load_mode": getattr(spec.loads, "primary_load_mode", "auto"),
         "primary_load_dir": list(getattr(spec.loads, "primary_load_dir", (0.0, 0.0, -1.0))),
         "snow_kpa": spec.loads.snow_kpa,
         "wind_kpa": spec.loads.wind_kpa,
         "optimizer_method": spec.optimizer.method,
-        "perturbation_strength": (fem_res.solver_stats or {}).get("perturbation_strength", 0.0),
-        "warmup_iters": (fem_res.solver_stats or {}).get("warmup_iters", 0),
-        "spatial_dropout_rate": (fem_res.solver_stats or {}).get("spatial_dropout_rate", 0.0),
-        "random_seed": (fem_res.solver_stats or {}).get("random_seed", 42),
+        "symmetry": list(stats.get("symmetry", getattr(spec.optimizer, "symmetry", []) or [])),
+        "perturbation_strength": stats.get("perturbation_strength", 0.0),
+        "warmup_iters": stats.get("warmup_iters", 0),
+        "spatial_dropout_rate": stats.get("spatial_dropout_rate", 0.0),
+        "random_seed": stats.get("random_seed", 42),
         "compliance_history": [round(c, 2) for c in fem_res.compliance_history[-12:]],
+        "warnings": warnings_list,
         **(
-            {"fft_homogenization": (fem_res.solver_stats or {})["fft_homogenization"]}
-            if (fem_res.solver_stats or {}).get("fft_homogenization") is not None
+            {"sdf_solid_volume_mm3": round(eff_sdf_vol, 2)}
+            if eff_sdf_vol is not None
+            else {}
+        ),
+        **(
+            {"archetype_stroke_mode_note": archetype_stroke_mode_note}
+            if archetype_stroke_mode_note is not None
+            else {}
+        ),
+        **(
+            {"fft_homogenization": stats["fft_homogenization"]}
+            if stats.get("fft_homogenization") is not None
             else {}
         ),
         **(
@@ -3241,18 +4480,29 @@ def compute_tight_active_bounds(
     ys_pts: List[float] = []
     zs_pts: List[float] = []
 
+    z_pad_xy = max(8.0, spec.bionic.cortical_shell_mm * 3.0) + wall_extra
+    z_pad_z = 8.0 + wall_extra
+
     for z in spec.zones:
         if z.role == "opening":
             continue
-        ext_r = max(z.radius, getattr(z, "hole_radius", 0.0), 4.0) + max(8.0, spec.bionic.cortical_shell_mm * 3.0) + wall_extra
-        ext_h = z.height * 0.5 + 8.0 + wall_extra
-        ex = ext_h if z.axis == "x" and z.shape == "cylinder" else ext_r
-        ey = (
-            (z.hole_radius + max(8.0, spec.bionic.cortical_shell_mm * 3.0) + wall_extra)
-            if z.shape in ("box", "dome", "ellipsoid") and z.hole_radius > 0.2
-            else (ext_h if z.axis == "y" and z.shape == "cylinder" else ext_r)
-        )
-        ez = ext_h if z.axis == "z" or z.shape in ("box", "dome", "ellipsoid") else ext_r
+        if z.shape == "polygon" and getattr(z, "polygon_xy", None) and len(z.polygon_xy) >= 3:
+            pxs = [float(p[0]) for p in z.polygon_xy]
+            pys = [float(p[1]) for p in z.polygon_xy]
+            xs_pts.extend([min(pxs) - z_pad_xy, max(pxs) + z_pad_xy])
+            ys_pts.extend([min(pys) - z_pad_xy, max(pys) + z_pad_xy])
+            zs_pts.extend([float(z.center[2]) - float(z.height) * 0.5 - z_pad_z, float(z.center[2]) + float(z.height) * 0.5 + z_pad_z])
+            continue
+        if z.shape in ("box", "dome", "ellipsoid"):
+            ex = max(float(z.radius), 2.0) + z_pad_xy
+            ey = max(float(z.hole_radius) if float(z.hole_radius) > 0.0 else float(z.radius), 2.0) + z_pad_xy
+            ez = max(float(z.height) * 0.5, 2.0) + z_pad_z
+        else:
+            ext_r = max(z.radius, getattr(z, "hole_radius", 0.0), 4.0) + z_pad_xy
+            ext_h = z.height * 0.5 + z_pad_z
+            ex = ext_h if z.axis == "x" and z.shape == "cylinder" else ext_r
+            ey = ext_h if z.axis == "y" and z.shape == "cylinder" else ext_r
+            ez = ext_h if z.axis == "z" else ext_r
         xs_pts.extend([z.center[0] - ex, z.center[0] + ex])
         ys_pts.extend([z.center[1] - ey, z.center[1] + ey])
         zs_pts.extend([z.center[2] - ez, z.center[2] + ez])
@@ -3260,18 +4510,34 @@ def compute_tight_active_bounds(
     for st in spec.strokes:
         if st.kind == "cutout":
             continue
-        if st.kind == "ring" and st.points:
-            p0 = st.points[0]
-            r_m = st.radius_start + st.radius_end + 8.0
-            xs_pts.extend([p0[0] - r_m, p0[0] + r_m])
-            ys_pts.extend([p0[1] - r_m, p0[1] + r_m])
-            zs_pts.extend([p0[2] - r_m, p0[2] + r_m])
+        if st.kind in ("shell", "wall"):
+            sx0, sx1, sy0, sy1, sz0, sz1 = _shell_or_wall_aabb(st, pad_mm=4.0)
+            xs_pts.extend([sx0, sx1])
+            ys_pts.extend([sy0, sy1])
+            zs_pts.extend([sz0, sz1])
             continue
-        r_m = max(st.radius_start, st.radius_end) * max(1.0, st.flatten_y, st.flatten_z) + 8.0
-        for p in st.points:
-            xs_pts.extend([p[0] - r_m, p[0] + r_m])
-            ys_pts.extend([p[1] - r_m, p[1] + r_m])
-            zs_pts.extend([p[2] - r_m, p[2] + r_m])
+        if st.kind == "ring" and st.points:
+            rx0, rx1, ry0, ry1, rz0, rz1 = _ring_stroke_aabb(st, pad_mm=4.0)
+            xs_pts.extend([rx0, rx1])
+            ys_pts.extend([ry0, ry1])
+            zs_pts.extend([rz0, rz1])
+            continue
+        samples_st = _stroke_samples(st)
+        if st.kind == "plate" and st.points:
+            px0, px1, py0, py1, pz0, pz1 = _plate_stroke_aabb(st, samples_st, pad_mm=4.0)
+            xs_pts.extend([px0, px1])
+            ys_pts.extend([py0, py1])
+            zs_pts.extend([pz0, pz1])
+            continue
+        r_max_s = max(float(st.radius_start), float(st.radius_end))
+        rx_m = r_max_s + 8.0
+        ry_m = r_max_s * max(0.04, float(st.flatten_y)) + 8.0
+        rz_m = r_max_s * max(0.04, float(st.flatten_z)) + 8.0
+        pts_iter = [s[0] for s in samples_st] if samples_st else st.points
+        for p in pts_iter:
+            xs_pts.extend([float(p[0]) - rx_m, float(p[0]) + rx_m])
+            ys_pts.extend([float(p[1]) - ry_m, float(p[1]) + ry_m])
+            zs_pts.extend([float(p[2]) - rz_m, float(p[2]) + rz_m])
 
     (fx0_b, fx1_b), (fy0_b, fy1_b), (fz0_b, fz1_b) = compute_fem_domain_bounds(spec)
     fbx_b, fby_b, fbz_b = fx1_b - fx0_b, fy1_b - fy0_b, fz1_b - fz0_b
@@ -3308,13 +4574,16 @@ def compute_tight_active_bounds(
     zmin = min(zs_pts) - pad
     zmax = max(zs_pts) + pad
 
-    # Cap runaway coordinates while still preserving bottom-origin [0..bz] or slightly wider prototypes
-    xmin = max(xmin, -bx * 1.5 - pad)
-    xmax = min(xmax, bx * 1.5 + pad)
-    ymin = max(ymin, -by * 1.5 - pad)
-    ymax = min(ymax, by * 1.5 + pad)
-    zmin = max(zmin, -bz * 1.5 - pad)
-    zmax = min(zmax, max(bz * 0.5, bz) * 1.5 + pad)
+    # Cap runaway coordinates while still preserving shifted domain origins or slightly wider prototypes
+    fx_mid = 0.5 * (fx0_b + fx1_b)
+    fy_mid = 0.5 * (fy0_b + fy1_b)
+    fz_mid = 0.5 * (fz0_b + fz1_b)
+    xmin = max(xmin, fx_mid - bx * 1.5 - pad)
+    xmax = min(xmax, fx_mid + bx * 1.5 + pad)
+    ymin = max(ymin, fy_mid - by * 1.5 - pad)
+    ymax = min(ymax, fy_mid + by * 1.5 + pad)
+    zmin = max(zmin, fz_mid - bz * 1.5 - pad)
+    zmax = min(zmax, fz_mid + max(bz * 0.5, bz) * 1.5 + pad)
 
     # Guarantee safe positive span
     if xmax - xmin < 16.0:
@@ -3781,7 +5050,10 @@ def _enhance_sculpt_stress_distribution(
         1.0,
     ).astype(np.float32)
     if sko_strokes:
-        sko_sdf = evaluate_strokes_sdf(X, Y, Z, sko_strokes, blend_k=max(3.0, voxel_mm * 2.0))
+        sko_sdf = evaluate_strokes_sdf(
+            X, Y, Z, sko_strokes, blend_k=max(3.0, voxel_mm * 2.0),
+            voxel_mm=voxel_mm, smoothing_iterations=int(getattr(spec.bionic, "smoothing_iterations", 0)),
+        )
         near_sko = np.clip(1.0 - np.maximum(0.0, sko_sdf) / max(float(voxel_mm) * 8.0, 14.0), 0.0, 1.0)
         peak_relief = np.clip(peak_relief * (1.0 - 0.18 * near_sko), 0.40, 1.0).astype(np.float32)
 
@@ -3950,32 +5222,41 @@ def solve_bionic_topology(
     stress_eval_sdf: Optional[np.ndarray] = None
     use_hollow_sculpt = float(getattr(spec.bionic, "hollow_wall_mm", 0.0)) > 0.05
     pos_strokes_all = [st for st in spec.strokes if st.kind != "cutout"]
+    smooth_iters_spec = int(getattr(spec.bionic, "smoothing_iterations", 0) or 0)
     if is_pure_sculpt and (use_hollow_sculpt or len(pos_strokes_all) >= 12):
         blend_sb_k = float(
             np.clip(
                 spec.bionic.organic_blend_radius * 0.58,
-                max(1.4, voxel_mm * 1.1),
-                max(4.5, spec.bionic.organic_blend_radius * 0.75),
+                max(1.2 * float(voxel_mm), 1.4),
+                max(4.5, spec.bionic.organic_blend_radius * 0.85),
             )
         )
     else:
         blend_sb_k = max(
-            2.2,
-            min(spec.bionic.organic_blend_radius * 0.65, max_dim_env * 0.06),
-            max_dim_env * (0.02 if solid_bodies else 0.006),
+            1.2 * float(voxel_mm),
+            float(spec.bionic.organic_blend_radius) * 0.85,
         )
+
+    exact_sb_list = [sb for sb in solid_bodies if bool(getattr(sb, "preserve_exact_thickness", False))]
+    non_exact_sb_list = [sb for sb in solid_bodies if not bool(getattr(sb, "preserve_exact_thickness", False))]
 
     if is_pure_sculpt and (spec.strokes or solid_bodies):
         use_hollow = use_hollow_sculpt
         strokes_src = pos_strokes_all if use_hollow else spec.strokes
         envelope_sdf = (
-            evaluate_strokes_sdf(X, Y, Z, strokes_src, blend_k=blend_sb_k, allow_dish=(not use_hollow))
+            evaluate_strokes_sdf(
+                X, Y, Z, strokes_src, blend_k=blend_sb_k, allow_dish=(not use_hollow),
+                voxel_mm=voxel_mm, smoothing_iterations=smooth_iters_spec,
+            )
             if strokes_src
             else np.full_like(X, 1e6, dtype=np.float32)
         )
         for sb in solid_bodies:
-            envelope_sdf = _smin(envelope_sdf, bionic_solid_body_sdf(X, Y, Z, sb, spec), k=blend_sb_k)
-        if len(solid_bodies) >= 2 and (spec.bionic.bio_pattern != "solid" or spec.bionic.construction_mode != "solid_shell" or len(getattr(spec.bionic, "construction_modes_mix", []) or []) >= 2):
+            if _is_exact_thickness_solid_body(sb):
+                envelope_sdf = np.minimum(envelope_sdf, zone_sdf(X, Y, Z, sb, use_hole=False))
+            else:
+                envelope_sdf = _smin(envelope_sdf, bionic_solid_body_sdf(X, Y, Z, sb, spec), k=blend_sb_k)
+        if len(non_exact_sb_list) >= 2 and (spec.bionic.bio_pattern != "solid" or spec.bionic.construction_mode != "solid_shell" or len(getattr(spec.bionic, "construction_modes_mix", []) or []) >= 2):
             envelope_sdf = _smin(envelope_sdf, build_bionic_member_gussets_sdf(X, Y, Z, spec, voxel_mm), k=blend_sb_k)
         if ground_zones:
             gp_sdf, z_ground_hr = build_ground_contact_pads_sdf(
@@ -3988,21 +5269,24 @@ def solve_bionic_topology(
         envelope_sdf = build_spatial_sculpt_bionics_sdf(
             spec, X, Y, Z, voxel_mm, rho_fem, vm_highres, envelope_sdf
         )
+        if (not use_hollow) and exact_sb_list:
+            for sb_ex in exact_sb_list:
+                envelope_sdf = np.minimum(envelope_sdf, zone_sdf(X, Y, Z, sb_ex, use_hole=False))
         if use_hollow:
             stress_eval_sdf = envelope_sdf.copy()
             for cst in spec.strokes:
-                if _is_pocket_cutout_stroke(cst):
+                if _is_pocket_cutout_stroke(cst) and not getattr(cst, "applies_to", None):
                     stress_eval_sdf = np.maximum(stress_eval_sdf, -_stroke_sdf_single(X, Y, Z, cst))
             eff_wall_hr = max(float(getattr(spec.bionic, "hollow_wall_mm", 2.0)), float(voxel_mm) * 1.15)
             stress_eval_sdf = np.maximum(stress_eval_sdf, -(stress_eval_sdf + eff_wall_hr))
             for cst in spec.strokes:
-                if cst.kind == "cutout" and not _is_pocket_cutout_stroke(cst):
+                if cst.kind == "cutout" and not _is_pocket_cutout_stroke(cst) and not getattr(cst, "applies_to", None):
                     stress_eval_sdf = np.maximum(stress_eval_sdf, -_stroke_sdf_single(X, Y, Z, cst))
             for ko in [z for z in spec.zones if z.role == "keep_out"]:
                 stress_eval_sdf = np.maximum(stress_eval_sdf, -zone_sdf(X, Y, Z, ko, use_hole=False))
         else:
             for cst in spec.strokes:
-                if cst.kind == "cutout":
+                if cst.kind == "cutout" and not getattr(cst, "applies_to", None):
                     envelope_sdf = np.maximum(envelope_sdf, -_stroke_sdf_single(X, Y, Z, cst))
             for ko in [z for z in spec.zones if z.role == "keep_out"]:
                 envelope_sdf = np.maximum(envelope_sdf, -zone_sdf(X, Y, Z, ko, use_hole=False))
@@ -4016,15 +5300,27 @@ def solve_bionic_topology(
         stroke_blend_k = float(
             np.clip(spec.bionic.organic_blend_radius * (0.45 + 0.35 * flair), max(1.2, voxel_mm * 0.9), 4.2)
         )
+        targeted_cuts_sk = [st for st in spec.strokes if st.kind == "cutout" and getattr(st, "applies_to", None)]
         envelope_sdf = (
-            evaluate_strokes_sdf(X, Y, Z, pos_strokes_all, blend_k=stroke_blend_k, allow_dish=False)
+            evaluate_strokes_sdf(
+                X, Y, Z, pos_strokes_all + targeted_cuts_sk, blend_k=stroke_blend_k, allow_dish=False,
+                voxel_mm=voxel_mm, smoothing_iterations=smooth_iters_spec,
+            )
             if pos_strokes_all
             else np.full_like(X, 1e6, dtype=np.float32)
         )
         for sb in solid_bodies:
-            envelope_sdf = _smin(envelope_sdf, bionic_solid_body_sdf(X, Y, Z, sb, spec), k=stroke_blend_k)
+            if _is_exact_thickness_solid_body(sb):
+                envelope_sdf = np.minimum(envelope_sdf, zone_sdf(X, Y, Z, sb, use_hole=False))
+            else:
+                envelope_sdf = _smin(envelope_sdf, bionic_solid_body_sdf(X, Y, Z, sb, spec), k=stroke_blend_k)
         zone_k = max(1.4, min(stroke_blend_k, 2.8))
-        for zn in [z for z in spec.zones if z.role in ("anchor", "ground_contact", "load")]:
+        plate_strokes_sk = [st for st in pos_strokes_all if st.kind == "plate"]
+        for zn in [
+            z for z in spec.zones
+            if z.role in ("anchor", "ground_contact")
+            or (z.role == "load" and _load_zone_adds_boss(z, plate_strokes_sk))
+        ]:
             envelope_sdf = _smin(envelope_sdf, zone_sdf(X, Y, Z, zn, use_hole=False), k=zone_k)
         if ground_zones:
             gp_sdf, z_ground_hr = build_ground_contact_pads_sdf(
@@ -4042,16 +5338,21 @@ def solve_bionic_topology(
             top_plate_shield = np.zeros(X.shape, dtype=bool)
             for st_pl in pos_strokes_all:
                 if st_pl.kind == "plate" and len(st_pl.points) >= 2:
-                    p_arr_pl = np.asarray(st_pl.points, dtype=np.float32)
-                    if float(np.ptp(p_arr_pl[:, 2])) < 0.45 * max(float(np.ptp(p_arr_pl[:, 0])), float(np.ptp(p_arr_pl[:, 1])), 1.0):
-                        z_top_pl = float(np.max(p_arr_pl[:, 2]))
-                        top_plate_shield |= (_stroke_sdf_single(X, Y, Z, st_pl) < max(voxel_mm * 2.2, 2.5)) & (Z >= z_top_pl - voxel_mm * 0.5)
+                    if bool(getattr(st_pl, "flat_top", False)):
+                        top_plate_shield |= (_stroke_sdf_single(X, Y, Z, st_pl, allow_dish=False) < max(voxel_mm * 2.5, 3.0))
+                    else:
+                        p_arr_pl = np.asarray(st_pl.points, dtype=np.float32)
+                        if float(np.ptp(p_arr_pl[:, 2])) < 0.45 * max(float(np.ptp(p_arr_pl[:, 0])), float(np.ptp(p_arr_pl[:, 1])), 1.0):
+                            z_top_pl = float(np.max(p_arr_pl[:, 2]))
+                            top_plate_shield |= (_stroke_sdf_single(X, Y, Z, st_pl) < max(voxel_mm * 2.2, 2.5)) & (Z >= z_top_pl - voxel_mm * 0.5)
+            for sb_ex in exact_sb_list:
+                top_plate_shield |= (zone_sdf(X, Y, Z, sb_ex, use_hole=False) < max(voxel_mm * 2.5, 3.0))
             sko_thick = np.clip(stress_ratio_sk - 1.0, 0.0, 1.5) * min(voxel_mm * 1.1, 1.6) * flair
             sko_thick = np.where(near_surf & (~top_plate_shield), sko_thick, 0.0).astype(np.float32)
             envelope_sdf = (envelope_sdf - sko_thick).astype(np.float32)
 
         for cst in spec.strokes:
-            if cst.kind == "cutout":
+            if cst.kind == "cutout" and not getattr(cst, "applies_to", None):
                 envelope_sdf = np.maximum(envelope_sdf, -_stroke_sdf_single(X, Y, Z, cst))
         for ko in [z for z in spec.zones if z.role == "keep_out"]:
             envelope_sdf = np.maximum(envelope_sdf, -zone_sdf(X, Y, Z, ko, use_hole=False))
@@ -4151,14 +5452,24 @@ def solve_bionic_topology(
         envelope_sdf = _smin(fem_sdf, spine_sdf, k=max(3.5, voxel_mm * 3.0))
 
         for sb in solid_bodies:
-            envelope_sdf = _smin(envelope_sdf, bionic_solid_body_sdf(X, Y, Z, sb, spec), k=blend_sb_k)
-        if len(solid_bodies) >= 2 and (spec.bionic.bio_pattern != "solid" or spec.bionic.construction_mode != "solid_shell" or len(getattr(spec.bionic, "construction_modes_mix", []) or []) >= 2):
+            if _is_exact_thickness_solid_body(sb):
+                envelope_sdf = np.minimum(envelope_sdf, zone_sdf(X, Y, Z, sb, use_hole=False))
+            else:
+                envelope_sdf = _smin(envelope_sdf, bionic_solid_body_sdf(X, Y, Z, sb, spec), k=blend_sb_k)
+        if len(non_exact_sb_list) >= 2 and (spec.bionic.bio_pattern != "solid" or spec.bionic.construction_mode != "solid_shell" or len(getattr(spec.bionic, "construction_modes_mix", []) or []) >= 2):
             envelope_sdf = _smin(envelope_sdf, build_bionic_member_gussets_sdf(X, Y, Z, spec, voxel_mm), k=blend_sb_k)
         if spec.strokes:
             pos_strokes = [st for st in spec.strokes if st.kind != "cutout"]
             cut_strokes = [st for st in spec.strokes if st.kind == "cutout"]
             if pos_strokes:
-                envelope_sdf = _smin(envelope_sdf, evaluate_strokes_sdf(X, Y, Z, pos_strokes, blend_k=blend_sb_k), k=blend_sb_k)
+                envelope_sdf = _smin(
+                    envelope_sdf,
+                    evaluate_strokes_sdf(
+                        X, Y, Z, pos_strokes, blend_k=blend_sb_k,
+                        voxel_mm=voxel_mm, smoothing_iterations=smooth_iters_spec,
+                    ),
+                    k=blend_sb_k,
+                )
             for cst in cut_strokes:
                 envelope_sdf = np.maximum(envelope_sdf, -_stroke_sdf_single(X, Y, Z, cst))
 
@@ -4201,6 +5512,24 @@ def solve_bionic_topology(
         vm_highres = np.maximum(vm_highres, gc_vm_hr).astype(np.float32)
 
     eval_sdf_final = stress_eval_sdf if stress_eval_sdf is not None else envelope_sdf
+    sdf_solid_volume_mm3 = float(np.count_nonzero(eval_sdf_final <= 0.0)) * float(dx) * float(dy) * float(dz)
+    if sdf_solid_volume_mm3 > 0.0:
+        old_sw_force_n = float(fem_metrics.get("self_weight_force_n", 0.0))
+        g_dir_hr = np.array(spec.loads.gravity_dir, dtype=float)
+        g_uz_hr = abs(float(g_dir_hr[2])) / max(float(np.linalg.norm(g_dir_hr)), 1e-6)
+        scale_hr = max(1.0, float(spec.loads.model_scale))
+        dyn_hr = max(0.1, float(spec.loads.dynamic_factor))
+        include_sw_hr = bool(getattr(spec.loads, "include_self_weight", True))
+        sw_factor_hr = max(0.0, float(getattr(spec.loads, "self_weight_factor", 1.0))) if include_sw_hr else 0.0
+        sw_mass_hr = sdf_solid_volume_mm3 * 1e-9 * (scale_hr ** 3) * float(mat.density_kg_m3)
+        sw_force_hr = sw_mass_hr * 9.81 * float(spec.loads.gravity_g) * dyn_hr * sw_factor_hr
+        fem_metrics["sdf_solid_volume_mm3"] = round(sdf_solid_volume_mm3, 2)
+        fem_metrics["self_weight_mass_kg"] = round(sw_mass_hr, 3)
+        fem_metrics["self_weight_force_n"] = round(sw_force_hr, 2)
+        fem_metrics["total_vertical_load_n"] = round(
+            float(fem_metrics.get("total_vertical_load_n", 0.0)) - old_sw_force_n * g_uz_hr + sw_force_hr * g_uz_hr,
+            1,
+        )
     if (is_pure_sculpt or has_explicit_stroke_skeleton(spec)) and np.any(eval_sdf_final <= 0.0):
         body_vm = vm_highres[eval_sdf_final <= 0.0]
         if len(body_vm) > 0:
@@ -4221,6 +5550,7 @@ def solve_bionic_topology(
             fem_metrics["safety_factor"] = sf_hr
             fem_metrics["stress_utilization_pct"] = round(min(999.0, 100.0 * p98_hr / design_allow_hr), 1)
             fem_metrics["strength_target_met"] = bool(sf_hr >= target_sf_hr - 0.05)
+            fem_metrics["peak_stress_ratio"] = round(float(p98_hr / design_allow_hr), 4)
     if return_principal_field:
         principal_dir_field: Optional[np.ndarray] = None
         if bool(getattr(spec.bionic, "wolff_field_align", True)) and getattr(fem_res, "principal_dirs", None) is not None:

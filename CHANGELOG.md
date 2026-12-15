@@ -2,10 +2,51 @@
 
 All notable changes to **BIOTOP / BioTop Studio** (*Stwarzarka / Stwarzanie Organiczne*) are documented in this file.
 
+## [v1.2.0] — 2026-12-15
+
+### Added & Improved
+- **Engineering Final-Body FEM (`final_check`), Real Scale & Environmental Loads:**
+  - Real-scale object FEM when `model_scale > 1` (`real_scale`), permanent gravity self-weight (`LoadCase.self_weight`), and full-scale modal mass/frequency calculation (`load_mass_factor`).
+  - Selective sliding-bearing support constraints (`FunctionalZone.fixed_dofs`, e.g. `'z'`, `'yz'`, `'xz'`) in static, thermal, and modal FEM, with rigid-body-motion detection and support-conditioning diagnostics (`support_dofs`, `support_warning`).
+  - Snow (`loads.snow_kpa`) and windward/leeward shadowed wind (`loads.wind_kpa`, `loads.wind_dir_deg`, `wind+`/`wind-` cases, `LoadCase.wind_factor`) surface loads in real object scale (`climate_loads`).
+  - Short-, dynamic-, and long-term elastic moduli (`e_mode = "short" | "dyn" | "long"`, `Material.E_dyn_mpa`, `Material.E_long_mpa`) across concrete, 3DCP, geopolymer, and GL24h timber materials.
+  - Thermal pre-strain (`temperature_uniform_k`, `alpha_per_k`) and multi-load-case governing envelope (`load_cases`) wired through REST API (`/api/final_check`), MCP (`biotopo_final_check`), and Studio UI.
+- **Architectural Statics Creators, Primitives & Geometry Audit:**
+  - Dedicated parametric creators: arch/bridge statics (`arch_statics`), funicular shell form-finding (`shell_formfinding`), and 3D force-equilibrium arboreal supports (`tree_statics`).
+  - Standalone curved `shell` and `wall` stroke primitives, exact `flat_top` passing-trunk preservation, exact `polygon` `keep_out` CAD booleans, targeted `cutout` `applies_to`, and BESO plate stress-map fenestrations (`GET/POST /api/plate_stress_map`).
+  - Independent geometry continuity & merged-stroke contact audit (`geometry_audit.py` / `POST /api/audit/geometry`) and non-overwriting project save defaults (`overwrite=False`).
+- **Composite Skin+Core FEM & Mass:**
+  - Voigt-bounded Hashin-Shtrikman effective modulus for composite cores.
+  - True two-material Hex8 voxel FEM in `final_check` (distinguishing outer skin from enclosed cavity pockets, with pure-skin fallback for `monolithic_solid` or zero-cavity geometry).
+  - Accurate combined `skin + cavity` composite mass calculation in `analyzer.py`; non-foam cores are no longer coerced into `structural_foam`.
+- **Formwork & Materials:**
+  - Single-piece open-top casting mold mode (`FormworkSettings.mode = "open_top"`).
+  - Demolding undercut area and angle audit report, plus air vents placed across all local ceiling peaks.
+  - Rheology-aware automatic widening of pour and vent ports (`auto_adjust_ports_for_flow`).
+  - Added structural casting `gypsum` material and updated `concrete.min_feature_mm` to `15.0 mm`.
+- **Architectural, Scale-Model & Print Prep:**
+  - Scale-model mode (`scale_model_mode`) with automatic nozzle-safe thickening and a 1:1 full-scale dimensions report.
+  - Exact flat-top `plate` roofs (`flat_top`) free of capsule waviness and rib blend bulge, plus distributed `surface_pressure_kpa`, `add_solid_boss=False`, and `clip_to_bounding_box`.
+  - Top-down plate Von Mises stress map (`GET/POST /api/plate_stress_map`) and stress-driven skylight fenestrations (`fenestration_max_area_pct`, `fenestration_stress_threshold_mpa`).
+  - Sampled curve/node export (`GET /api/download/skeleton_json`) and `1920×1080+` transparent single-view preview renders (`POST /api/preview_render`).
+  - 3D force-equilibrium arboreal support generator (`tree_statics` / `POST /api/architectural/tree_support`).
+  - Multi-criteria print orientation scoring (stability/tipping risk, bed contact area, `-Z` roof-down preference, and support mark placement) plus user-defined cut planes (`custom_cut_axis`, `custom_cut_offset_mm`, `custom_cut_points`) and `auto_lay_flat` with dowel pins.
+- **Solver, Optimizer & Diagnostics:**
+  - Tight active domain bounds for `plate` and `box` elements and validator warning for thin curves (`< 1.5×` voxel size).
+  - User-respected `smoothing_iterations` with thin-curve Taubin compensation and `stroke_radius_audit`, removal of the 2.8% floor on `organic_blend_radius`, exact `preserve_exact_thickness` for `solid_body` zones, and exact `flat_base_cut` with offset reporting.
+  - Mirror symmetry filtering (`optimizer.symmetry`), design vs. total achieved `volume_fraction` readout, `stress_constraint_active` flag, reliability warning for thin members (`< 3` FEM elements), and accurate `self_weight_mass_kg` computed from high-resolution SDF volume.
+- **AI Director, Web API, UI & Release Tooling:**
+  - `compute_spec_diff` structural diffs for `strokes` and `zones`, removal of unrequested `strategy_weights` injection, and full flat & nested `manual_overrides` support with `strict=true` (HTTP 422) in `POST /api/ai/refine_model`.
+  - `POST /api/preview_render` JSON body support with unknown-key `warnings`.
+  - English localization for the left panel and activity log, `412px` mobile layout/overflow fix, wall perimeters readout fix (`manufacturingCtrl.getWallPerimeters()`), FreeCAD availability indicator in the STEP export menu, dead `#assist*` JS/CSS cleanup, gypsum & GL24h PBR render profiles, and safe boundary-anchored version bump & release tag automation.
+
 ## [v1.1.1] — 2026-12-12
 
 ### UI & Workflow
 - Studio UI cleanup (index.html, CSS, studio_app.js), reworked Prompt Director, manufacturing panel additions, expanded formwork materials, and composite FEM / bionic SDF fixes.
+
+### Removed
+- Removed the legacy `#assistCard` Parameter Assistant UI card and `NOWOŚĆ` badges from the Studio UI (consolidated into **MorfoPilot AI** / Prompt Director; the `/api/ai/assistant/*` API endpoints remain available).
 
 ## [v1.1.0] — 2026-12-10
 

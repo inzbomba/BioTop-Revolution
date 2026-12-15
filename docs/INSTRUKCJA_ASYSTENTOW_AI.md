@@ -47,8 +47,9 @@ Backend raportuje rzeczywisty tryb wykonania każdego dostawcy AI poprzez pola:
 
 ### Nowe parametry bioniczne i audyt DfAM w Walidatorze oraz Krytyku
 - **`bionic.bionic_flair`** (`0.0..1.0`, domyślnie `0.55`): steruje rzeźbiarską ekspresją krzywych `OrganicStroke` oraz wytycznymi wyobraźni architektonicznej AI.
-- **`OrganicStroke.mode_hint`**: opcjonalne per-krzywa lokalne nadpisanie trybu konstrukcyjnego (np. `"solid_shell"` na siedzisku, `"geodesic_diagrid"` lub `"ribbed_monocoque"` na oparciu, `"skeletal_truss"` na nogach).
-- **`bionic.nozzle_mm`** (`0.15..2.0`, domyślnie `0.4`) oraz **audyt ścianek 3D EDT**: zarówno pre-flight `validate_bionic_spec` (`/api/ai/validate_spec`), jak i pętla Krytyka (`/api/ai/critique`, `critic_context`) weryfikują `print_report.wall_audit` (`measured_min_wall_mm`, `min_wall_target_mm`, `thin_wall_pct`, `wall_thickness_ok`, `nozzle_mm`).
+- **`OrganicStroke.mode_hint` / `flat_top` / `surface_pressure_kpa`**: opcjonalne per-krzywa lokalne nadpisanie trybu konstrukcyjnego (`mode_hint`), idealnie płaskie połacie dachowe (`flat_top`) oraz rozłożone obciążenie powierzchniowe (`surface_pressure_kpa`) bez dodawania wystających klocków sił (`FunctionalZone.add_solid_boss=false`).
+- **`bionic.scale_model_mode` / `clip_to_bounding_box` / fenestracja**: automatyczne pogrubianie makiet z raportem skali `1:1`, przycinanie do obrysu `bounding_box_mm` oraz wycinanie świetlików w płytach (`fenestration_max_area_pct`, `fenestration_stress_threshold_mpa`).
+- **`bionic.nozzle_mm`** (`0.15..2.0`, domyślnie `0.4`) oraz **audyt ścianek 3D EDT**: zarówno pre-flight `validate_bionic_spec` (`/api/ai/validate_spec`), jak i pętla Krytyka (`/api/ai/critique`, `critic_context`) weryfikują `print_report.wall_audit` (`measured_min_wall_mm`, `min_wall_target_mm`, `thin_wall_pct`, `wall_thickness_ok`, `nozzle_mm`), a walidator dodatkowo ostrzega przed krzywymi cieńszymi niż `1.5×` rozmiar woksela.
 
 ---
 
@@ -163,7 +164,7 @@ Dzięki polom `target_assistant`, `claimed_by` i `completed_by` interfejs Web UI
 
 ## 7. Konwersacyjny Asystent Parametrów (`/api/ai/assistant/*` i most Grok Bot)
 
-Oprócz projektowania pełnych brył `BionicSpec`, Web UI udostępnia rozwijanego **Asystenta parametrów (AI)** pozwalającego rozmawiać o doborze wymiarów, materiału, wzorca bionicznego, obciążeń, współczynnika bezpieczeństwa `SF` oraz jakości siatki:
+Oprócz projektowania pełnych brył `BionicSpec`, w Web UI funkcje konwersacyjnego doboru parametrów i szybkich komend 3D skonsolidowano w **MorfoPilot AI (`Ctrl+K`)** oraz **Dyrektorze Promptów** (poprzednia osobna karta `#assistCard` została usunięta z UI). Natomiast cały interfejs API Asystenta Parametrów pozostaje aktywny dla klientów zewnętrznych i mostów:
 
 - **`GET /api/ai/assistant/providers`** — zwraca uporządkowaną listę dostawców wraz z oznaczeniem kosztów/rozliczeń (`subscription` dla `claude_cli` i `grok_bridge`, `local` dla `ollama_local`, `paid_api` dla `gemini_api`/`claude_api`/`openai_api`, `offline` dla `heuristic_assistant`).
 - **`POST /api/ai/assistant/chat`** — wysyła historię rozmowy (`messages`), język (`"pl"` / `"en"`), wybranego dostawcę (`provider`, `model`, `effort`) oraz aktualny stan suwaków (`current_params`). Dla `grok_bridge` zleca zadanie przez most plikowy i zwraca `{"ok": true, "pending": true, "request_id": "..."}`. W razie niedostępności dostawcy automatycznie przechodzi na lokalny tryb `heuristic_assistant`.
@@ -180,6 +181,12 @@ Oprócz projektowania pełnych brył `BionicSpec`, Web UI udostępnia rozwijaneg
 | `GET /api/ai/exchange/manifest` | Maszynowy manifest JSON (`protocol: "biotopo.ai_exchange.v1"`, endpointy, CLI, MCP, OpenClaw skill). |
 | `GET /api/ai/exchange/bundle` | Eksport pakietu wymiany. Parametry query: `include_spec`, `render_preview`, `include_preview_base64`, `include_schema_summary`, `include_references`. |
 | `POST /api/ai/exchange/import` | Import `spec`, `patch` lub `raw_text` (wyciąga JSON nawet z odpowiedzi Markdown). Obsługuje `assistant_name`, `stop_at_stage` (`1..4`), `validate_only`, `render_preview`, `include_preview_base64`, `complete_pending_task`, `task_status`, `notes`, `critic_review`. |
+| `POST /api/import_subscription_json` | Import JSON z czatu WWW/subskrypcji (`json_text`, `stop_at_stage`, `strict=false`). **Uwaga:** domyślnie `strict=false` zapewnia zgodność wsteczną ze starszymi plikami `.biotop.json`; w zautomatyzowanych botach przekaż `"strict": true` (błąd walidacji zwróci **HTTP 422**). |
+| `POST /api/ai/refine_model` | Celowana poprawa aktywnego modelu (`refine_prompt`, `manual_overrides`, `strict=false`). `manual_overrides` akceptuje zarówno płaskie klucze, jak i zagnieżdżone ścieżki `BionicSpec`; odpowiedź zawiera `applied_manual_overrides`, `ignored_manual_overrides` oraz `diff` (w tym `stroke_changes` i `zone_changes`). Z `strict=true` nieobsługiwane klucze zwracają **HTTP 422**. |
+| `GET/POST /api/plate_stress_map` | Mapa naprężeń płyty od góry (`latest_plate_stress_top.png` + `latest_plate_stress_grid.json`) z opcją automatycznego wycinania świetlików (`cut_skylights`, `stress_threshold_mpa`, `max_area_pct`, `recalculate`). |
+| `POST /api/architectural/tree_support` | Generator 3D podpory drzewiastej w równowadze sił (`tree_statics`) pod obciążony dach wraz z audytem statyki. |
+| `GET /api/download/skeleton_json` | Eksport spróbkowanych krzywych i zgrupowanych węzłów szkieletu w formacie `biotopo.skeleton.v1` (`latest_skeleton.json`). |
+| `GET/POST /api/preview_render` | Render planszy 4 rzutów lub pojedynczego widoku HD (`1920×1080+`, `transparent_bg=true`, `view`, `azimuth_deg`, `elevation_deg`, `show_stress`); dla `POST` przyjmuje body JSON i zwraca `warnings` dla nieznanych kluczy. |
 | `POST /api/ai/exchange/task` | Wysłanie zlecenia do współdzielonej skrzynki AI (`target_assistant`: `"openclaw"`, `"antigravity"`, `"any"` itd.). |
 | `GET /api/ai/exchange/task` | Odczyt aktywnego zadania (`?claim=true&assistant=openclaw` oznacza zadanie jako `in_progress`). |
 | `POST /api/ai/exchange/task/complete` | Zamknięcie zadania w skrzynce AI (z opcjonalnym `critic_review` i `assistant_name`). |

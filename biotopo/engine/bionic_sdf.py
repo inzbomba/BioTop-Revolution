@@ -1,6 +1,7 @@
 """Biomimetic SDF Generator: High-Resolution Tight-Bounds Synthesis, Plant Morphogenesis & Precision B-Rep Finish."""
 
 from __future__ import annotations
+import json
 import re
 import time
 from pathlib import Path
@@ -10,11 +11,16 @@ from scipy.ndimage import gaussian_filter, map_coordinates
 from skimage.measure import marching_cubes
 import trimesh
 
+from biotopo.engine.bionic_advanced import (
+    _is_cellular_foam_material,
+    render_plate_stress_map_top,
+)
 from biotopo.engine.formwork import (
     apply_drain_holes_brep,
     apply_formwork_brep_finish,
     apply_formwork_shell_sdf,
     apply_universal_hollow_shell_sdf,
+    build_open_top_mold,
     build_removable_mold,
     collect_cavity_drain_points,
     compute_exact_euclidean_sdf,
@@ -30,6 +36,8 @@ from biotopo.engine.topo_solver import (
     _eval_segment_capsules,
     _grid_axes_if_regular,
     _point_hits_keepout,
+    _stroke_passes_above_flat_top,
+    _stroke_samples,
     _stroke_sdf_single,
     apply_effective_load_direction,
     bionic_solid_body_sdf,
@@ -1973,7 +1981,7 @@ def _build_sculpt_frame_sdf(
     non_pocket_cuts = [
         _stroke_sdf_single(X, Y, Z, st_c)
         for st_c in spec.strokes
-        if st_c.kind == "cutout" and not _is_pocket_cutout(st_c)
+        if st_c.kind == "cutout" and not _is_pocket_cutout(st_c) and not getattr(st_c, "applies_to", None)
     ]
 
     has_stroke_skel_f = has_explicit_stroke_skeleton(spec)
@@ -2246,7 +2254,7 @@ def _build_sculpt_skeletal_truss_sdf(
     if plate_strokes:
         plate_truss = np.maximum(all_plate_sdf, diag_sdf)
         for st_cut in spec_eff.strokes:
-            if st_cut.kind == "cutout":
+            if st_cut.kind == "cutout" and not getattr(st_cut, "applies_to", None):
                 plate_truss = np.maximum(plate_truss, -_stroke_sdf_single(X, Y, Z, st_cut))
         sdf = np.maximum(base_env, _smooth_union(frame_sdf, plate_truss, k=seam_k))
 
@@ -2325,7 +2333,7 @@ def _build_sculpt_skeletal_truss_sdf(
             for ko in keep_outs:
                 brace_safe = np.maximum(brace_safe, 2.0 - zone_sdf(X, Y, Z, ko, use_hole=False))
             for st_cut in spec_eff.strokes:
-                if st_cut.kind == "cutout":
+                if st_cut.kind == "cutout" and not getattr(st_cut, "applies_to", None):
                     brace_safe = np.maximum(brace_safe, 2.0 - _stroke_sdf_single(X, Y, Z, st_cut))
             combined = _smooth_union(sdf, brace_safe, k=seam_k * 0.85)
             sdf = _keep_connected_to_core(combined, sdf < 0.0, voxel_mm)
@@ -3247,7 +3255,7 @@ def _apply_hyper_spatial_expansion(
     safe_cut = np.full(X.shape, -1e6, dtype=np.float32)
 
     for st in spec_eff.strokes:
-        if st.kind == "cutout":
+        if st.kind == "cutout" and not getattr(st, "applies_to", None):
             d_cut = _stroke_sdf_single(X, Y, Z, st)
             safe_cut = np.maximum(safe_cut, max(voxel_mm * 1.5, 2.5) - d_cut)
     for ko in spec_eff.zones:
@@ -3258,7 +3266,10 @@ def _apply_hyper_spatial_expansion(
             safe_cut = np.maximum(safe_cut, max(voxel_mm * 1.5, 2.0) - d_hole)
 
     if getattr(spec_eff.bionic, "flat_base_cut", True):
-        safe_cut = np.maximum(safe_cut, (z_floor + voxel_mm * 0.6) - Z)
+        gz_list = get_ground_contact_zones(spec_eff)
+        zg_cut = get_ground_plane_z(spec_eff, gz_list) if gz_list else None
+        z_cut_floor = float(zg_cut) if zg_cut is not None else (float(z_floor) + min(0.12, float(voxel_mm) * 0.12))
+        safe_cut = np.maximum(safe_cut, z_cut_floor - Z)
 
     bx_min, bx_max = float(X[0, 0, 0]), float(X[-1, 0, 0])
     by_min, by_max = float(Y[0, 0, 0]), float(Y[0, -1, 0])
@@ -3416,7 +3427,7 @@ def _apply_mechanical_or_organic_sdf(
     cut_margin = max(24.0, eff_wall * 4.0, voxel_mm * 5.0)
     cut_smooth_k = min(max(1.1, float(voxel_mm) * 1.05), 2.4)
     for st_c in spec.strokes:
-        if st_c.kind == "cutout":
+        if st_c.kind == "cutout" and not getattr(st_c, "applies_to", None):
             sl_c, d_sub_c = stroke_sdf_slice(X, Y, Z, st_c, margin_mm=cut_margin, axes=axes_reg)
             cutout_cache.append((st_c, _is_pocket_cutout(st_c), sl_c, d_sub_c))
 
@@ -3928,11 +3939,23 @@ def _apply_mechanical_or_organic_sdf(
             )
 
     boss_k = max(2.2, min(shell_mm * 1.15, max(3.0, voxel_mm * 2.5)))
+    plate_sts_boss = [st for st in spec_eff.strokes if st.kind == "plate" and len(st.points) >= 1]
     for z in spec.zones:
         if z.role in ("anchor", "load"):
             # On organic_sculpt parts, only cylinder zones with a true internal bolt hole are physical bosses
             if is_sculpt and not (z.shape == "cylinder" and 0.2 < z.hole_radius < z.radius - 0.5):
                 continue
+            if z.role == "load":
+                add_boss_flag = getattr(z, "add_solid_boss", None)
+                if add_boss_flag is False:
+                    continue
+                if add_boss_flag is None and plate_sts_boss and float(getattr(z, "hole_radius", 0.0)) <= 0.0:
+                    cx_a = np.array([float(z.center[0])], dtype=np.float32)
+                    cy_a = np.array([float(z.center[1])], dtype=np.float32)
+                    cz_a = np.array([float(z.center[2])], dtype=np.float32)
+                    z_reach = max(float(z.radius), float(z.height) * 0.5, 1.0)
+                    if any(float(_stroke_sdf_single(cx_a, cy_a, cz_a, pst)[0]) <= z_reach + 1.5 for pst in plate_sts_boss):
+                        continue
             boss_sdf = zone_sdf(X, Y, Z, z, use_hole=False)
             sdf = _smooth_union(sdf, boss_sdf, k=boss_k)
 
@@ -3991,6 +4014,9 @@ def _apply_mechanical_or_organic_sdf(
             if not exact_booleans:
                 ko_sdf = zone_sdf(X, Y, Z, z, use_hole=False)
                 sdf = np.maximum(sdf, -ko_sdf)
+            elif z.shape == "polygon":
+                # Exact B-Rep polygon boolean in precision.apply_precision_cad_finish handles arbitrary polygons cleanly
+                pass
             elif z.radius > pilot_pad * 1.6 and z.height > pilot_pad * 2.5:
                 hr_pilot = max(0.25, float(z.hole_radius) - pilot_pad) if z.hole_radius > 0.2 else 0.0
                 ko_pilot = z.model_copy(
@@ -4411,6 +4437,7 @@ def _apply_internal_core_architecture(
             wolff_aligned,
             local_radius_mm=local_half_r_mm,
         )
+        eff["cavity_volume_mm3"] = float(hollow_ctx.get("cavity_volume_mm3", 0.0))
         return hollow_sdf, list(hollow_ctx.get("drain_pts", [])), eff, None
 
     core_centers = [z.center for z in work_spec.zones[:4]] or [(0.0, 0.0, 0.0)]
@@ -4619,6 +4646,478 @@ def _apply_internal_core_architecture(
     return out_sdf, drain_pts, eff, vasc_report
 
 
+def _resolve_effective_core_mode(
+    orig_core_mode: str,
+    orig_core_mix: List[str],
+    b_has_composite_core: bool,
+    b_core_fill_mat: str,
+    b_foam_fiber: float,
+    orig_avian_reinf: float,
+    orig_core_expansion: float,
+    orig_infill_pattern: str,
+    default_pattern: str,
+) -> str:
+    """Resolve effective core architecture without forcing foam modes for non-foam core materials."""
+    b_is_foam_core = b_has_composite_core and _is_cellular_foam_material(b_core_fill_mat)
+    if orig_core_mode == "hybrid_mix" or (orig_core_mode == "auto" and len(orig_core_mix) >= 2):
+        return "hybrid_mix"
+    if orig_core_mode != "auto":
+        return orig_core_mode
+    if b_is_foam_core and (b_foam_fiber > 0.05 or "fiber" in b_core_fill_mat or "cf" in b_core_fill_mat):
+        return "fiber_reinforced_foam"
+    if b_is_foam_core:
+        return "structural_foam"
+    if orig_avian_reinf >= 0.35 or (orig_core_expansion >= 0.45 and orig_infill_pattern in ("solid", "bamboo_nodes")):
+        return "avian_pneumatic"
+    return _map_pattern_to_core_mode(orig_infill_pattern if orig_infill_pattern != "solid" else default_pattern)
+
+
+def _clamp_flat_top_mesh_vertices(
+    mesh: trimesh.Trimesh,
+    spec: BionicSpec,
+    voxel_mm: float,
+) -> None:
+    """Hard-clamp post-smoothing vertices inside flat_top plate footprints down to the top plane (pkt 49)."""
+    flat_plates = [st for st in spec.strokes if st.kind == "plate" and bool(getattr(st, "flat_top", False))]
+    if not flat_plates or len(mesh.vertices) == 0:
+        return
+    verts = np.asarray(mesh.vertices, dtype=np.float64).copy()
+    band_top = max(3.0, 2.5 * float(voxel_mm))
+    pad_fp = max(2.0, 1.5 * float(voxel_mm))
+    z_up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    passing_strokes = [
+        st_p for st_p in spec.strokes
+        if _stroke_passes_above_flat_top(st_p, flat_plates)
+    ]
+    pass_keep_clear = np.zeros(len(verts), dtype=bool)
+    if passing_strokes:
+        vx = verts[:, 0].astype(np.float32)
+        vy = verts[:, 1].astype(np.float32)
+        vz = verts[:, 2].astype(np.float32)
+        pad_pass = max(2.0, 1.5 * float(voxel_mm))
+        for st_p in passing_strokes:
+            d_p = _stroke_sdf_single(vx, vy, vz, st_p)
+            pass_keep_clear |= (d_p <= pad_pass)
+    changed = False
+
+    for st in flat_plates:
+        samples = _stroke_samples(st)
+        if len(samples) < 2:
+            continue
+        fy = max(0.04, float(st.flatten_y))
+        fz = max(0.04, float(st.flatten_z))
+        w_s = getattr(st, "width_start", None)
+        w_e = getattr(st, "width_end", None)
+        t_s = getattr(st, "thickness_start", None)
+        t_e = getattr(st, "thickness_end", None)
+        pnorm = getattr(st, "plane_normal", None)
+        n_pref = None
+        if pnorm is not None:
+            nv = np.asarray(pnorm, dtype=np.float64)
+            if float(np.linalg.norm(nv)) > 1e-5:
+                n_pref = nv / float(np.linalg.norm(nv))
+
+        seg_lens = [float(np.linalg.norm(samples[i + 1][0] - samples[i][0])) for i in range(len(samples) - 1)]
+        cum_s = [0.0]
+        for sl in seg_lens:
+            cum_s.append(cum_s[-1] + sl)
+        tot_s = max(cum_s[-1], 1e-6)
+        prev_u: Optional[np.ndarray] = None
+
+        for idx in range(len(samples) - 1):
+            a = np.asarray(samples[idx][0], dtype=np.float64)
+            b = np.asarray(samples[idx + 1][0], dtype=np.float64)
+            ra, rb = float(samples[idx][1]), float(samples[idx + 1][1])
+            seg_len = seg_lens[idx]
+            if seg_len < 1e-4:
+                continue
+            t_dir = (b - a) / seg_len
+            if n_pref is not None:
+                v_proj = n_pref - float(np.dot(n_pref, t_dir)) * t_dir
+                if float(np.linalg.norm(v_proj)) > 1e-4:
+                    v_dir = v_proj / float(np.linalg.norm(v_proj))
+                    u_dir = np.cross(v_dir, t_dir)
+                    u_dir /= max(float(np.linalg.norm(u_dir)), 1e-6)
+                else:
+                    alt = np.array([1.0, 0.0, 0.0]) if abs(t_dir[2]) > 0.94 else z_up
+                    u_dir = np.cross(alt, t_dir)
+                    u_dir /= max(float(np.linalg.norm(u_dir)), 1e-6)
+                    v_dir = np.cross(t_dir, u_dir)
+                    v_dir /= max(float(np.linalg.norm(v_dir)), 1e-6)
+            else:
+                if prev_u is None:
+                    if abs(t_dir[2]) > 0.94:
+                        u_dir = np.array([1.0, 0.0, 0.0])
+                    else:
+                        u_dir = np.cross(z_up, t_dir)
+                        u_dir /= max(float(np.linalg.norm(u_dir)), 1e-6)
+                        if abs(u_dir[0]) > 0.1 and u_dir[0] < 0.0:
+                            u_dir = -u_dir
+                else:
+                    u_proj = prev_u - float(np.dot(prev_u, t_dir)) * t_dir
+                    if float(np.linalg.norm(u_proj)) > 1e-4:
+                        u_dir = u_proj / float(np.linalg.norm(u_proj))
+                    else:
+                        ref = np.array([1.0, 0.0, 0.0]) if abs(t_dir[2]) > 0.94 else z_up
+                        u_dir = np.cross(ref, t_dir)
+                        u_dir /= max(float(np.linalg.norm(u_dir)), 1e-6)
+                v_dir = np.cross(t_dir, u_dir)
+                v_dir /= max(float(np.linalg.norm(v_dir)), 1e-6)
+            prev_u = u_dir
+            v_up = v_dir if (abs(v_dir[2]) < 1e-4 or v_dir[2] >= 0.0) else -v_dir
+
+            rel = verts - a[None, :]
+            proj_t = rel @ t_dir
+            h = np.clip(proj_t / seg_len, 0.0, 1.0)
+            dt = np.maximum(-proj_t, np.maximum(proj_t - seg_len, 0.0))
+            u_abs = np.abs(rel @ u_dir)
+
+            f_glob = (cum_s[idx] + seg_len * h) / tot_s
+            r_interp = ra + (rb - ra) * h
+            if w_s is not None or w_e is not None:
+                half_w = 0.5 * (float(w_s if w_s is not None else w_e) + (float(w_e if w_e is not None else w_s) - float(w_s if w_s is not None else w_e)) * f_glob)
+            else:
+                half_w = r_interp * fy
+            if t_s is not None or t_e is not None:
+                half_t = 0.5 * (float(t_s if t_s is not None else t_e) + (float(t_e if t_e is not None else t_s) - float(t_s if t_s is not None else t_e)) * f_glob)
+            else:
+                half_t = r_interp * fz
+
+            mid = 0.5 * (a + b)
+            v_signed = (verts - mid[None, :]) @ v_up
+            d_top = v_signed - half_t
+            clamp_mask = (u_abs <= (half_w + pad_fp)) & (dt <= pad_fp) & (d_top > 0.0) & (d_top <= band_top)
+            if passing_strokes:
+                clamp_mask &= ~pass_keep_clear
+            if np.any(clamp_mask):
+                verts[clamp_mask] -= d_top[clamp_mask, None] * v_up[None, :]
+                changed = True
+
+    if changed:
+        mesh.vertices = verts
+
+
+def _measure_stroke_radius_audit(
+    mesh: trimesh.Trimesh,
+    spec: BionicSpec,
+) -> List[Dict[str, Any]]:
+    """Measure built cross-sectional stroke radii on the final mesh near stroke midpoints."""
+    if mesh is None or len(mesh.vertices) == 0 or len(mesh.faces) == 0:
+        return []
+    from scipy.spatial import cKDTree
+
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    vnorms = np.asarray(mesh.vertex_normals, dtype=np.float64)
+    fcenters = np.asarray(mesh.triangles_center, dtype=np.float64)
+    fnorms = np.asarray(mesh.face_normals, dtype=np.float64)
+    pts_surf = np.vstack([verts, fcenters])
+    norms_surf = np.vstack([vnorms, fnorms])
+    kdtree = cKDTree(pts_surf)
+    audit: List[Dict[str, Any]] = []
+
+    for st in spec.strokes:
+        if st.kind == "cutout" or not st.points:
+            continue
+        fy = max(0.04, float(st.flatten_y))
+        fz = max(0.04, float(st.flatten_z))
+        sample_pairs: List[Tuple[np.ndarray, np.ndarray]] = []
+        if st.kind == "ring":
+            p0 = np.asarray(st.points[0], dtype=np.float64)
+            R = float(st.radius_start)
+            target_r = float(st.radius_end) * min(1.0, fy, fz)
+            target_w = 2.0 * float(st.radius_end) * fy
+            target_t = 2.0 * float(st.radius_end) * fz
+            if len(st.points) >= 2:
+                n_vec = np.asarray(st.points[1], dtype=np.float64)
+                n_norm = float(np.linalg.norm(n_vec))
+                n_u = n_vec / n_norm if n_norm > 1e-5 else np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            else:
+                n_u = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            ref = np.array([1.0, 0.0, 0.0]) if abs(n_u[2]) > 0.94 else np.array([0.0, 0.0, 1.0])
+            u_ax = np.cross(ref, n_u)
+            u_ax /= max(float(np.linalg.norm(u_ax)), 1e-6)
+            v_ax = np.cross(n_u, u_ax)
+            for ang in (0.0, 0.5 * np.pi, np.pi):
+                pt = p0 + R * (np.cos(ang) * u_ax + np.sin(ang) * v_ax)
+                t_dir = -np.sin(ang) * u_ax + np.cos(ang) * v_ax
+                sample_pairs.append((pt, t_dir / max(float(np.linalg.norm(t_dir)), 1e-6)))
+        else:
+            samples = _stroke_samples(st)
+            if len(samples) < 2:
+                continue
+            pts_s = np.asarray([s[0] for s in samples], dtype=np.float64)
+            segs = np.linalg.norm(np.diff(pts_s, axis=0), axis=1)
+            cum = np.concatenate([[0.0], np.cumsum(segs)])
+            total_len = max(float(cum[-1]), 1e-6)
+            r_mid = 0.5 * (float(st.radius_start) + float(st.radius_end))
+            w_s = getattr(st, "width_start", None)
+            w_e = getattr(st, "width_end", None)
+            t_s = getattr(st, "thickness_start", None)
+            t_e = getattr(st, "thickness_end", None)
+            if w_s is not None or w_e is not None:
+                target_w = 0.5 * (float(w_s if w_s is not None else w_e) + float(w_e if w_e is not None else w_s))
+            else:
+                target_w = 2.0 * r_mid * fy
+            if t_s is not None or t_e is not None:
+                target_t = 0.5 * (float(t_s if t_s is not None else t_e) + float(t_e if t_e is not None else t_s))
+                target_r = 0.5 * min(target_w, target_t)
+            else:
+                target_t = 2.0 * r_mid * fz
+                target_r = r_mid * min(1.0, fy, fz)
+            for u_frac in (0.35, 0.50, 0.65):
+                s_len = u_frac * total_len
+                idx = int(np.clip(np.searchsorted(cum, s_len, side="right") - 1, 0, len(pts_s) - 2))
+                seg_l = max(float(segs[idx]), 1e-6)
+                alpha = float(np.clip((s_len - cum[idx]) / seg_l, 0.0, 1.0))
+                pt = pts_s[idx] * (1.0 - alpha) + pts_s[idx + 1] * alpha
+                t_vec = pts_s[idx + 1] - pts_s[idx]
+                t_norm = float(np.linalg.norm(t_vec))
+                if t_norm > 1e-6:
+                    sample_pairs.append((pt, t_vec / t_norm))
+
+        if not sample_pairs:
+            continue
+
+        slab_half = max(4.5, target_r * 0.8)
+        r_search = max(target_w * 0.75, target_r * 2.5, target_r + 6.0)
+        measured_samples: List[float] = []
+        plate_thick_samples: List[float] = []
+        plate_width_samples: List[float] = []
+        pnorm = getattr(st, "plane_normal", None)
+        n_pref = None
+        if pnorm is not None:
+            nv = np.asarray(pnorm, dtype=np.float64)
+            if float(np.linalg.norm(nv)) > 1e-5:
+                n_pref = nv / float(np.linalg.norm(nv))
+        z_up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+
+        for p_mid, t_dir in sample_pairs:
+            dv = pts_surf - p_mid[None, :]
+            ax_proj = dv @ t_dir
+            in_slab = np.abs(ax_proj) <= slab_half
+            if np.any(in_slab):
+                dv_s = dv[in_slab]
+                vn_s = norms_surf[in_slab]
+                rad_v = dv_s - np.outer(ax_proj[in_slab], t_dir)
+                rad_d = np.linalg.norm(rad_v, axis=1)
+                near = (rad_d >= 0.2) & (rad_d <= r_search)
+                if np.any(near):
+                    rad_v_n = rad_v[near]
+                    rad_d_n = rad_d[near]
+                    rad_u = rad_v_n / rad_d_n[:, None]
+                    out_dot = np.sum(vn_s[near] * rad_u, axis=1)
+                    outer = (out_dot > -0.05) if st.kind == "plate" else (out_dot > 0.2)
+                    vals = rad_d_n[outer] if np.any(outer) else rad_d_n
+                    if vals.size > 0:
+                        if st.kind == "plate":
+                            ref_n = n_pref if n_pref is not None else z_up
+                            v_proj_ax = ref_n - float(np.dot(ref_n, t_dir)) * t_dir
+                            if float(np.linalg.norm(v_proj_ax)) > 1e-4:
+                                v_ax_p = v_proj_ax / float(np.linalg.norm(v_proj_ax))
+                            else:
+                                alt = np.array([1.0, 0.0, 0.0]) if abs(t_dir[2]) > 0.94 else z_up
+                                u_tmp = np.cross(alt, t_dir)
+                                u_tmp /= max(float(np.linalg.norm(u_tmp)), 1e-6)
+                                v_ax_p = np.cross(t_dir, u_tmp)
+                            u_ax_p = np.cross(v_ax_p, t_dir)
+                            u_ax_p /= max(float(np.linalg.norm(u_ax_p)), 1e-6)
+
+                            mask_v = outer if np.any(outer) else np.ones(len(rad_v_n), dtype=bool)
+                            pts_loc = rad_v_n[mask_v]
+                            vn_loc = vn_s[near][mask_v]
+                            u_coords = pts_loc @ u_ax_p
+                            v_coords = pts_loc @ v_ax_p
+                            vn_v = vn_loc @ v_ax_p
+
+                            u_half = max(0.45 * target_w, 2.5)
+                            in_span = np.abs(u_coords) <= u_half
+                            bin_thicks: List[float] = []
+                            bin_edges = np.linspace(-u_half, u_half, 8)
+                            for bi in range(len(bin_edges) - 1):
+                                m_bin = in_span & (u_coords >= bin_edges[bi]) & (u_coords <= bin_edges[bi + 1])
+                                if int(np.count_nonzero(m_bin)) < 2:
+                                    continue
+                                vb = v_coords[m_bin]
+                                vnb = vn_v[m_bin]
+                                vp_a = vb[(vb > 0.1) & (vnb > 0.55)]
+                                vn_a = -vb[(vb < -0.1) & (vnb < -0.55)]
+                                vp = vp_a if vp_a.size > 0 else vb[vb > 0.1]
+                                vn = vn_a if vn_a.size > 0 else (-vb[vb < -0.1])
+                                if vp.size > 0 and vn.size > 0:
+                                    bin_thicks.append(float(np.median(vp) + np.median(vn)))
+
+                            if bin_thicks:
+                                # Lower quartile across lateral strips captures true plate thickness away from central ribs
+                                th_s = float(np.percentile(bin_thicks, 20))
+                                plate_thick_samples.append(th_s)
+                                measured_samples.append(0.5 * th_s)
+                            else:
+                                measured_samples.append(float(np.percentile(vals, 15)))
+                            in_midplane = np.abs(v_coords) <= max(0.7 * target_t, 2.5)
+                            u_m = u_coords[in_midplane]
+                            vn_m_u = vn_loc[in_midplane] @ u_ax_p
+                            u_pos_edge = u_m[(u_m > 0.1) & (vn_m_u > 0.5)]
+                            u_neg_edge = -u_m[(u_m < -0.1) & (vn_m_u < -0.5)]
+                            if u_pos_edge.size >= 2 and u_neg_edge.size >= 2:
+                                plate_width_samples.append(float(np.median(u_pos_edge) + np.median(u_neg_edge)))
+                            else:
+                                u_pos = u_m[u_m > 0.1]
+                                u_neg = -u_m[u_m < -0.1]
+                                if u_pos.size > 0 and u_neg.size > 0:
+                                    plate_width_samples.append(float(np.percentile(u_pos, 95) + np.percentile(u_neg, 95)))
+                        else:
+                            measured_samples.append(float(np.median(vals)))
+                        continue
+            d_kd, _idx_kd = kdtree.query(p_mid)
+            if np.isfinite(d_kd) and float(d_kd) <= r_search:
+                measured_samples.append(float(d_kd))
+            else:
+                measured_samples.append(0.0)
+
+        if measured_samples:
+            built_r = float(np.median(measured_samples))
+            delta_pct = round(100.0 * (built_r - target_r) / max(target_r, 1e-6), 1)
+            is_aniso = (
+                st.kind == "plate"
+                or max(fy / fz, fz / fy) > 2.5
+                or (target_w > 0.0 and target_t > 0.0 and max(target_w / target_t, target_t / target_w) > 2.5)
+            )
+            entry: Dict[str, Any] = {
+                "name": st.name,
+                "kind": st.kind,
+                "anisotropic": bool(is_aniso),
+                "target_radius_mm": round(target_r, 2),
+                "built_radius_mm": round(built_r, 2),
+                "delta_mm": round(built_r - target_r, 2),
+                "delta_pct": delta_pct,
+            }
+            if st.kind == "plate":
+                meas_t = float(np.median(plate_thick_samples)) if plate_thick_samples else 2.0 * built_r
+                meas_w = float(np.median(plate_width_samples)) if plate_width_samples else target_w
+                entry["target_thickness_mm"] = round(target_t, 2)
+                entry["measured_thickness_mm"] = round(meas_t, 2)
+                entry["target_width_mm"] = round(target_w, 2)
+                entry["measured_width_mm"] = round(meas_w, 2)
+            else:
+                entry["measured_thickness_mm"] = round(2.0 * built_r, 2)
+            audit.append(entry)
+    return audit
+
+
+def _build_skeleton_payload(
+    spec: BionicSpec,
+    voxel_mm: float,
+    stroke_radius_audit: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Build biotopo.skeleton.v1 JSON payload with sampled curves and clustered graph nodes."""
+    audit_map_full = {str(item["name"]): item for item in stroke_radius_audit}
+    curves: List[Dict[str, Any]] = []
+    endpoints: List[Tuple[np.ndarray, float, str]] = []
+
+    for st in spec.strokes:
+        if st.kind == "ring":
+            sampled = [(np.asarray(st.points[0], dtype=np.float32), float(st.radius_end))] if st.points else []
+        else:
+            sampled = _stroke_samples(st)
+        sampled_poly = [[round(float(p[0]), 2), round(float(p[1]), 2), round(float(p[2]), 2)] for p, _r in sampled]
+        aud_item = audit_map_full.get(st.name) or {}
+        curve_entry: Dict[str, Any] = {
+            "name": st.name,
+            "kind": st.kind,
+            "points": [[round(float(c), 2) for c in pt] for pt in st.points],
+            "sampled_polyline": sampled_poly,
+            "radius_start_mm": round(float(st.radius_start), 2),
+            "radius_end_mm": round(float(st.radius_end), 2),
+            "measured_radius_mm": aud_item.get("built_radius_mm"),
+            "measured_thickness_mm": aud_item.get("measured_thickness_mm"),
+            "delta_pct": aud_item.get("delta_pct"),
+            "flatten_y": round(float(st.flatten_y), 3),
+            "flatten_z": round(float(st.flatten_z), 3),
+            "flat_top": bool(getattr(st, "flat_top", False)),
+        }
+        if st.kind == "plate" and "measured_width_mm" in aud_item:
+            curve_entry["measured_width_mm"] = aud_item["measured_width_mm"]
+        curves.append(curve_entry)
+        if st.kind != "cutout" and st.points:
+            endpoints.append((np.asarray(st.points[0], dtype=np.float64), float(st.radius_start), st.name))
+            if st.kind != "ring" and len(st.points) >= 2:
+                endpoints.append((np.asarray(st.points[-1], dtype=np.float64), float(st.radius_end), st.name))
+
+    clusters: List[Dict[str, Any]] = []
+    for pt, rad, st_name in endpoints:
+        placed = False
+        for cl in clusters:
+            tol = max(max(rad, cl["max_r"]) * 1.5, 4.0)
+            if float(np.linalg.norm(pt - cl["sum_pt"] / cl["count"])) <= tol:
+                cl["sum_pt"] += pt
+                cl["count"] += 1
+                cl["max_r"] = max(cl["max_r"], rad)
+                if st_name not in cl["curves"]:
+                    cl["curves"].append(st_name)
+                placed = True
+                break
+        if not placed:
+            clusters.append({"sum_pt": pt.copy(), "count": 1, "max_r": rad, "curves": [st_name]})
+
+    nodes: List[Dict[str, Any]] = []
+    for idx, cl in enumerate(clusters):
+        centroid = cl["sum_pt"] / max(cl["count"], 1)
+        role = "junction" if len(cl["curves"]) >= 2 or cl["count"] >= 2 else "terminal"
+        best_dist = 1e9
+        px_a = np.array([float(centroid[0])], dtype=np.float32)
+        py_a = np.array([float(centroid[1])], dtype=np.float32)
+        pz_a = np.array([float(centroid[2])], dtype=np.float32)
+        for z in spec.zones:
+            if z.role in ("opening", "keep_out"):
+                continue
+            d_z = float(zone_sdf(px_a, py_a, pz_a, z, use_hole=False)[0])
+            reach = max(float(z.radius) * 0.6, cl["max_r"] * 1.5, 4.0)
+            if d_z <= reach and d_z < best_dist:
+                best_dist = d_z
+                role = z.role
+        nodes.append(
+            {
+                "id": f"node_{idx}",
+                "position_mm": [round(float(centroid[0]), 2), round(float(centroid[1]), 2), round(float(centroid[2]), 2)],
+                "role": role,
+                "degree": int(cl["count"]),
+                "curves": sorted(cl["curves"]),
+            }
+        )
+
+    return {
+        "schema": "biotopo.skeleton.v1",
+        "project_name": spec.project_name,
+        "model_scale": float(getattr(spec.loads, "model_scale", 1.0)),
+        "voxel_mm": round(float(voxel_mm), 3),
+        "curves": curves,
+        "nodes": nodes,
+    }
+
+
+def _compute_enclosed_cavity_volume_cm3(
+    mesh: trimesh.Trimesh,
+    hollow_ctx: Optional[Dict[str, Any]],
+    core_efficiency: Optional[Dict[str, Any]],
+    percolation_audit: Dict[str, Any],
+) -> float:
+    """Compute enclosed internal cavity volume [cm^3] from hollow context, split shell, or percolation audit."""
+    if hollow_ctx is not None and "cavity_volume_mm3" in hollow_ctx:
+        return round(max(0.0, float(hollow_ctx["cavity_volume_mm3"]) / 1000.0), 2)
+    if isinstance(core_efficiency, dict) and "cavity_volume_mm3" in core_efficiency:
+        return round(max(0.0, float(core_efficiency["cavity_volume_mm3"]) / 1000.0), 2)
+    if mesh is not None and len(mesh.faces) > 0:
+        comps = mesh.split(only_watertight=False)
+        if len(comps) > 1:
+            wt_comps = [c for c in comps if c.is_watertight]
+            if wt_comps and mesh.is_watertight:
+                c_outer = max(wt_comps, key=lambda c: abs(float(c.volume)))
+                cav_mm3 = abs(float(c_outer.volume)) - abs(float(mesh.volume))
+                if cav_mm3 > 1e-3:
+                    return round(cav_mm3 / 1000.0, 2)
+    return round(max(0.0, float(percolation_audit.get("trapped_void_volume_cm3", 0.0))), 2)
+
+
 def generate_bionic_mesh(
     spec: BionicSpec,
     output_dir: Path,
@@ -4632,6 +5131,82 @@ def generate_bionic_mesh(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     work_spec = spec.model_copy(deep=True)
+    scale_model_thickening_report: Optional[Dict[str, Any]] = None
+    if bool(getattr(work_spec.bionic, "scale_model_mode", False)):
+        sm_nozzle_mm, base_min_wall_mm = _compute_target_min_wall_mm(work_spec)
+        wp = getattr(work_spec.bionic, "wall_perimeters", None)
+        if wp is not None and getattr(work_spec.bionic, "min_wall_mm", None) is None:
+            min_wall_mm = max(base_min_wall_mm, compute_wall_from_perimeters(sm_nozzle_mm, int(wp)))
+        else:
+            min_wall_mm = base_min_wall_mm
+        model_scale = max(1.0, float(getattr(work_spec.loads, "model_scale", 1.0)))
+        thickened_items: List[Dict[str, Any]] = []
+        new_strokes: List[OrganicStroke] = []
+        for st in work_spec.strokes:
+            if st.kind == "plate":
+                fz = max(0.04, float(st.flatten_z))
+                r_min = min(float(st.radius_start), float(st.radius_end))
+                cur_thick_mm = 2.0 * r_min * fz
+                if cur_thick_mm < min_wall_mm - 1e-4:
+                    req_fz = min_wall_mm / max(2.0 * r_min, 1e-4)
+                    if req_fz <= 1.0:
+                        st = st.model_copy(update={"flatten_z": round(req_fz, 4)})
+                    else:
+                        req_r = min_wall_mm / max(2.0 * fz, 1e-4)
+                        st = st.model_copy(
+                            update={
+                                "radius_start": max(float(st.radius_start), req_r),
+                                "radius_end": max(float(st.radius_end), req_r),
+                            }
+                        )
+                    delta_model_mm = min_wall_mm - cur_thick_mm
+                    delta_full_mm = delta_model_mm * model_scale
+                    thickened_items.append(
+                        {
+                            "name": st.name,
+                            "kind": "plate",
+                            "original_thickness_mm": round(cur_thick_mm, 3),
+                            "thickened_to_mm": round(min_wall_mm, 3),
+                            "delta_model_mm": round(delta_model_mm, 3),
+                            "delta_full_scale_mm": round(delta_full_mm, 2),
+                            "delta_full_scale_m": round(delta_full_mm / 1000.0, 4),
+                        }
+                    )
+            elif st.kind == "spine":
+                r_min = min(float(st.radius_start), float(st.radius_end))
+                cur_diam_mm = 2.0 * r_min
+                if cur_diam_mm < min_wall_mm - 1e-4:
+                    target_r = min_wall_mm * 0.5
+                    st = st.model_copy(
+                        update={
+                            "radius_start": max(float(st.radius_start), target_r),
+                            "radius_end": max(float(st.radius_end), target_r),
+                        }
+                    )
+                    delta_model_mm = min_wall_mm - cur_diam_mm
+                    delta_full_mm = delta_model_mm * model_scale
+                    thickened_items.append(
+                        {
+                            "name": st.name,
+                            "kind": "spine",
+                            "original_thickness_mm": round(cur_diam_mm, 3),
+                            "thickened_to_mm": round(min_wall_mm, 3),
+                            "delta_model_mm": round(delta_model_mm, 3),
+                            "delta_full_scale_mm": round(delta_full_mm, 2),
+                            "delta_full_scale_m": round(delta_full_mm / 1000.0, 4),
+                        }
+                    )
+            new_strokes.append(st)
+        work_spec.strokes = new_strokes
+        scale_model_thickening_report = {
+            "enabled": True,
+            "model_scale": round(model_scale, 2),
+            "nozzle_mm": sm_nozzle_mm,
+            "min_wall_mm": round(min_wall_mm, 2),
+            "thickened_count": len(thickened_items),
+            "strokes": thickened_items,
+        }
+
     design_scope = str(getattr(work_spec.bionic, "design_scope", "conceptual") or "conceptual")
     print_mode = str(getattr(work_spec.bionic, "print_structure_mode", "auto") or "auto")
     orig_core_mode = str(getattr(work_spec.bionic, "internal_core_mode", "auto") or "auto")
@@ -4754,7 +5329,7 @@ def generate_bionic_mesh(
         )
     fw_cfg = getattr(work_spec.bionic, "formwork", None)
     if fw_cfg is not None and fw_cfg.enabled:
-        if fw_cfg.mode == "removable_mold":
+        if fw_cfg.mode in ("removable_mold", "open_top"):
             fw_pad = float(fw_cfg.mold_wall_mm) + 6.0
         elif fw_cfg.dimension_reference == "inner":
             fw_pad = float(fw_cfg.wall_mm) + 6.0
@@ -4783,12 +5358,13 @@ def generate_bionic_mesh(
     )
 
     is_arch = is_architectural_or_room_spec(work_spec)
+    has_room_cavs = any(z.role == "room_cavity" for z in work_spec.zones)
     arch_wall_mm = 2.4
     arch_openings: Optional[List[FunctionalZone]] = None
     arch_floor_z: Optional[float] = None
 
     sdf_extra_meta: Dict[str, Any] = {}
-    if is_arch:
+    if is_arch and (has_room_cavs or not has_explicit_stroke_skeleton(work_spec)):
         sdf, arch_wall_mm, arch_openings, arch_floor_z = _build_bionic_architecture_sdf(
             work_spec, X, Y, Z, voxel_mm, rho_fem, principal_dir_field=principal_dir_field
         )
@@ -4854,6 +5430,7 @@ def generate_bionic_mesh(
             _fen_reason = getattr(apply_bionic_fenestration, "last_reason", None)
 
     fw_ctx: Optional[Dict[str, Any]] = None
+    hollow_ctx: Optional[Dict[str, Any]] = None
     exact_sdf_for_mold: Optional[np.ndarray] = None
     drain_pts_for_brep: List[Tuple[Tuple[float, float, float], str]] = []
     effective_core_mode = orig_core_mode
@@ -4864,7 +5441,7 @@ def generate_bionic_mesh(
         effective_core_mode = "monolithic_solid"
         if fw_cfg.mode in ("stay_in_place", "peel_away"):
             sdf, fw_ctx = apply_formwork_shell_sdf(work_spec, sdf, xs, ys, zs, voxel_mm)
-        elif fw_cfg.mode == "removable_mold":
+        elif fw_cfg.mode in ("removable_mold", "open_top"):
             exact_sdf_for_mold = compute_exact_euclidean_sdf(sdf, dx, dy, dz)
     elif design_scope == "print_3d" and print_mode == "hollow_shell":
         effective_core_mode = "hollow_shell"
@@ -4890,18 +5467,17 @@ def generate_bionic_mesh(
             and orig_core_mode != "monolithic_solid"
         )
     ):
-        if orig_core_mode == "hybrid_mix" or (orig_core_mode == "auto" and len(orig_core_mix) >= 2):
-            effective_core_mode = "hybrid_mix"
-        elif orig_core_mode != "auto":
-            effective_core_mode = orig_core_mode
-        elif b_foam_fiber > 0.05 or (b_has_composite_core and ("fiber" in b_core_fill_mat or "cf" in b_core_fill_mat)):
-            effective_core_mode = "fiber_reinforced_foam"
-        elif b_has_composite_core:
-            effective_core_mode = "structural_foam"
-        elif orig_avian_reinf >= 0.35 or (orig_core_expansion >= 0.45 and orig_infill_pattern in ("solid", "bamboo_nodes")):
-            effective_core_mode = "avian_pneumatic"
-        else:
-            effective_core_mode = _map_pattern_to_core_mode(orig_infill_pattern if orig_infill_pattern != "solid" else "gyroid")
+        effective_core_mode = _resolve_effective_core_mode(
+            orig_core_mode=orig_core_mode,
+            orig_core_mix=orig_core_mix,
+            b_has_composite_core=b_has_composite_core,
+            b_core_fill_mat=b_core_fill_mat,
+            b_foam_fiber=b_foam_fiber,
+            orig_avian_reinf=orig_avian_reinf,
+            orig_core_expansion=orig_core_expansion,
+            orig_infill_pattern=orig_infill_pattern,
+            default_pattern="gyroid",
+        )
         sdf, drain_pts_for_brep, core_efficiency, core_vasc_report = _apply_internal_core_architecture(
             work_spec, sdf, xs, ys, zs, X, Y, Z, voxel_mm, extents,
             core_mode=effective_core_mode,
@@ -4926,18 +5502,17 @@ def generate_bionic_mesh(
         or b_has_composite_core
         or b_foam_fiber > 0.01
     ):
-        if orig_core_mode == "hybrid_mix" or (orig_core_mode == "auto" and len(orig_core_mix) >= 2):
-            effective_core_mode = "hybrid_mix"
-        elif orig_core_mode != "auto":
-            effective_core_mode = orig_core_mode
-        elif b_foam_fiber > 0.05 or (b_has_composite_core and ("fiber" in b_core_fill_mat or "cf" in b_core_fill_mat)):
-            effective_core_mode = "fiber_reinforced_foam"
-        elif b_has_composite_core:
-            effective_core_mode = "structural_foam"
-        elif orig_avian_reinf >= 0.35 or (orig_core_expansion >= 0.45 and orig_infill_pattern in ("solid", "bamboo_nodes")):
-            effective_core_mode = "avian_pneumatic"
-        else:
-            effective_core_mode = _map_pattern_to_core_mode(orig_infill_pattern if orig_infill_pattern != "solid" else "trabecular_bone")
+        effective_core_mode = _resolve_effective_core_mode(
+            orig_core_mode=orig_core_mode,
+            orig_core_mix=orig_core_mix,
+            b_has_composite_core=b_has_composite_core,
+            b_core_fill_mat=b_core_fill_mat,
+            b_foam_fiber=b_foam_fiber,
+            orig_avian_reinf=orig_avian_reinf,
+            orig_core_expansion=orig_core_expansion,
+            orig_infill_pattern=orig_infill_pattern,
+            default_pattern="trabecular_bone",
+        )
         sdf, _concept_drain_pts, core_efficiency, core_vasc_report = _apply_internal_core_architecture(
             work_spec, sdf, xs, ys, zs, X, Y, Z, voxel_mm, extents,
             core_mode=effective_core_mode,
@@ -4975,6 +5550,18 @@ def generate_bionic_mesh(
             design_scope,
             bool(getattr(work_spec.bionic, "wolff_field_align", True)),
         )
+
+    if bool(getattr(work_spec.bionic, "clip_to_bounding_box", False)):
+        bx_c, by_c, bz_c = [max(float(v), 1.0) for v in work_spec.bounding_box_mm]
+        hx_c, hy_c, hz_c = 0.5 * bx_c, 0.5 * by_c, 0.5 * bz_c
+        bbox_sdf = np.maximum.reduce(
+            [
+                np.abs(X) - np.float32(hx_c),
+                np.abs(Y) - np.float32(hy_c),
+                np.abs(Z) - np.float32(hz_c),
+            ]
+        ).astype(np.float32)
+        sdf = np.maximum(sdf, bbox_sdf).astype(np.float32)
 
     # Free heavy coordinate & intermediate SDF arrays before Marching Cubes
     tensegrity_report: Optional[Dict[str, Any]] = None
@@ -5019,6 +5606,7 @@ def generate_bionic_mesh(
     active_modes_mesh = resolve_active_construction_modes(work_spec)
     open_modes = ("openwork_lattice", "skeletal_truss", "double_skin", "hyper_spatial", "graded_cellular", "geodesic_diagrid", "tension_membrane")
     has_open_mode = any(m in open_modes for m in active_modes_mesh)
+    dropped_islands_warning: Optional[str] = None
     mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=True)
     if len(mesh.faces) > 0:
         comps = mesh.split(only_watertight=False)
@@ -5030,42 +5618,65 @@ def generate_bionic_mesh(
             else:
                 keep_thresh = min(600, max(64, int(0.005 * main_faces)))
             kept = [c for c in comps if len(c.faces) >= keep_thresh]
+            dropped = [c for c in comps if len(c.faces) < keep_thresh]
+            if dropped:
+                tot_faces = max(sum(len(c.faces) for c in comps), 1)
+                drop_faces = sum(len(c.faces) for c in dropped)
+                if all(c.is_watertight for c in comps):
+                    tot_v = sum(max(0.0, float(c.volume)) for c in comps)
+                    drop_v = sum(max(0.0, float(c.volume)) for c in dropped)
+                    drop_frac = (drop_v / tot_v) if tot_v > 1e-6 else (drop_faces / tot_faces)
+                else:
+                    drop_frac = drop_faces / tot_faces
+                if drop_frac > 0.005:
+                    has_cutouts = any(st.kind == "cutout" for st in work_spec.strokes)
+                    hint = " — sprawdź zasięg cutout (applies_to)." if has_cutouts else "."
+                    dropped_islands_warning = (
+                        f"Po wycięciu/marching cubes usunięto {len(dropped)} mniejszych brył o łącznym udziale "
+                        f"{100.0 * drop_frac:.1f}% (> 0.5%){hint}"
+                    )
             mesh = trimesh.util.concatenate(kept) if len(kept) > 1 else comps[0]
 
-    pat_name = work_spec.bionic.bio_pattern
-    base_smooth = int(work_spec.bionic.smoothing_iterations)
-    if work_spec.bionic.archetype == "organic_sculpt":
-        if float(getattr(work_spec.bionic, "hollow_wall_mm", 0.0)) > 0.05:
-            smooth_iters = min(6, max(4, base_smooth)) if base_smooth > 0 else 0
-        elif has_open_mode:
-            smooth_iters = min(5, max(3, base_smooth // 2)) if base_smooth > 0 else 0
-        else:
-            smooth_iters = min(8, max(4, base_smooth)) if base_smooth > 0 else 0
-    elif pat_name != "solid" or len(getattr(work_spec.bionic, "bio_patterns_mix", []) or []) >= 2:
-        if has_open_mode and pat_name in ("gyroid", "schwarz_p", "schwarz_d", "spinodoid", "auxetic", "trabecular_bone", "voronoi_truss", "auto_supreme", "hybrid_mix"):
-            smooth_iters = min(7, max(4, base_smooth // 2)) if base_smooth > 0 else 0
-        elif pat_name in ("plant_venation", "arboreal_canopy", "bamboo_nodes", "honeycomb_diatom", "nautilus_spiral", "euplectella_glass", "bouligand_helicoid"):
-            smooth_iters = min(3, max(1, base_smooth // 3)) if base_smooth > 0 else 0
-        else:
-            smooth_iters = min(4, max(2, base_smooth // 2)) if base_smooth > 0 else 0
-    elif has_open_mode:
-        smooth_iters = min(12, max(5, base_smooth)) if base_smooth > 0 else 0
-    else:
-        smooth_iters = min(14, max(5, base_smooth)) if base_smooth > 0 else 0
+    base_smooth = int(getattr(work_spec.bionic, "smoothing_iterations", 0) or 0)
+    smooth_iters = int(np.clip(base_smooth, 0, 20))
+    exact_sb_zones = [
+        z for z in work_spec.zones
+        if z.role == "solid_body" and bool(getattr(z, "preserve_exact_thickness", False))
+    ]
     if len(mesh.vertices) > 20 and smooth_iters > 0:
         has_gc = bool(get_ground_contact_zones(work_spec)) or bool(getattr(work_spec.bionic, "flat_base_cut", False))
-        orig_verts = mesh.vertices.copy() if has_gc else None
+        need_protect = has_gc or bool(exact_sb_zones)
+        orig_verts = mesh.vertices.copy() if need_protect else None
         trimesh.smoothing.filter_taubin(mesh, lamb=0.5, nu=-0.52, iterations=smooth_iters)
-        if has_gc and orig_verts is not None and len(orig_verts) == len(mesh.vertices):
-            z_mc_min = float(orig_verts[:, 2].min())
-            dz_sole = orig_verts[:, 2] - z_mc_min
-            band = max(float(voxel_mm) * 1.8, 2.2)
-            w_keep = np.clip(
-                1.0 - np.maximum(0.0, dz_sole - max(float(voxel_mm) * 0.55, 0.5)) / max(band, 1e-3),
-                0.0,
-                1.0,
-            )[:, None]
-            mesh.vertices = (w_keep * orig_verts + (1.0 - w_keep) * np.asarray(mesh.vertices)).astype(orig_verts.dtype)
+        if need_protect and orig_verts is not None and len(orig_verts) == len(mesh.vertices):
+            w_keep = np.zeros(len(orig_verts), dtype=np.float64)
+            if has_gc:
+                z_mc_min = float(orig_verts[:, 2].min())
+                dz_sole = orig_verts[:, 2] - z_mc_min
+                band = max(float(voxel_mm) * 1.8, 2.2)
+                w_gc = np.clip(
+                    1.0 - np.maximum(0.0, dz_sole - max(float(voxel_mm) * 0.55, 0.5)) / max(band, 1e-3),
+                    0.0,
+                    1.0,
+                )
+                w_keep = np.maximum(w_keep, w_gc)
+            if exact_sb_zones:
+                vx0 = orig_verts[:, 0].astype(np.float32)
+                vy0 = orig_verts[:, 1].astype(np.float32)
+                vz0 = orig_verts[:, 2].astype(np.float32)
+                sb_band = max(float(voxel_mm) * 1.5, 1.8)
+                for sbz in exact_sb_zones:
+                    d_sbz = np.abs(zone_sdf(vx0, vy0, vz0, sbz, use_hole=False))
+                    w_sb = np.clip(
+                        1.0 - np.maximum(0.0, d_sbz - float(voxel_mm) * 0.6) / max(sb_band, 1e-3),
+                        0.0,
+                        1.0,
+                    )
+                    w_keep = np.maximum(w_keep, w_sb)
+            w_keep_col = w_keep[:, None]
+            mesh.vertices = (w_keep_col * orig_verts + (1.0 - w_keep_col) * np.asarray(mesh.vertices)).astype(orig_verts.dtype)
+
+    _clamp_flat_top_mesh_vertices(mesh, work_spec, voxel_mm)
 
     # Exact CAD Precision Boolean Interfaces (bolt holes, arches, flat foundation, keep-outs)
     mesh, cad_stats = apply_precision_cad_finish(
@@ -5119,16 +5730,27 @@ def generate_bionic_mesh(
                 min_cavity_span_mm=fw_ctx.get("min_cavity_span_mm"),
                 extra_warnings=fw_brep.get("brep_warnings"),
             )
-        elif fw_cfg.mode == "removable_mold" and exact_sdf_for_mold is not None:
-            mesh, fw_mold = build_removable_mold(
-                mesh, exact_sdf_for_mold, xs, ys, zs, work_spec, output_dir
-            )
+        elif fw_cfg.mode in ("removable_mold", "open_top") and exact_sdf_for_mold is not None:
+            part_mesh_for_mold = mesh
+            if fw_cfg.mode == "open_top":
+                mesh, fw_mold = build_open_top_mold(
+                    part_mesh_for_mold, exact_sdf_for_mold, xs, ys, zs, work_spec, output_dir
+                )
+            else:
+                mesh, fw_mold = build_removable_mold(
+                    part_mesh_for_mold, exact_sdf_for_mold, xs, ys, zs, work_spec, output_dir
+                )
             del exact_sdf_for_mold
+            if not isinstance(getattr(mesh, "metadata", None), dict):
+                mesh.metadata = {}
+            if mesh.metadata.get("cast_part_mesh") is None:
+                mesh.metadata["cast_part_mesh"] = part_mesh_for_mold
             part_h = (
-                float(mesh.bounds[1, 2] - mesh.bounds[0, 2])
-                if len(mesh.vertices) > 0
+                float(part_mesh_for_mold.bounds[1, 2] - part_mesh_for_mold.bounds[0, 2])
+                if len(part_mesh_for_mold.vertices) > 0
                 else float(work_spec.bounding_box_mm[2])
             )
+            demold_rep = fw_mold.get("demolding_report")
             formwork_report = compute_formwork_engineering_report(
                 spec=work_spec,
                 shell_volume_mm3=float(fw_mold.get("mold_volume_mm3", 0.0)),
@@ -5138,9 +5760,11 @@ def generate_bionic_mesh(
                 pour_ports_count=int(fw_mold.get("pour_ports_count", 0)),
                 vents_count=int(fw_mold.get("vents_count", 0)),
                 rebar_channels_count=0,
-                mold_parts_count=int(fw_mold.get("mold_parts_count", 2)),
+                mold_parts_count=int(fw_mold.get("mold_parts_count", 1 if fw_cfg.mode == "open_top" else 2)),
                 mold_zip_available=bool(fw_mold.get("mold_zip_available", False)),
                 extra_warnings=fw_mold.get("brep_warnings"),
+                extra_report_fields=({"demolding_report": demold_rep} if demold_rep is not None else None),
+                undercut_report=demold_rep,
             )
 
     # Map high-res FEM Von Mises stress onto final post-CAD vertices
@@ -5237,6 +5861,33 @@ def generate_bionic_mesh(
     )
     stress_mesh.export(str(latest_stress_ply))
 
+    audit_mesh = (
+        mesh.metadata.get("cast_part_mesh")
+        if isinstance(getattr(mesh, "metadata", None), dict) and mesh.metadata.get("cast_part_mesh") is not None
+        else mesh
+    )
+    stroke_radius_audit = _measure_stroke_radius_audit(audit_mesh, work_spec)
+    skeleton_payload = _build_skeleton_payload(work_spec, voxel_mm, stroke_radius_audit)
+    latest_skeleton_path = output_dir / "latest_skeleton.json"
+    proj_skeleton_path = output_dir / f"{safe_proj}_skeleton.json"
+    skeleton_json_txt = json.dumps(skeleton_payload, indent=2, ensure_ascii=False)
+    latest_skeleton_path.write_text(skeleton_json_txt, encoding="utf-8")
+    proj_skeleton_path.write_text(skeleton_json_txt, encoding="utf-8")
+
+    plate_stress_map: Optional[Dict[str, Any]] = None
+    if any(st.kind == "plate" for st in work_spec.strokes) and len(v_stress) > 0:
+        plate_stress_map = render_plate_stress_map_top(
+            work_spec,
+            mesh,
+            v_stress,
+            output_dir,
+            stress_threshold_mpa=getattr(work_spec.bionic, "fenestration_stress_threshold_mpa", None),
+        )
+
+    enclosed_cavity_volume_cm3 = _compute_enclosed_cavity_volume_cm3(
+        mesh, hollow_ctx, core_efficiency, percolation_audit
+    )
+
     elapsed_s = round(time.perf_counter() - t0, 2)
     if len(mesh.faces) > 0:
         raw_comps = mesh.split(only_watertight=False)
@@ -5277,7 +5928,12 @@ def generate_bionic_mesh(
         "percolation_audit": percolation_audit,
         "trapped_pocket_count": percolation_audit["trapped_pocket_count"],
         "trapped_void_volume_cm3": percolation_audit["trapped_void_volume_cm3"],
+        "enclosed_cavity_volume_cm3": enclosed_cavity_volume_cm3,
         "void_percolating": percolation_audit["void_percolating"],
+        "stroke_radius_audit": stroke_radius_audit,
+        "skeleton_file": str(proj_skeleton_path),
+        **({"scale_model_thickening_report": scale_model_thickening_report} if scale_model_thickening_report is not None else {}),
+        **({"plate_stress_map": plate_stress_map} if plate_stress_map is not None else {}),
         "bio_pattern": spec.bionic.bio_pattern,
         "bio_patterns_mix": list(getattr(spec.bionic, "bio_patterns_mix", []) or []),
         "connected_components": int(conn_comps),
@@ -5312,4 +5968,43 @@ def generate_bionic_mesh(
         **cad_stats,
         **fem_metrics,
     }
+    if len(mesh.vertices) > 0 and len(mesh.faces) > 0:
+        ext_vals = [float(v) for v in mesh.extents]
+        bbox_vals = [max(1.0, float(v)) for v in spec.bounding_box_mm]
+        excess_pct = [
+            round(max(0.0, (ext_vals[i] - bbox_vals[i]) / bbox_vals[i] * 100.0), 1)
+            for i in range(3)
+        ]
+        if any(p > 1.0 for p in excess_pct):
+            solver_meta["bbox_exceeded"] = True
+            solver_meta["bbox_excess_pct"] = excess_pct
+            warns = list(solver_meta.get("warnings") or [])
+            warns.append(
+                f"Wynikowa bryła ({ext_vals[0]:.1f}×{ext_vals[1]:.1f}×{ext_vals[2]:.1f} mm) przekracza zadaną kopertę "
+                f"bounding_box_mm ({bbox_vals[0]:.1f}×{bbox_vals[1]:.1f}×{bbox_vals[2]:.1f} mm) o [{excess_pct[0]}%, {excess_pct[1]}%, {excess_pct[2]}%]. "
+                f"Ustaw bionic.clip_to_bounding_box=true, jeśli gabaryt jest twardym limitem."
+            )
+            solver_meta["warnings"] = warns
+        else:
+            solver_meta["bbox_exceeded"] = False
+            solver_meta["bbox_excess_pct"] = [0.0, 0.0, 0.0]
+
+    extra_phase2_warns: List[str] = []
+    if dropped_islands_warning:
+        extra_phase2_warns.append(dropped_islands_warning)
+    deviating_strokes = [
+        f"{a['name']} ({a['delta_pct']:+.1f}%)"
+        for a in stroke_radius_audit
+        if a.get("kind") in ("spine", "ring")
+        and not bool(a.get("anisotropic", False))
+        and abs(float(a.get("delta_pct", 0.0) or 0.0)) > 10.0
+    ]
+    if deviating_strokes:
+        extra_phase2_warns.append(
+            f"Odchyłka promienia/grubości > 10% względem zadanego wymiaru: {', '.join(deviating_strokes[:6])}."
+        )
+    if extra_phase2_warns:
+        warns = list(solver_meta.get("warnings") or [])
+        warns.extend(extra_phase2_warns)
+        solver_meta["warnings"] = warns
     return mesh, solver_meta

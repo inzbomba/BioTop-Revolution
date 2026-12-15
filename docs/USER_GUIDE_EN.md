@@ -162,15 +162,15 @@ The interface is organized into **5 main areas**:
 - **Auto-select FEM method by character**: automatically pairs the topology optimizer with the chosen bionic pattern and form.
 - **Post-Factum Rebuild**: **`🔄 Rebuild Current Model in This Character`** recomputes the existing geometry in the newly selected pattern without rewriting your prompt.
 
-### 💬 Parameter Assistant (AI) — Conversational Parameter Tuning
-The collapsible **`💬 Parameter Assistant (AI)`** card in **✨ AI Designer** provides an interactive chat that tunes technical parameters of the active design without hunting for individual sliders:
+### 💬 MorfoPilot AI & Conversational Parameter Tuning
+The legacy standalone Parameter Assistant card in **✨ AI Designer** has been consolidated into **🧬 MorfoPilot AI** (available via the **Prompt Director / MorfoPilot Spotlight** bar, the **`🧬 MorfoPilot AI (Ctrl+K)`** button in the header, and the FEM/DfAM diagnostics buttons), while the underlying `/api/ai/assistant/*` API endpoints remain fully available:
 - **Tunable parameters:** `bounding_box_mm`, `material`, `bio_pattern`, `construction_mode`, `spatial_freedom`, `bionic_flair`, `optimizer_method`, `target_safety_factor`, `gravity_g`, `dynamic_factor`, `force_n`, `live_load_mass_kg`, `snow_kpa`, `wind_kpa`, `wind_dir_deg`, `primary_load_dir`, `volume_fraction`, `cortical_shell_mm`, `trabecular_porosity`, `trabecular_scale_mm`, `mesh_quality`, `nozzle_mm`, and `flat_base_cut`.
 - **Supported providers & billing tiers:**
   - `💳 Claude Code CLI (Subscription)` (`claude_cli`, default) — uses your local Claude Code CLI,
   - `🖥️ Local Ollama ($0 / Offline)` (`ollama_local`) — runs locally at zero API cost,
   - `💲 Google Gemini API`, `💲 Claude Anthropic API`, `💲 OpenAI API` — paid token-based APIs,
   - `⚡ Offline Assistant (Rules / Regex)` (`heuristic_assistant`) — deterministic instant fallback with zero network or external model requirements.
-- **Quick replies & applying changes:** The assistant can present clickable quick-reply chips and propose a parameter patch — clicking **`✅ Apply parameters`** updates the Studio UI controls directly.
+- **Quick replies & applying changes:** MorfoPilot AI can present clickable quick-reply chips, execute 3D scene commands, inspect Viewport screenshots via Vision AI, and propose parameter patches — clicking **`✅ Apply parameters`** updates the Studio UI controls directly.
 
 ### Describe What You Want to Design (AI Engine)
 - **AI Engine:**
@@ -223,8 +223,8 @@ Beyond built-in engines, you can connect BIOTOP to external agents (such as **Op
 
 ## 5. Tab 2: 🌍 Material & Loads
 
-### Database of 13 Structural and 3D-Printing Materials
-Selecting a material updates Young's modulus `E`, density, yield strength `yield`, interlayer anisotropy `z_strength_factor`, minimum feature size, and estimated cost:
+### Database of Structural, Casting, and 3D-Printing Materials
+Selecting a material updates Young's modulus `E`, density, yield/tensile strength, interlayer anisotropy `z_strength_factor`, minimum feature size, and estimated cost (including structural polymers, metals, concretes, casting **gypsum**, and structural/reinforced foams):
 
 | ID | Material | Process | E [MPa] | Strength [MPa] | Min. Feature [mm] |
 | :--- | :--- | :--- | ---: | ---: | ---: |
@@ -239,6 +239,9 @@ Selecting a material updates Young's modulus `E`, density, yield strength `yield
 | `ti64` | Titanium Ti6Al4V | DMLS | 110,000 | 880 | 0.5 |
 | `ss316l` | Stainless Steel 316L | DMLS | 193,000 | 470 | 0.5 |
 | `concrete_3dp` | 3D-Printed Concrete | 3DCP | 30,000 | 3.0 *(tensile)* | 40.0 |
+| `concrete` | Structural Concrete C30/37 | Formwork / Cast | 33,000 | 3.0 *(tensile)* | 15.0 |
+| `reinforced_concrete` | Reinforced Concrete (C35/45 + B500) | Formwork / Precast | 36,000 | 25.0 | 35.0 |
+| `gypsum` | Structural / Alpha Casting Gypsum | Formwork / Cast | 8,500 | 4.5 *(tensile)* | 6.0 |
 | `geopolymer` | Geopolymer / Stabilized Clay | 3DCP | 12,000 | 1.5 *(tensile)* | 40.0 |
 | `wood_composite` | Wood Composite (WPC) | FDM-LFAM | 4,000 | 25 | 6.0 |
 
@@ -261,13 +264,19 @@ Selecting a material updates Young's modulus `E`, density, yield strength `yield
   - `stress_constrained` — Von Mises stress-constrained optimization (`≤ σ_allow`).
   - `bone_remodeling` — Wolff's Law (bone remodeling driven by strain energy density).
   - `sko_tree` — Mattheck's SKO method (biological tree-like growth).
-- **Target strength (`min. SF`):** `1.0–6.0×` slider (live display of allowable stress `σ_allow`).
+- **Target strength (`min. SF`):** `1.0–6.0×` slider (live display of allowable stress `σ_allow` and active **`stress_constraint_active`** status when stress-constrained SIMP/SKO capping is engaged).
+- **Optimizer Mirror Symmetry (`optimizer.symmetry`):** optionally enforces mirror symmetry on density and sensitivity fields across one or more axes (e.g., `["x"]`, `["y"]`, `["z"]`) during FEM optimization so symmetric brackets, canopies, or hubs evolve strictly balanced load paths.
+- **Two-Material Skin+Core Voxel FEM & Composite Mass (`final_check`):**
+  - When a separate `core_fill_material` (e.g., structural PU foam, syntactic foam, or cast composite core) is paired with an outer structural skin, the **Final-Body Check (`final_check`)** runs a connected-component flood fill on the finished voxel body to separate the **continuous outer skin** (`skin_elements`) from **enclosed core pockets** (`core_elements`, `enclosed_cavity_volume_cm3`), assigning distinct Young's modulus, allowable stress, and density (scaled by `foam_fiber_reinforcement`) to each region (`composite_fem_mode = "two_material_skin_core"`).
+  - If `internal_core_mode == "monolithic_solid"` or zero enclosed cavities exist, `final_check` cleanly falls back to pure-skin FEM (`skin_only_no_cavities`) using the primary skin material properties.
+  - Non-foam core materials and solid/cast pockets retain their intended solid/cast pocket architecture rather than forcing `structural_foam`.
 - **Bionic geometry parameters (synchronized with Tab 1):**
   - *Construction Type* (12 modes + **`☑️ Mix structural forms`** checkboxes), *3D Spatial Freedom* (`0%–100%`), and *Bionic Expression / AI Flair* (`0%–100%`, `rngBionicFlair`).
   - *Target Volume Fraction* (`0.14–0.75` on slider; schema allows `0.05–0.9`).
   - *Shell / Strut Thickness* (`0.8–5.0 mm` on slider).
   - *Relief Depth / Porosity* (`0–75%`).
   - *Cell / Rib Spacing* (`4.5–18.0 mm`).
+  - *Bounding Box Hard Clip (`clip_to_bounding_box`)* — clips the final SDF geometry strictly to `bounding_box_mm`.
 - **Mesh Quality (Stage 3):**
   - `draft` — `⚡ Draft / Fast (380k voxels)`
   - `standard` — `⚖️ Standard (1.1M voxels)`
@@ -276,8 +285,10 @@ Selecting a material updates Young's modulus `E`, density, yield strength `yield
 - **Hardware Profile:** `Fast Preview`, `Optimal RTX 3060 / 26GB RAM`, `HD Workstation`.
 - **Exact B-Rep CAD Booleans (`manifold3d`)** — crisp bolt holes, sockets, and flat datum faces.
 - **Flat 3D-Print Base (`Z = Zmin`)** — trims the bottom for flat bed adhesion.
-- **🧪 Formwork & Casting Shells (`Formwork`)** — switches from a solid print to a **pourable formwork shell or 2-part casting mold** for liquid/composite fills:
-  - **Modes (`mode`):** `stay_in_place` (permanent outer composite skin), `peel_away` (sacrificial shell with external V-groove break-away seam), and `removable_mold` (2-part split mold with alignment keys and `.ZIP` export).
+- **🧪 Formwork & Casting Shells (`Formwork`)** — switches from a solid print to a **pourable formwork shell or casting mold** for liquid/composite fills:
+  - **Modes (`mode`):** `stay_in_place` (permanent outer composite skin), `peel_away` (sacrificial shell with external V-groove break-away seam), `removable_mold` (2-part split mold with alignment keys and `.ZIP` export), and **`open_top`** (single-piece open-top casting mold exporting `open_top_mold.stl` inside the `.ZIP` bundle).
+  - **Demolding Undercut & Draft Report:** automatically analyzes surface normals against the mold pull direction (`pour_axis` or split parting normal), reporting **`undercut_area_cm2`**, **`undercut_pct`**, **`max_undercut_angle_deg`**, **`required_draft_deg`**, and a clear demolding verdict (reusable mold vs required draft angle vs sacrificial/lost mold).
+  - **Rheology-Safe Port Sizing (`auto_adjust_ports_for_flow`):** enabled by default; automatically widens pour sprues and air bleed vents to the fill material's rheology minimum whenever `flowability_ok` would otherwise fail.
   - **10 fill materials (`fill_material`):** rigid/structural PU foams (modeling 60–120 kPa foaming pressure), 2K epoxy/PU/polyester resins, SCC concrete / UHPC 140 MPa / geopolymer, polymer gypsum (Jesmonite), and Shore 40A silicone.
   - **9 reinforcement options (`reinforcement` + `reinforcement_pct`):** chopped carbon, glass, basalt, aramid (Kevlar), and steel microfibers, plus continuous CFRP / GFRP / B500 steel rods (automatically cutting through-channels along primary load paths).
   - **Ports & stiffening:** selectable pour direction (`+Z..-Y`), conical pour funnel collar, air bleed vents at high pockets, internal grip/anti-bulge ties, and composite FEM coupling.
@@ -339,14 +350,16 @@ Alongside gradient-based optimization and SGLD perturbations, the **Genetic Algo
 
 1. **Program Activity (Live):** current job status, recent messages, and event log.
 2. **3D FEM Strength:**
-   - **`SF = ...`** badge (green when target safety factor is met).
+   - **`SF = ...`** badge (green when target safety factor is met), **`stress_constraint_active`** status, and accurate structural self-weight (**`self_weight_mass_kg`** & self-weight force `[N]`).
    - Cards: **Von Mises Stress [MPa]**, **Material Allowable [MPa]**, **Max Deflection [mm]**, **Strain Energy [mJ]**.
+   - **Design vs. Passive Volume Fraction:** distinguishes achieved density in the optimizable design domain (`volume_fraction_design_achieved`) from total volume fraction including passive solid mounts (`volume_fraction_total_achieved` and `passive_solid_fraction`).
+   - **Thin-Member Coarse-FEM Reliability Warning:** if struts or plates span fewer than **`3` FEM elements** across thickness (`min_member_thickness_mm < 3 × elem_mm`), Studio warns that coarse-grid `SF` is optimistic and recommends running **`final_check`** (Final-Body Check).
    - FEM grid resolution, iteration count, STL triangle count, and compute time.
    - **🦶 Ground Contact** section (shown for furniture and objects with `ground_contact` zones): contact area, peak pressure, load balance across feet, and uplift warning if any.
 3. **3D Printing (DfAM):**
    - **`Manifold OK`** badge (`is_watertight == true` indicates a watertight mesh ready for slicing).
-   - Mass reduction vs. solid envelope, part mass [g], volume [cm³], estimated material cost [PLN].
-   - Recommended bed orientation, critical overhang percentage, support requirement notice, and estimated print time.
+   - Mass reduction vs. solid envelope, part mass [g] (**composite skin + enclosed cavity core mass** and cost when `core_fill_material` is active and not `monolithic_solid`), volume [cm³], estimated material cost [PLN].
+   - **Multi-Criteria Print Orientation:** evaluates 6 orientations (`Z Standard`, **`Z (Upside-Down -Z)`**, `+Y`, `-Y`, `+X`, `-X`) using overhang area %, estimated support volume [cm³], Z height, **tipping/stability ratio** (`height_mm / base_min_span_mm`, penalized above `3.5`), and **bed contact area** (`bed_contact_area_mm2`), and reports exact **support mark locations** (`support_marks_location`).
    - **3D Voxel EDT Wall Thickness Audit (`Walls (Nozzle):`):** direct 3D Euclidean Distance Transform (`distance_transform_edt`) measurement of minimum medial wall/strut thickness (5th percentile, median, and `thin_wall_pct %`) on the voxel field before Marching Cubes, checked against the selected FDM nozzle and material threshold (also fed into the AI Critic).
 4. **Print Bed & Splitting (Stage 4):**
    - 7 built-in printer profiles:
@@ -357,7 +370,10 @@ Alongside gradient-based optimization and SGLD perturbations, the **Genetic Algo
      - plus **`Custom bed size...`** (manual `Bed X / Y / Z`).
    - **FDM Nozzle Selector (`nozzle_mm`):** `0.25`, `0.40`, `0.60`, `0.80 mm` — sets the hard DfAM minimum wall-thickness audit target.
    - **Automatic Bed Fit & Rotation:** tests Z-axis rotation from `0°` to `90°` (including diagonal placement such as **`Fits (rot 45°)`**) as well as 90° X/Y lay-flat orientations + Z rotation, and rotates the 3D printer bed wireframe (**`🖨️ 3D Bed`**) in the viewport to match the recommended placement.
-   - **Bionic 3D Print Splitter (`manifold3d`):** when the model exceeds the build plate, configure:
+   - **Bionic & User-Defined Plane Splitter (`manifold3d`):** split parts automatically when exceeding the bed, **or force a custom plane split even when the part already fits on the build plate** using:
+     - **Axis + Offset Cut (`custom_cut_axis` + `custom_cut_offset_mm`):** slice along `X`, `Y`, or `Z` at a chosen millimeter offset.
+     - **3-Point Arbitrary Plane (`custom_cut_points`):** define any tilted cut plane using three 3D coordinates `[[x1,y1,z1], [x2,y2,z2], [x3,y3,z3]]`.
+     - **Auto Lay-Flat (`auto_lay_flat`):** automatically orients split halves flat on their cut face for support-free printing.
      - **Split seam style (`split_style`) — 5 options:**
        - `bio_wave_2d` (**default** — `🌊 Bionic Wave 2D`: support-free 2.5D wave keeping build-plate contact 100% flat),
        - `organic_dovetail` (`🧩 Organic Dovetail`: rounded sliding interlock lobes without sharp stress risers),
@@ -368,7 +384,7 @@ Alongside gradient-based optimization and SGLD perturbations, the **Genetic Algo
      - **`🎯 Avoid FEM stress peaks (Stress-Guided Cut)`** (`stress_guided`, enabled by default): scans a bed-safe `±16%` window around each nominal cut plane using Von Mises stress from `latest_stress.ply` so seams avoid high-stress zones.
      - **`Dowel pin sockets Ø4.2 mm on split`:** uses 2D cross-section EDT to place `Ø4.2 mm` alignment sockets for standard 4 mm rods/filament.
    - Click **`✂️ Split to Fit Bed (Stage 4)`**, then use **`📦 Download Split Parts (.ZIP)`** or individual part STL links.
-5. **🧪 Formwork & Dosing (when Formwork is active):** reports calculated fill volume (ml / cm³), exact matrix + fiber mass dosing (g), total cost (PLN), peak hydrostatic/foaming pressure (kPa), thermal exotherm vs shell HDT check, step-by-step casting instructions, and the **`📦 Download 2-Part Mold (ZIP)`** button for `removable_mold`.
+5. **🧪 Formwork & Dosing (when Formwork is active):** reports calculated fill volume (ml / cm³), exact matrix + fiber mass dosing (g), total cost (PLN), peak hydrostatic/foaming pressure (kPa), thermal exotherm vs shell HDT check, **demolding undercut & draft angle report** (`undercut_area_cm2`, `required_draft_deg`), automatic rheology-safe port widening notes, step-by-step casting instructions, and **`📦 Download 2-Part Mold (ZIP)`** / **`open_top_mold.stl`** export.
 6. **Mass in Other Materials:** quick weight comparison for the same geometry across materials in the database.
 7. **Boundary Zones & Features:** clear listing of all anchors, ground contacts, loads, `keep_out` regions, and organic strokes.
 
@@ -379,12 +395,15 @@ Alongside gradient-based optimization and SGLD perturbations, the **Genetic Algo
 - **Project Manager (`📁 Projects`):**
   - **Server storage:** enter a name and click **`💾 Save Current`** — saves to `workspace/outputs/projects/<id>.biotop.json` and lists it for reopening or deletion.
   - **Local export / import:** download `.biotop.json` to disk or load a saved `.json`/`.biotop.json` file.
-- **Header 3D Downloads:**
+- **Header 3D Downloads & Preview Renders:**
   - **`⬇️ STL (3D Print)`** — primary mesh for slicers (Cura, OrcaSlicer, PrusaSlicer, Bambu Studio).
   - **`⬇️ STEP (Sockets)`** — CAD interface export via FreeCAD bridge.
   - **`🎨 PLY (Stress)`** — vertex-colored mesh of Von Mises stress distribution.
-- **FreeCAD 1.1 & Blender 4.2:**
-  - Clicking **`⚙️ FreeCAD 1.1`** generates `.FCStd` and `_interfaces.step` and opens them in FreeCAD (also installs `BioTopo_Studio.FCMacro` into `~/.local/share/FreeCAD/Macro/`).
+  - **`skeleton.json` (`GET /api/download/skeleton_json`)** — exports a `biotopo.skeleton.v1` JSON graph with sampled structural curves and clustered nodes for parametric CAD / Rhino / Grasshopper / Blender workflows.
+  - **High-Res Preview Renders (`/api/preview_render`):** supports both the classic 4-view sheet and `1920×1080+` single-view renders (`iso`, `top`, `front`, `side`, `bottom`, `custom`) with optional transparent background (`transparent_bg=true`), camera azimuth/elevation, stress map toggle, and axes/title controls.
+- **FreeCAD 1.1 & Blender 4.2 (and STEP Availability Indicator):**
+  - When FreeCAD 1.1 is not installed on the server (`tools.freecad_available === false`), Studio clearly marks **`⚙️ FreeCAD 1.1`** and **`.STEP`** download items in the header menu with a **`(no FreeCAD)`** indicator, disables accidental download clicks, and displays an explanatory warning toast instead of failing silently.
+  - When available, clicking **`⚙️ FreeCAD 1.1`** generates `.FCStd` and `_interfaces.step` and opens them in FreeCAD (also installs `BioTopo_Studio.FCMacro` into `~/.local/share/FreeCAD/Macro/`).
   - Clicking **`🎨 Blender 4.2`** builds a `.blend` scene and opens it in Blender (with an embedded add-on for live sync with `http://127.0.0.1:8080`).
 
 ---
@@ -411,11 +430,17 @@ Alongside gradient-based optimization and SGLD perturbations, the **Genetic Algo
 3. If splitting is needed, choose a seam style (e.g., default **`🌊 Bionic Wave 2D`** without seam supports or **`🧩 Organic Dovetail`**), set **Seam mounting clearance** (e.g., `0.20 mm`), keep **`🎯 Avoid FEM stress peaks (Stress-Guided Cut)`** and **`Dowel pin sockets Ø4.2 mm on split`** checked, and click **`✂️ Split to Fit Bed (Stage 4)`**.
 4. Toggle **`🧩 Exploded`** on the 3D toolbar to inspect the cuts, then click **`📦 Download Split Parts (.ZIP)`**.
 
-### Workflow D: Lost Composite Formwork or 2-Part Mold for UHPC Concrete
+### Workflow D: Lost Composite Formwork or 2-Part / Open-Top Mold for UHPC Concrete & Gypsum
 1. Select the **`🧪 Formwork CF + Epoxy Beam`** preset or enable **`🧪 Formwork & Casting (Formwork)`** in **🧬 Bionics & Mesh**.
-2. Choose a mode (`stay_in_place` permanent shell, `peel_away` break-away shell, or `removable_mold` 2-part mold), fill material (e.g., epoxy resin, PU foam, or UHPC concrete), and reinforcement (e.g., `12%` chopped carbon fiber + `Ø6 mm` CFRP rod channels).
-3. Run up to Stage 3 and check the **🧪 Formwork & Dosing** card on the right for exact matrix/fiber grams, peak pouring pressure, and thermal HDT warnings (switch shell material from PLA to PETG/ASA/PA-CF if exothermic heat exceeds HDT).
-4. In `removable_mold` mode, click **`📦 Download 2-Part Mold (ZIP)`** to get `mold_half_A.stl`, `mold_half_B.stl`, `cast_part_reference.stl`, and `instrukcja_zalewania.txt`.
+2. Choose a mode (`stay_in_place` permanent shell, `peel_away` break-away shell, `removable_mold` 2-part mold, or **`open_top`** single-piece open-top mold), fill material (e.g., epoxy resin, PU foam, structural `gypsum`, or UHPC concrete), and reinforcement (e.g., `12%` chopped carbon fiber + `Ø6 mm` CFRP rod channels).
+3. Run up to Stage 3 and check the **🧪 Formwork & Dosing** card on the right for exact matrix/fiber grams, peak pouring pressure, **demolding undercut & draft angle verdict**, automatic rheology-safe port widening (`auto_adjust_ports_for_flow`), and thermal HDT warnings (switch shell material from PLA to PETG/ASA/PA-CF if exothermic heat exceeds HDT).
+4. In `removable_mold` or `open_top` mode, click **`📦 Download Mold (ZIP)`** to get `mold_half_A.stl` / `mold_half_B.stl` (or `open_top_mold.stl`), `cast_part_reference.stl`, and pouring instructions.
+
+### Workflow E: Architectural Roof Canopy, Scale-Model (`makieta`) & Skylights
+1. **Generate Equilibrium Tree Supports (optional):** Call `POST /api/architectural/tree_support` (or configure `plate` + `spine` strokes) to synthesize a 3D graphic-statics arboreal roof + branching trunk system with `flat_top: true` roof plates (flat upper plane without capsule waviness or rib blend bulge) and `surface_pressure_kpa` roof pressure (distributed surface loading without solid load boss blocks).
+2. **Scale-Model Auto-Thickening (`scale_model_mode`):** Enable `bionic.scale_model_mode = true` when printing a scaled architectural model (`makieta`) so thin ribs or shells below the FDM nozzle minimum are automatically thickened for printability while emitting a **1:1 full-scale thickness delta report** (`delta_full_scale_mm` / `delta_full_scale_m`). Enable `bionic.clip_to_bounding_box = true` if the canopy must stay strictly inside `bounding_box_mm`.
+3. **Top-Down Plate Stress Map & Skylight Cutouts:** Run Stage 3 FEM + Mesh, then inspect the top-down plate stress map via `GET/POST /api/plate_stress_map` (`latest_plate_stress_top.png` + `latest_plate_stress_grid.json`). To punch structural skylights into low-stress roof bays, set `fenestration_max_area_pct` (e.g., `25%`) and optional `fenestration_stress_threshold_mpa` with `cut_skylights: true, recalculate: true`.
+4. **Export Curves & Publication Renders:** Download **`skeleton.json`** (`GET /api/download/skeleton_json`) for the sampled curve/node graph, and generate `1920×1080+` transparent single-view renders via `/api/preview_render` (`view="iso"`, `transparent_bg=true`, `width=1920`, `height=1080`).
 
 ---
 

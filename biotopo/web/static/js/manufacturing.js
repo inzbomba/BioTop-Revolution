@@ -294,6 +294,7 @@ export function createManufacturingController({
     document.querySelectorAll('.btn-perim').forEach(b => {
       b.classList.toggle('btn-active', parseInt(b.dataset.perim, 10) === cnt);
     });
+    window.syncBionicCorticalPrintNote?.();
     if (typeof scheduleRebuild === 'function') scheduleRebuild(false);
   }
 
@@ -534,5 +535,9 @@ export function createManufacturingController({
     getDesignScope: () => currentDesignScope,
     getPrintMode: () => currentPrintMode,
     getInternalCoreMode: () => currentInternalCoreMode,
+    getWallPerimeters: () => currentWallPerimeters,
+    refreshLanguage: () => {
+      updateScopeVisibilityUI();
+    },
   };
 }

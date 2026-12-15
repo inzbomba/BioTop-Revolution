@@ -29,6 +29,17 @@ def _all_finite(vals: Iterable[float]) -> bool:
         return False
 
 
+def _stroke_min_effective_radius(st: OrganicStroke) -> float:
+    """Return effective minimum cross-sectional radius [mm] for a non-cutout OrganicStroke."""
+    flatten_factor = min(
+        1.0,
+        float(getattr(st, "flatten_y", 1.0)),
+        float(getattr(st, "flatten_z", 1.0)),
+    )
+    eff_r = float(st.radius_end) if st.kind == "ring" else min(float(st.radius_start), float(st.radius_end))
+    return eff_r * flatten_factor
+
+
 def _point_to_zone_signed_distance(pt: Tuple[float, float, float], z: FunctionalZone) -> float:
     """Axis- and shape-aware signed distance [mm] from point `pt` to FunctionalZone surface (<=0 inside)."""
     dx = float(pt[0]) - float(z.center[0])
@@ -188,6 +199,52 @@ def _sample_stroke_geometry(st: OrganicStroke, step_mm: float = 4.0) -> List[Tup
             pz = cz + r_maj * (cos_t * u[2] + fy * sin_t * v[2])
             pts.append(((px, py, pz), r_tube))
 
+    elif st.kind == "shell":
+        sd = st.shell_data if isinstance(st.shell_data, dict) else None
+        if sd and isinstance(sd.get("grid"), dict) and sd.get("z_mid_mm") is not None:
+            g = sd["grid"]
+            x0, y0 = float(g.get("x0_mm", 0.0)), float(g.get("y0_mm", 0.0))
+            h_g = float(g.get("h_mm", 1.0))
+            z_mid = sd["z_mid_mm"]
+            nx = len(z_mid)
+            ny = len(z_mid[0]) if nx > 0 else 0
+            r_half = max(0.5 * float(sd.get("thickness_mm", 2.0)), 0.5)
+            step_i = max(1, nx // 5)
+            step_j = max(1, ny // 5)
+            for ix in range(0, nx, step_i):
+                row = z_mid[ix]
+                for iy in range(0, len(row), step_j):
+                    zv = row[iy]
+                    if zv is not None and math.isfinite(float(zv)):
+                        pts.append(((x0 + ix * h_g, y0 + iy * h_g, float(zv)), r_half))
+        elif st.points:
+            for p in st.points:
+                pts.append((p, max(st.radius_start, 0.5)))
+
+    elif st.kind == "wall":
+        wd = st.wall_data if isinstance(st.wall_data, dict) else None
+        if wd and wd.get("outline_uv_mm"):
+            orig = wd.get("origin_mm", (0.0, 0.0, 0.0))
+            u_ax = wd.get("u", (1.0, 0.0, 0.0))
+            v_ax = wd.get("v", (0.0, 0.0, 1.0))
+            r_half = max(0.5 * float(wd.get("thickness_mm", 2.0)), 0.5)
+            outline = wd["outline_uv_mm"]
+            for uv in outline:
+                if len(uv) >= 2:
+                    u_v, v_v = float(uv[0]), float(uv[1])
+                    px = float(orig[0]) + u_v * float(u_ax[0]) + v_v * float(v_ax[0])
+                    py = float(orig[1]) + u_v * float(u_ax[1]) + v_v * float(v_ax[1])
+                    pz = float(orig[2]) + u_v * float(u_ax[2]) + v_v * float(v_ax[2])
+                    pts.append(((px, py, pz), r_half))
+            if pts:
+                cx = sum(p[0][0] for p in pts) / len(pts)
+                cy = sum(p[0][1] for p in pts) / len(pts)
+                cz = sum(p[0][2] for p in pts) / len(pts)
+                pts.append(((cx, cy, cz), r_half))
+        elif st.points:
+            for p in st.points:
+                pts.append((p, max(st.radius_start, 0.5)))
+
     else:  # spine, plate, cutout
         if len(st.points) < 2:
             if st.points:
@@ -287,6 +344,54 @@ def _primitive_surface_gap(
     return min_gap
 
 
+def _box_half_extents(z: FunctionalZone) -> Tuple[float, float, float]:
+    """Return (hx, hy, hz) half-extents [mm] for a box FunctionalZone."""
+    hx = max(float(z.radius), 0.1)
+    hy = max(float(z.hole_radius) if float(z.hole_radius) > 0.2 else float(z.radius), 0.1)
+    hz = max(float(z.height) * 0.5, 0.1)
+    return hx, hy, hz
+
+
+def _zone_surface_gap(a: FunctionalZone, b: FunctionalZone) -> float:
+    """Shape-aware surface gap [mm] between two FunctionalZones (<= 0 means intersecting/touching)."""
+    if a.shape == "box" and b.shape == "box":
+        ax, ay, az = _box_half_extents(a)
+        bx, by, bz = _box_half_extents(b)
+        gx = abs(float(a.center[0]) - float(b.center[0])) - (ax + bx)
+        gy = abs(float(a.center[1]) - float(b.center[1])) - (ay + by)
+        gz = abs(float(a.center[2]) - float(b.center[2])) - (az + bz)
+        if gx <= 0.0 and gy <= 0.0 and gz <= 0.0:
+            return max(gx, gy, gz)
+        return math.sqrt(max(gx, 0.0) ** 2 + max(gy, 0.0) ** 2 + max(gz, 0.0) ** 2)
+    if a.shape == "box":
+        pts_b = _sample_zone_geometry(b)
+        return min((_point_to_zone_signed_distance(pt, a) - r for pt, r in pts_b), default=float("inf"))
+    if b.shape == "box":
+        pts_a = _sample_zone_geometry(a)
+        return min((_point_to_zone_signed_distance(pt, b) - r for pt, r in pts_a), default=float("inf"))
+    return _primitive_surface_gap(_sample_zone_geometry(a), _sample_zone_geometry(b))
+
+
+def _cylinder_wall_sample_points(z: FunctionalZone, n_pts: int = 8) -> List[Tuple[float, float, float]]:
+    """Sample points around the solid wall mid-radius of a cylindrical zone."""
+    cx, cy, cz = float(z.center[0]), float(z.center[1]), float(z.center[2])
+    r_out = max(float(z.radius), 0.1)
+    hr = float(getattr(z, "hole_radius", 0.0) or 0.0)
+    r_wall = 0.5 * (r_out + hr) if 0.2 < hr < r_out - 0.1 else r_out * 0.9
+    pts: List[Tuple[float, float, float]] = []
+    for k in range(n_pts):
+        ang = 2.0 * math.pi * k / n_pts
+        c_val = r_wall * math.cos(ang)
+        s_val = r_wall * math.sin(ang)
+        if z.axis == "x":
+            pts.append((cx, cy + c_val, cz + s_val))
+        elif z.axis == "y":
+            pts.append((cx + c_val, cy, cz + s_val))
+        else:
+            pts.append((cx + c_val, cy + s_val, cz))
+    return pts
+
+
 def _check_structural_continuity(
     spec: BionicSpec,
     bx: float,
@@ -307,19 +412,23 @@ def _check_structural_continuity(
     # - Structural zones (anchor, load, solid_body)
     # - Structural organic strokes (spine, plate, ring)
     primitives: List[Tuple[str, str, List[Tuple[Tuple[float, float, float], float]]]] = []
+    zone_objs: Dict[int, FunctionalZone] = {}
 
     for z in spec.zones:
         if z.role in ("anchor", "fixed_support", "ground_contact", "load", "load_application", "solid_body"):
             pts = _sample_zone_geometry(z)
             if pts:
+                zone_objs[len(primitives)] = z
                 primitives.append((z.name, f"zone:{z.role}", pts))
 
     step_mm = max(4.0, max(bx, by, bz) / 55.0)
     for st in spec.strokes:
-        if st.kind in ("spine", "plate", "ring"):
+        if st.kind in ("spine", "plate", "ring", "shell", "wall"):
             pts = _sample_stroke_geometry(st, step_mm=step_mm)
             if pts:
-                primitives.append((st.name, f"stroke:{st.kind}", pts))
+                has_sp = float(getattr(st, "surface_pressure_kpa", 0.0) or 0.0) > 0.0
+                kind_tag = f"stroke:{st.kind}:loaded" if has_sp else f"stroke:{st.kind}"
+                primitives.append((st.name, kind_tag, pts))
 
     num_prims = len(primitives)
     if num_prims <= 1:
@@ -334,7 +443,16 @@ def _check_structural_continuity(
 
     for i in range(num_prims):
         for j in range(i + 1, num_prims):
-            gap = _primitive_surface_gap(primitives[i][2], primitives[j][2])
+            zi = zone_objs.get(i)
+            zj = zone_objs.get(j)
+            if zi is not None and zj is not None:
+                gap = _zone_surface_gap(zi, zj)
+            elif zi is not None and zi.shape == "box":
+                gap = min((_point_to_zone_signed_distance(pt, zi) - r for pt, r in primitives[j][2]), default=float("inf"))
+            elif zj is not None and zj.shape == "box":
+                gap = min((_point_to_zone_signed_distance(pt, zj) - r for pt, r in primitives[i][2]), default=float("inf"))
+            else:
+                gap = _primitive_surface_gap(primitives[i][2], primitives[j][2])
             pairwise_gaps[(i, j)] = gap
             pairwise_gaps[(j, i)] = gap
             if gap <= gap_tol:
@@ -392,14 +510,16 @@ def _check_structural_continuity(
                 comp_types = [primitives[idx][1] for idx in comp]
                 has_anchor_or_load = any(
                     t in ("zone:anchor", "zone:fixed_support", "zone:ground_contact", "zone:load", "zone:load_application")
+                    or t.endswith(":loaded")
                     for t in comp_types
                 )
                 if not has_anchor_or_load:
                     for idx in comp:
                         p_name, p_type, _ = primitives[idx]
-                        if p_type in ("zone:solid_body", "stroke:spine", "stroke:plate", "stroke:ring"):
-                            detached_prims.append((p_name, p_type, idx))
-                            if p_type == "zone:solid_body":
+                        base_type = p_type.removesuffix(":loaded")
+                        if base_type in ("zone:solid_body", "stroke:spine", "stroke:plate", "stroke:ring"):
+                            detached_prims.append((p_name, base_type, idx))
+                            if base_type == "zone:solid_body":
                                 unsupported_zones.append(p_name)
 
             if detached_prims:
@@ -486,6 +606,17 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
             f"verify model_scale (if scaled down), voxel/FEM resolution tier, and multi-part bed splitting."
         )
 
+    try:
+        from biotopo.engine.topo_solver import is_architectural_heuristic_only
+
+        if is_architectural_heuristic_only(spec):
+            warnings.append(
+                "Architectural dome mode was inferred solely from project_name/description/zone names; "
+                "set bionic.archetype='bionic_architecture' explicitly (or add 'room_cavity' zones) to avoid unintended template switching."
+            )
+    except Exception:
+        pass
+
     # Check finite values on zones & strokes first so NaN/Inf cannot bypass < / > comparisons
     bad_zones: Set[int] = set()
     for zi, z in enumerate(spec.zones):
@@ -505,6 +636,22 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
     half_z = bz / 2.0
     tol = max(3.0, 0.05 * max(bx, by, bz))
     structural_roles = {"anchor", "fixed_support", "ground_contact", "load", "load_application", "solid_body", "room_cavity"}
+
+    explicit_min = getattr(spec, "bounding_box_min_mm", None)
+    explicit_center = getattr(spec, "bounding_box_center_mm", None)
+    has_explicit_origin = (explicit_min is not None) or (explicit_center is not None)
+    if explicit_min is not None:
+        x_lo, x_hi = float(explicit_min[0]), float(explicit_min[0]) + bx
+        y_lo, y_hi = float(explicit_min[1]), float(explicit_min[1]) + by
+        z_lo_exp, z_hi_exp = float(explicit_min[2]), float(explicit_min[2]) + bz
+    elif explicit_center is not None:
+        x_lo, x_hi = float(explicit_center[0]) - half_x, float(explicit_center[0]) + half_x
+        y_lo, y_hi = float(explicit_center[1]) - half_y, float(explicit_center[1]) + half_y
+        z_lo_exp, z_hi_exp = float(explicit_center[2]) - half_z, float(explicit_center[2]) + half_z
+    else:
+        x_lo, x_hi = -half_x, half_x
+        y_lo, y_hi = -half_y, half_y
+        z_lo_exp, z_hi_exp = -half_z, half_z
 
     # 2. Coordinate Frame Mistake Detection
     # BioTop convention centers the domain around (0,0,0):
@@ -527,7 +674,7 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
     fits_centered = True
     fits_bottom = True
     use_bottom_frame = False
-    if struct_zs:
+    if struct_zs and not has_explicit_origin:
         max_z = max(struct_zs)
         min_z = min(struct_zs)
         neg_z_count = sum(1 for z_val in struct_zs if z_val < -5.0)
@@ -561,6 +708,12 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
     archetype = spec.bionic.archetype
     is_arch = (archetype == "bionic_architecture") or (len(room_cavities) > 0)
 
+    has_surface_pressure = any(
+        float(getattr(st, "surface_pressure_kpa", 0.0) or 0.0) > 0.0
+        for st in spec.strokes
+        if st.kind != "cutout"
+    )
+
     # 3. Support & Load Requirements
     if not is_arch and archetype != "organic_sculpt":
         if len(anchors) == 0:
@@ -568,10 +721,10 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
                 f"Archetype '{archetype}' in construction mode '{spec.bionic.construction_mode}' requires "
                 f"at least 1 'fixed_support' / 'anchor' zone for FEM boundary conditions."
             )
-        if len(loads) == 0:
+        if len(loads) == 0 and not has_surface_pressure:
             errors.append(
                 f"Archetype '{archetype}' in construction mode '{spec.bionic.construction_mode}' requires "
-                f"at least 1 'load_application' / 'load' zone for FEM load-path optimization."
+                f"at least 1 'load_application' / 'load' zone (or stroke surface_pressure_kpa > 0) for FEM load-path optimization."
             )
 
     # Architectural specs requirements
@@ -645,26 +798,29 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
                 )
 
     # 6. Zone Bounds Check
-    # Verify structural zones lie consistently within one Z-frame (centered [-half_z..half_z] or bottom [0..bz]).
+    # Verify structural zones lie consistently within one Z-frame (explicit origin, centered, or bottom [0..bz]).
     # Note: keep_out protruding outward is explicitly permitted as a cutting tool.
-    z_lo, z_hi = ((-tol, bz + tol) if use_bottom_frame else (-half_z - tol, half_z + tol))
+    if has_explicit_origin:
+        z_lo, z_hi = z_lo_exp - tol, z_hi_exp + tol
+    else:
+        z_lo, z_hi = ((-tol, bz + tol) if use_bottom_frame else (-half_z - tol, half_z + tol))
     for zi, z in enumerate(spec.zones):
         if zi in bad_zones:
             continue
         zx, zy, zz = z.center
         if z.role in structural_roles:
-            out_x = zx < (-half_x - tol) or zx > (half_x + tol)
-            out_y = zy < (-half_y - tol) or zy > (half_y + tol)
+            out_x = zx < (x_lo - tol) or zx > (x_hi + tol)
+            out_y = zy < (y_lo - tol) or zy > (y_hi + tol)
             out_z = zz < z_lo or zz > z_hi
 
             if out_x or out_y or out_z:
                 errors.append(
                     f"Zone '{z.name}' ({z.role}) center ({zx:.1f}, {zy:.1f}, {zz:.1f}) lies outside domain "
-                    f"[-{half_x:.1f}..{half_x:.1f}] x [-{half_y:.1f}..{half_y:.1f}] x [{z_lo + tol:.1f}..{z_hi - tol:.1f}] mm."
+                    f"[{x_lo:.1f}..{x_hi:.1f}] x [{y_lo:.1f}..{y_hi:.1f}] x [{z_lo + tol:.1f}..{z_hi - tol:.1f}] mm."
                 )
         elif z.role in ("keep_out", "opening"):
             # Permitted to protrude as cutting tool, but warn if excessively far away
-            if abs(zx) > bx * 1.5 or abs(zy) > by * 1.5 or abs(zz) > bz * 1.5:
+            if abs(zx - 0.5 * (x_lo + x_hi)) > bx * 1.5 or abs(zy - 0.5 * (y_lo + y_hi)) > by * 1.5 or abs(zz - 0.5 * (z_lo + z_hi)) > bz * 1.5:
                 warnings.append(f"Keep-out zone '{z.name}' center ({zx:.1f}, {zy:.1f}, {zz:.1f}) is far outside envelope.")
 
     # Stroke control point bounds (skip ring points[1] which is a normal vector)
@@ -675,8 +831,8 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
             pts_to_check = st.points[:1] if st.kind == "ring" else st.points
             for idx, pt in enumerate(pts_to_check):
                 px, py, pz = pt
-                out_x = px < (-half_x - tol) or px > (half_x + tol)
-                out_y = py < (-half_y - tol) or py > (half_y + tol)
+                out_x = px < (x_lo - tol) or px > (x_hi + tol)
+                out_y = py < (y_lo - tol) or py > (y_hi + tol)
                 out_z = pz < z_lo or pz > z_hi
                 if out_x or out_y or out_z:
                     errors.append(
@@ -692,6 +848,11 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
                 continue
             sdf = _point_to_zone_signed_distance(active.center, ko)
             if sdf <= 0.0:
+                if active.shape == "cylinder":
+                    wall_pts = _cylinder_wall_sample_points(active, n_pts=8)
+                    wall_clear = sum(1 for wp in wall_pts if _point_to_zone_signed_distance(wp, ko) > 0.5)
+                    if wall_clear >= 4:
+                        continue
                 errors.append(
                     f"Keep-out zone '{ko.name}' ({ko.shape}) swallows {active.role} "
                     f"zone '{active.name}' center {active.center} (clearance {sdf:.1f} mm <= 0). "
@@ -708,23 +869,27 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
     finite_loads = [z for zi, z in enumerate(spec.zones) if zi not in bad_zones and z.role in ("load", "load_application")]
     if finite_anchors and finite_loads:
         best_d = float("inf")
+        best_gap = float("inf")
         best_pair = (finite_anchors[0], finite_loads[0])
         for a in finite_anchors:
             for l in finite_loads:
                 d = math.dist(a.center, l.center)
+                gap = _zone_surface_gap(a, l)
                 if d < best_d:
                     best_d = d
+                if gap < best_gap:
+                    best_gap = gap
                     best_pair = (a, l)
         min_span = best_d
-        if min_span < 1.0:
+        if min_span < 1.0 and best_gap <= 0.0:
             errors.append(
                 f"Anchor '{best_pair[0].name}' and load '{best_pair[1].name}' coincide at position {best_pair[0].center} "
                 f"(distance {min_span:.1f} mm). Anchors and loads must be separated to allow load path material flow."
             )
-        elif min_span < (best_pair[0].radius + best_pair[1].radius) * 0.7:
+        elif best_gap < -0.5:
             warnings.append(
                 f"Anchor '{best_pair[0].name}' and load '{best_pair[1].name}' overlap significantly "
-                f"(distance {min_span:.1f} mm < combined radii {best_pair[0].radius + best_pair[1].radius:.1f} mm)."
+                f"(surface gap {best_gap:.1f} mm)."
             )
 
     # 8. Structural Continuity Heuristic
@@ -740,6 +905,13 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
     is_print_3d = (design_scope == "print_3d") or fw_enabled
 
     approx_vox = max((bx * by * bz / 2_300_000.0) ** (1.0 / 3.0), max(bx, by, bz) / 360.0)
+    try:
+        from biotopo.engine.topo_solver import estimate_solver_voxel_mm
+
+        voxel_mm = estimate_solver_voxel_mm(spec)
+        approx_vox = voxel_mm
+    except Exception:
+        voxel_mm = approx_vox
     # Hollow wall printability & large-scale voxel resolvability check
     if is_print_3d:
         if 0.0 < spec.bionic.hollow_wall_mm < 1.2:
@@ -811,6 +983,68 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
                     f"is thinner than {min_wall_target:.2f} mm."
                 )
 
+    # Structural material min_feature_mm check (e.g., concrete / concrete_3dp / reinforced_concrete)
+    mat_struct = MATERIALS.get(str(spec.material).lower().strip())
+    scale_model_mode = bool(getattr(spec.bionic, "scale_model_mode", False))
+    if (
+        not scale_model_mode
+        and design_scope == "print_3d"
+        and mat_struct is not None
+        and float(mat_struct.min_feature_mm) >= 10.0
+    ):
+        min_feat_mm = float(mat_struct.min_feature_mm)
+        if spec.bionic.hollow_wall_mm > 0.05 and spec.bionic.hollow_wall_mm < min_feat_mm - 1e-3:
+            warnings.append(
+                f"Material '{mat_struct.id}' min_feature_mm check: hollow_wall_mm ({spec.bionic.hollow_wall_mm:.2f} mm) "
+                f"is thinner than minimum feature {min_feat_mm:.1f} mm; increase wall thickness or enable scale_model_mode."
+            )
+        elif spec.bionic.cortical_shell_mm < min_feat_mm - 1e-3 and (
+            spec.bionic.bio_pattern != "solid"
+            or spec.bionic.construction_mode in (
+                "exoskeleton_ribs", "double_skin", "ribbed_monocoque", "tension_membrane", "openwork_lattice", "geodesic_diagrid"
+            )
+            or str(getattr(spec.bionic, "print_structure_mode", "auto") or "auto") == "bionic_infill"
+        ):
+            warnings.append(
+                f"Material '{mat_struct.id}' min_feature_mm check: cortical_shell_mm ({spec.bionic.cortical_shell_mm:.2f} mm) "
+                f"is thinner than minimum feature {min_feat_mm:.1f} mm; increase shell thickness or enable scale_model_mode."
+            )
+        for si, st in enumerate(spec.strokes):
+            if si in bad_strokes or st.kind == "cutout" or not st.points:
+                continue
+            min_diam = 2.0 * _stroke_min_effective_radius(st)
+            if min_diam < min_feat_mm - 1e-3:
+                warnings.append(
+                    f"Material '{mat_struct.id}' min_feature_mm check: stroke '{st.name}' min thickness ({min_diam:.2f} mm) "
+                    f"is thinner than minimum feature {min_feat_mm:.1f} mm; increase radius or enable scale_model_mode."
+                )
+
+    # Curve thickness vs voxel grid resolution check
+    thin_voxel_strokes: List[Tuple[str, float]] = []
+    for si, st in enumerate(spec.strokes):
+        if si in bad_strokes or st.kind == "cutout" or not st.points:
+            continue
+        min_thick = 2.0 * _stroke_min_effective_radius(st)
+        if min_thick < 1.5 * voxel_mm:
+            thin_voxel_strokes.append((st.name, min_thick))
+    if thin_voxel_strokes:
+        vox_safe = max(voxel_mm, 1e-6)
+        names = ", ".join(
+            f"{nm} (grubość {mt:.2f} mm, {mt / vox_safe:.1f} oczka)"
+            for nm, mt in thin_voxel_strokes[:5]
+        )
+        if len(thin_voxel_strokes) > 5:
+            names += f" (+{len(thin_voxel_strokes) - 5})"
+        quality_hint = (
+            "użyj mesh_quality='high'/'ultra' lub włącz scale_model_mode."
+            if str(getattr(spec.bionic, "mesh_quality", "high")) != "ultra"
+            else "włącz scale_model_mode lub użyj wyższego profilu sprzętowego."
+        )
+        warnings.append(
+            f"{len(thin_voxel_strokes)} krzywych ma grubość mniejszą niż 1.5 oczka siatki (oczko {voxel_mm:.2f} mm): "
+            f"{names} — zwiększ promień/grubość, {quality_hint}"
+        )
+
     if spec.bionic.cortical_shell_mm < 0.6:
         warnings.append(
             f"Cortical shell thickness ({spec.bionic.cortical_shell_mm:.2f} mm) is very thin (< 0.6 mm); "
@@ -837,12 +1071,11 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
             "the optimizer will use 0.14 (values 0.05-0.14 give the same geometry)."
         )
     if spec.strokes:
-        _max_dim = float(max(spec.bounding_box_mm))
-        _eff_blend = max(4.5, float(spec.bionic.organic_blend_radius) * 0.85, _max_dim * 0.028)
+        _eff_blend = max(1.2 * approx_vox, float(spec.bionic.organic_blend_radius) * 0.85)
         if float(spec.bionic.organic_blend_radius) * 0.85 < _eff_blend - 1e-6:
             warnings.append(
-                f"organic_blend_radius {spec.bionic.organic_blend_radius:.1f} mm has no effect on stroke blending at this size: "
-                f"effective blend radius is {_eff_blend:.1f} mm (minimum 4.5 mm or 2.8% of the largest dimension)."
+                f"organic_blend_radius {spec.bionic.organic_blend_radius:.1f} mm is below voxel blend floor: "
+                f"effective blend radius is {_eff_blend:.1f} mm (minimum ~1.2x voxel size {approx_vox:.2f} mm)."
             )
 
     # Printer bed fit & SLA/SLS drain hole hint (only enforced in print_3d mode)

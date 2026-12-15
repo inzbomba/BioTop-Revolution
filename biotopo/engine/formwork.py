@@ -1,9 +1,10 @@
 """Formwork & Casting Shell Geometry Engine (Struktury Szalunkowe / Zalewowe).
 
-Implements 3 manufacturing strategies for pourable materials (PU foams, resins, concrete, composites):
+Implements 4 manufacturing strategies for pourable materials (PU foams, resins, concrete, composites):
 1. stay_in_place  -- permanent composite outer shell + inner grip ribs + pour funnel + air vents + rebar channels
 2. peel_away      -- thin sacrificial shell with external V-groove break-away seam along parting plane
 3. removable_mold -- 2-part contoured or block split mold with alignment keys, sprue, vents & ZIP export
+4. open_top       -- single-piece open-top casting mold with demolding undercut report & ZIP export
 """
 
 from __future__ import annotations
@@ -165,13 +166,13 @@ def _find_pour_and_vent_points(
         return pour_pt, vents
 
     # Secondary vent points: prioritize local ceiling pockets across the cavity + top 40% projection
-    proj_grid = np.where(cavity_mask, X * ax[0] + Y * ax[1] + Z * ax[2], -1e9)
-    local_peaks_mask = cavity_mask & (proj_grid >= maximum_filter(proj_grid, size=5) - 1e-4) & (
-        cavity_depth >= 0.22 * max(float(np.max(depths)), 1e-3)
-    )
+    valid_cavity = cavity_mask & (cavity_depth >= 0.6)
+    proj_grid = np.where(valid_cavity, X * ax[0] + Y * ax[1] + Z * ax[2], -1e9)
+    local_peaks_mask = valid_cavity & (proj_grid >= maximum_filter(proj_grid, size=7) - 1e-4)
     peak_idx = np.argwhere(local_peaks_mask)
     chosen = [np.array(pour_pt, dtype=np.float64)]
-    min_sep = max(12.0, min(26.0, 0.18 * span))
+    min_sep = max(10.0, min(22.0, 0.12 * span))
+    target_vents = min(24, max(int(num_vents), len(peak_idx)))
 
     if len(peak_idx) > 0:
         p_pts = np.column_stack(
@@ -189,7 +190,7 @@ def _find_pour_and_vent_points(
             if all(float(np.linalg.norm(p - c)) >= min_sep for c in chosen):
                 vents.append((float(p[0]), float(p[1]), float(p[2])))
                 chosen.append(p)
-                if len(vents) >= num_vents:
+                if len(vents) >= target_vents:
                     break
 
     if len(vents) < num_vents:
@@ -407,6 +408,31 @@ def _cut_port_cylinder(
     return cyl.translate([float(origin[0]), float(origin[1]), float(origin[2])])
 
 
+def _fallback_resolve_flow_safe_formwork_ports(fw: Any) -> Tuple[float, float, bool, str]:
+    """Fallback rheology-safe port resolver if `resolve_flow_safe_formwork_ports` is absent."""
+    eff_pour = float(resolve_effective_pour_port_mm(fw))
+    eff_vent = float(getattr(fw, "vent_hole_mm", 4.0))
+    comp = compute_composite_fill_properties(
+        fw.fill_material, fw.reinforcement, fw.reinforcement_pct
+    )
+    rec_pour = float(comp["recommended_pour_mm"])
+    rec_vent = float(comp["recommended_vent_mm"])
+    flow_ok = eff_pour >= rec_pour * 0.78
+    adj_note = ""
+    if bool(getattr(fw, "auto_adjust_ports_for_flow", True)):
+        target_pour = max(eff_pour, round(rec_pour * 0.85, 1)) if not flow_ok else eff_pour
+        target_vent = max(eff_vent, round(rec_vent * 0.85, 1))
+        if target_pour > eff_pour + 1e-6 or target_vent > eff_vent + 1e-6:
+            adj_note = (
+                f"Automatycznie dostosowano porty pod reologię {fw.fill_material}: "
+                f"wlew Ø{eff_pour:.1f}→Ø{target_pour:.1f} mm, odpowietrznik Ø{eff_vent:.1f}→Ø{target_vent:.1f} mm."
+            )
+            eff_pour = target_pour
+            eff_vent = target_vent
+            flow_ok = eff_pour >= rec_pour * 0.78
+    return round(eff_pour, 2), round(eff_vent, 2), bool(flow_ok), adj_note
+
+
 def apply_formwork_brep_finish(
     mesh: trimesh.Trimesh,
     spec: BionicSpec,
@@ -417,12 +443,24 @@ def apply_formwork_brep_finish(
     reinf = get_reinforcement(fw.reinforcement)
     wall_mm = float(ctx.get("effective_wall_mm", fw.wall_mm))
 
+    try:
+        from biotopo.formwork_materials import resolve_flow_safe_formwork_ports
+
+        eff_pour_mm, eff_vent_mm, flow_ok, adj_note = resolve_flow_safe_formwork_ports(fw)
+    except ImportError:
+        eff_pour_mm, eff_vent_mm, flow_ok, adj_note = _fallback_resolve_flow_safe_formwork_ports(fw)
+
     stats: Dict[str, Any] = {
         "pour_ports_count": 0,
         "vents_count": 0,
         "rebar_channels_count": 0,
+        "effective_pour_port_mm": round(float(eff_pour_mm), 2),
+        "effective_vent_hole_mm": round(float(eff_vent_mm), 2),
+        "flow_safe_ports_ok": bool(flow_ok),
         "brep_warnings": [],
     }
+    if adj_note:
+        stats["brep_warnings"].append(str(adj_note))
 
     man = trimesh_to_manifold(mesh)
     if man is None:
@@ -452,7 +490,6 @@ def apply_formwork_brep_finish(
     )
     max_ext_proj = float(np.max(corners @ ax))
 
-    eff_pour_mm = resolve_effective_pour_port_mm(fw)
     pour_r = max(2.0, float(eff_pour_mm) * 0.5)
     inward = max(wall_mm * 2.4, 5.0)
     outward = max(12.0, (max_ext_proj - float(np.dot(pour_pt, ax))) + 18.0)
@@ -492,7 +529,7 @@ def apply_formwork_brep_finish(
         stats["brep_warnings"].append(f"Otwór wlewowy ostrzeżenie: {exc}")
 
     # 3. Secondary air vents
-    vent_r = max(0.75, float(fw.vent_hole_mm) * 0.5)
+    vent_r = max(0.75, float(eff_vent_mm) * 0.5)
     for vp in ctx.get("vent_pts", []):
         vp_arr = np.asarray(vp, dtype=np.float64)
         v_out = max(10.0, (max_ext_proj - float(np.dot(vp_arr, ax))) + 14.0)
@@ -537,6 +574,72 @@ def apply_formwork_brep_finish(
     return mesh, stats
 
 
+def compute_demolding_undercut_report(
+    part_mesh: trimesh.Trimesh,
+    pull_axis: str = "+z",
+) -> Dict[str, Any]:
+    """Analyze cast part faces against rigid-mold pull direction to detect true demolding undercuts."""
+    if len(part_mesh.faces) == 0 or len(part_mesh.vertices) == 0:
+        return {
+            "pull_axis": str(pull_axis),
+            "total_area_cm2": 0.0,
+            "undercut_area_cm2": 0.0,
+            "undercut_pct": 0.0,
+            "max_undercut_angle_deg": 0.0,
+            "required_draft_deg": 0.0,
+            "removable": True,
+            "verdict_pl": "forma wyjmowalna (brak podcięć)",
+        }
+
+    u = _axis_vec(pull_axis)
+    centers = np.asarray(part_mesh.triangles_center, dtype=np.float64)
+    areas = np.asarray(part_mesh.area_faces, dtype=np.float64)
+    normals = np.asarray(part_mesh.face_normals, dtype=np.float64)
+    if part_mesh.is_watertight and float(part_mesh.volume) < 0.0:
+        normals = -normals
+
+    proj = centers @ u
+    min_proj = float(np.min(proj))
+    max_proj = float(np.max(proj))
+    span = max(1.0, max_proj - min_proj)
+    non_base = proj > (min_proj + max(0.8, 0.02 * span))
+
+    dots = normals @ u
+    undercut_mask = non_base & (dots < -0.0175)
+
+    total_area_mm2 = max(1e-6, float(np.sum(areas)))
+    undercut_area_mm2 = float(np.sum(areas[undercut_mask])) if np.any(undercut_mask) else 0.0
+    undercut_area_cm2 = round(undercut_area_mm2 / 100.0, 2)
+    undercut_pct = round(100.0 * undercut_area_mm2 / total_area_mm2, 2)
+
+    if undercut_area_cm2 <= 0.0:
+        max_undercut_angle_deg = 0.0
+        required_draft_deg = 0.0
+        removable = True
+        verdict_pl = "forma wyjmowalna (brak podcięć)"
+    else:
+        angles_deg = np.degrees(np.arcsin(np.clip(-dots[undercut_mask], 0.0, 1.0)))
+        max_undercut_angle_deg = round(float(np.max(angles_deg)), 2)
+        required_draft_deg = round(max_undercut_angle_deg + 1.0, 1)
+        if max_undercut_angle_deg <= 5.0 and undercut_pct <= 5.0:
+            removable = True
+            verdict_pl = f"forma wyjmowalna przy pochyleniu ≥ {required_draft_deg:.1f}°"
+        else:
+            removable = False
+            verdict_pl = f"forma tracona (podcięcia {undercut_area_cm2:.1f} cm²)"
+
+    return {
+        "pull_axis": str(pull_axis),
+        "total_area_cm2": round(total_area_mm2 / 100.0, 2),
+        "undercut_area_cm2": undercut_area_cm2,
+        "undercut_pct": undercut_pct,
+        "max_undercut_angle_deg": max_undercut_angle_deg,
+        "required_draft_deg": required_draft_deg,
+        "removable": removable,
+        "verdict_pl": verdict_pl,
+    }
+
+
 def build_removable_mold(
     part_mesh: trimesh.Trimesh,
     exact_sdf: np.ndarray,
@@ -551,6 +654,13 @@ def build_removable_mold(
     mw = max(3.0, float(fw.mold_wall_mm))
     clr = max(0.0, float(fw.parting_clearance_mm))
 
+    try:
+        from biotopo.formwork_materials import resolve_flow_safe_formwork_ports
+
+        eff_pour_mm, eff_vent_mm, flow_ok, adj_note = resolve_flow_safe_formwork_ports(fw)
+    except ImportError:
+        eff_pour_mm, eff_vent_mm, flow_ok, adj_note = _fallback_resolve_flow_safe_formwork_ports(fw)
+
     stats: Dict[str, Any] = {
         "pour_ports_count": 0,
         "vents_count": 0,
@@ -559,8 +669,13 @@ def build_removable_mold(
         "mold_zip_available": False,
         "part_volume_mm3": 0.0,
         "mold_volume_mm3": 0.0,
+        "effective_pour_port_mm": round(float(eff_pour_mm), 2),
+        "effective_vent_hole_mm": round(float(eff_vent_mm), 2),
+        "flow_safe_ports_ok": bool(flow_ok),
         "brep_warnings": [],
     }
+    if adj_note:
+        stats["brep_warnings"].append(str(adj_note))
 
     part_man = trimesh_to_manifold(part_mesh)
     if part_man is None:
@@ -634,7 +749,6 @@ def build_removable_mold(
     )
     pour_pt = np.asarray(pour_pt_raw if pour_pt_raw is not None else [cx, cy, cz], dtype=np.float64)
 
-    eff_pour_mm = resolve_effective_pour_port_mm(fw)
     pour_r = max(2.5, float(eff_pour_mm) * 0.5)
     sprue_cuts: List[mf.Manifold] = []
     out_reach = max(14.0, (mold_top_proj - float(np.dot(pour_pt, ax))) + 10.0)
@@ -651,7 +765,7 @@ def build_removable_mold(
         )
         sprue_cuts.append(cup)
 
-    vent_r = max(0.8, float(fw.vent_hole_mm) * 0.5)
+    vent_r = max(0.8, float(eff_vent_mm) * 0.5)
     for vp in vent_pts:
         vp_arr = np.asarray(vp, dtype=np.float64)
         v_reach = max(12.0, (mold_top_proj - float(np.dot(vp_arr, ax))) + 10.0)
@@ -749,6 +863,46 @@ def build_removable_mold(
     half_b_tm = manifold_to_trimesh(half_b)
     stats["mold_volume_mm3"] = max(0.0, float(half_a.volume() + half_b.volume()))
 
+    # Demolding undercut report perpendicular to the parting split plane
+    pull_a = "-y" if split_axis == 1 else "-x"
+    pull_b = "+y" if split_axis == 1 else "+x"
+    demolding_report: Optional[Dict[str, Any]] = None
+    try:
+        part_a_man = part_man.trim_by_plane(n_a, -c_plane)
+        part_b_man = part_man.trim_by_plane(n_b, c_plane)
+        if not part_a_man.is_empty() and not part_b_man.is_empty():
+            rep_a = compute_demolding_undercut_report(manifold_to_trimesh(part_a_man), pull_a)
+            rep_b = compute_demolding_undercut_report(manifold_to_trimesh(part_b_man), pull_b)
+            tot_cm2 = max(1e-6, float(np.asarray(part_mesh.area_faces, dtype=np.float64).sum()) / 100.0)
+            uc_cm2 = round(float(rep_a["undercut_area_cm2"]) + float(rep_b["undercut_area_cm2"]), 2)
+            uc_pct = round(min(100.0, 100.0 * uc_cm2 / tot_cm2), 2)
+            max_ang = max(float(rep_a["max_undercut_angle_deg"]), float(rep_b["max_undercut_angle_deg"]))
+            req_draft = round(max_ang + 1.0, 1) if uc_cm2 > 0.0 else 0.0
+            if uc_cm2 <= 0.0:
+                rem = True
+                verdict = "forma wyjmowalna (brak podcięć)"
+            elif max_ang <= 5.0 and uc_pct <= 5.0:
+                rem = True
+                verdict = f"forma wyjmowalna przy pochyleniu ≥ {req_draft:.1f}°"
+            else:
+                rem = False
+                verdict = f"forma tracona (podcięcia {uc_cm2:.1f} cm²)"
+            demolding_report = {
+                "pull_axis": f"{pull_a}/{pull_b}",
+                "total_area_cm2": round(tot_cm2, 2),
+                "undercut_area_cm2": uc_cm2,
+                "undercut_pct": uc_pct,
+                "max_undercut_angle_deg": round(max_ang, 2),
+                "required_draft_deg": req_draft,
+                "removable": rem,
+                "verdict_pl": verdict,
+            }
+    except Exception:
+        demolding_report = None
+    if demolding_report is None:
+        demolding_report = compute_demolding_undercut_report(part_mesh, fw.pour_axis)
+    stats["demolding_report"] = demolding_report
+
     # 6. Export mold halves + cast reference + instructions to ZIP
     parts_dir = output_dir / "formwork_parts"
     parts_dir.mkdir(parents=True, exist_ok=True)
@@ -771,7 +925,7 @@ def build_removable_mold(
         f"Materiał zalewowy: {fill.name}\n"
         f"Zbrojenie: {reinf.name} ({fw.reinforcement_pct:.1f}% obj.)\n"
         f"Objętość gniazda odlewu: {cavity_ml:.1f} ml ({cavity_ml:.2f} cm3)\n"
-        f"Otwór wlewowy: Ø{eff_pour_mm:.1f} mm | Odpowietrzniki: {stats['vents_count']}x Ø{fw.vent_hole_mm:.1f} mm\n"
+        f"Otwór wlewowy: Ø{eff_pour_mm:.1f} mm | Odpowietrzniki: {stats['vents_count']}x Ø{eff_vent_mm:.1f} mm\n"
         f"Luz podziału formy: {clr:.2f} mm\n\n"
         f"Pliki w archiwum:\n"
         f"- mold_half_A.stl : Połówka A z kołkami pozycjonującymi\n"
@@ -794,6 +948,149 @@ def build_removable_mold(
     preview_man = half_a.translate((-shift_dir * sep).tolist()) + half_b.translate((shift_dir * sep).tolist())
     preview_tm = manifold_to_trimesh(preview_man)
     return preview_tm, stats
+
+
+def build_open_top_mold(
+    part_mesh: trimesh.Trimesh,
+    exact_sdf: np.ndarray,
+    xs: np.ndarray,
+    ys: np.ndarray,
+    zs: np.ndarray,
+    spec: BionicSpec,
+    output_dir: Path,
+) -> Tuple[trimesh.Trimesh, Dict[str, Any]]:
+    """Build a single-piece open-top casting tray mold around `part_mesh` with demolding report & ZIP export."""
+    fw = spec.bionic.formwork
+    mw = max(3.0, float(fw.mold_wall_mm))
+    ax = _axis_vec(fw.pour_axis)
+    demolding = compute_demolding_undercut_report(part_mesh, fw.pour_axis)
+
+    stats: Dict[str, Any] = {
+        "pour_ports_count": 0,
+        "vents_count": 0,
+        "rebar_channels_count": 0,
+        "mold_parts_count": 1,
+        "mold_zip_available": False,
+        "part_volume_mm3": 0.0,
+        "mold_volume_mm3": 0.0,
+        "demolding_report": demolding,
+        "brep_warnings": [],
+    }
+    if not demolding.get("removable", True):
+        stats["brep_warnings"].append(f"Analiza wyjmowalności formy otwartej: {demolding['verdict_pl']}.")
+
+    part_man = trimesh_to_manifold(part_mesh)
+    if part_man is None:
+        stats["brep_warnings"].append("Konwersja detalu do B-Rep nie powiodła się — zwrócono model referencyjny.")
+        out_fallback = part_mesh.copy()
+        out_fallback.metadata["cast_part_mesh"] = part_mesh
+        return out_fallback, stats
+
+    stats["part_volume_mm3"] = max(0.0, float(part_man.volume()))
+    bbox = part_man.bounding_box()
+    xmin, ymin, zmin, xmax, ymax, zmax = [float(v) for v in bbox]
+    cx, cy, cz = 0.5 * (xmin + xmax), 0.5 * (ymin + ymax), 0.5 * (zmin + zmax)
+
+    corners = np.array(
+        [[x, y, z] for x in (xmin, xmax) for y in (ymin, ymax) for z in (zmin, zmax)],
+        dtype=np.float64,
+    )
+    proj_corners = corners @ ax
+    part_top_proj = float(np.max(proj_corners))
+    part_bot_proj = float(np.min(proj_corners))
+
+    # 1. Build outer mold tray/jacket (contoured or rectangular block)
+    mold_outer_man: Optional[mf.Manifold] = None
+    if fw.mold_style == "contoured":
+        try:
+            dx = float(xs[1] - xs[0])
+            dy = float(ys[1] - ys[0])
+            dz = float(zs[1] - zs[0])
+            outer_sdf = (exact_sdf - mw).astype(np.float32)
+            eps = max(float(dx), float(dy), float(dz), 1.5)
+            outer_sdf[0, :, :] = np.maximum(outer_sdf[0, :, :], eps)
+            outer_sdf[-1, :, :] = np.maximum(outer_sdf[-1, :, :], eps)
+            outer_sdf[:, 0, :] = np.maximum(outer_sdf[:, 0, :], eps)
+            outer_sdf[:, -1, :] = np.maximum(outer_sdf[:, -1, :], eps)
+            outer_sdf[:, :, 0] = np.maximum(outer_sdf[:, :, 0], eps)
+            outer_sdf[:, :, -1] = np.maximum(outer_sdf[:, :, -1], eps)
+            if np.any(outer_sdf < 0.0) and np.any(outer_sdf > 0.0):
+                v_m, f_m, _, _ = marching_cubes(outer_sdf, level=0.0, spacing=(dx, dy, dz))
+                v_m = v_m + np.array([xs[0], ys[0], zs[0]], dtype=np.float32)
+                outer_tm = trimesh.Trimesh(vertices=v_m, faces=f_m, process=True)
+                mold_outer_man = trimesh_to_manifold(outer_tm)
+                if mold_outer_man is not None:
+                    # Trim flat standing base along pour_axis
+                    mold_outer_man = mold_outer_man.trim_by_plane(
+                        ax.tolist(), float(part_bot_proj - mw * 0.85)
+                    )
+        except Exception as exc:
+            stats["brep_warnings"].append(f"Profilowana forma otwarta nie powiodła się ({exc}) — użyto formy blokowej.")
+            mold_outer_man = None
+
+    if mold_outer_man is None:
+        bx = (xmax - xmin) + 2.0 * mw
+        by = (ymax - ymin) + 2.0 * mw
+        bz = (zmax - zmin) + 2.0 * mw
+        mold_outer_man = mf.Manifold.cube([bx, by, bz], center=True).translate([cx, cy, cz])
+
+    # Leave the entire top face along pour_axis OPEN (keep dot(-ax, p) >= -part_top_proj)
+    mold_outer_man = mold_outer_man.trim_by_plane((-ax).tolist(), -part_top_proj)
+
+    # 2. Subtract part cavity from open-top tray
+    try:
+        mold_full = mold_outer_man - part_man
+        if mold_full.status() != mf.Error.NoError or mold_full.is_empty():
+            raise RuntimeError(f"Open-top mold boolean failed: {mold_full.status()}")
+    except Exception as exc:
+        stats["brep_warnings"].append(f"Odejmowanie gniazda formy otwartej nie powiodło się: {exc}")
+        out_fallback = part_mesh.copy()
+        out_fallback.metadata["cast_part_mesh"] = part_mesh
+        return out_fallback, stats
+
+    mold_tm = manifold_to_trimesh(mold_full)
+    stats["mold_volume_mm3"] = max(0.0, float(mold_full.volume()))
+
+    # 3. Export open-top mold + cast reference + instructions to ZIP
+    parts_dir = output_dir / "formwork_parts"
+    parts_dir.mkdir(parents=True, exist_ok=True)
+    path_mold = parts_dir / "open_top_mold.stl"
+    path_ref = parts_dir / "cast_part_reference.stl"
+    path_txt = parts_dir / "instrukcja_zalewania.txt"
+
+    mold_tm.export(str(path_mold))
+    part_mesh.export(str(path_ref))
+
+    fill = get_fill_material(fw.fill_material)
+    reinf = get_reinforcement(fw.reinforcement)
+    cavity_ml = stats["part_volume_mm3"] / 1000.0
+    path_txt.write_text(
+        f"BioTopo Studio — Instrukcja Formy Otwartej (Open-Top) ({spec.project_name})\n"
+        f"=================================================================\n"
+        f"Tryb: Forma jednoczęściowa otwarta od góry ({fw.mold_style}, oś zalewania {fw.pour_axis})\n"
+        f"Materiał zalewowy: {fill.name}\n"
+        f"Zbrojenie: {reinf.name} ({fw.reinforcement_pct:.1f}% obj.)\n"
+        f"Objętość gniazda odlewu: {cavity_ml:.1f} ml ({cavity_ml:.2f} cm3)\n"
+        f"Analiza wyjmowalności: {demolding['verdict_pl']} "
+        f"(podcięcia: {demolding['undercut_area_cm2']:.2f} cm², wymagane pochylenie: {demolding['required_draft_deg']:.1f}°)\n\n"
+        f"Pliki w archiwum:\n"
+        f"- open_top_mold.stl : Jednoczęściowa forma otwarta od góry\n"
+        f"- cast_part_reference.stl : Docelowy odlew po wyjęciu z formy\n",
+        encoding="utf-8",
+    )
+
+    zip_path = output_dir / "formwork_mold.zip"
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.write(path_mold, arcname="open_top_mold.stl")
+        zf.write(path_ref, arcname="cast_part_reference.stl")
+        zf.write(path_txt, arcname="instrukcja_zalewania.txt")
+    stats["mold_zip_available"] = True
+    stats["mold_zip_path"] = str(zip_path)
+
+    if not isinstance(mold_tm.metadata, dict):
+        mold_tm.metadata = {}
+    mold_tm.metadata["cast_part_mesh"] = part_mesh
+    return mold_tm, stats
 
 
 def collect_cavity_drain_points(

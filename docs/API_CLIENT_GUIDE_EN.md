@@ -110,7 +110,7 @@ FastAPI automatically generates a full **OpenAPI 3.x** specification from Pydant
 | `POST /api/ai/validate_spec` | Body (optional): `BionicSpec` or `{"spec": ...}` | Deterministic validation of geometry, zones, connectivity, and printability before running FEM. |
 | `POST /api/ai/patch_spec` | Body: `{"patch": {...}, "stop_at_stage": 1, "provider_label": "..."}` | Surgical update on the active model (deep-merge + `upsert_zones`, `remove_zones`, `upsert_strokes`, `remove_strokes`). |
 | `POST /api/preset/{preset_id}` | Query: `stop_at_stage=4` | Loads a built-in preset and stops at stage `1..4`. |
-| `POST /api/import_subscription_json` | Body: `{"json_text": "...", "stop_at_stage": 4, "provider_label": "..."}` | Parses JSON (including JSON fenced inside Markdown) and loads it into Studio. |
+| `POST /api/import_subscription_json` | Body: `{"json_text": "...", "stop_at_stage": 4, "provider_label": "...", "as_refinement": false, "strict": false}` | Parses JSON (including JSON fenced inside Markdown) and loads it into Studio. **Note:** defaults to `strict=false` for `.biotop.json` backwards compatibility; pass `strict=true` in automated clients/bots to enforce strict preflight validation (`HTTP 422` on errors). |
 
 ### C. 4-Stage Pipeline Control and Automation
 
@@ -120,13 +120,14 @@ FastAPI automatically generates a full **OpenAPI 3.x** specification from Pydant
 | `POST /api/stage/layout` | `{"spec"?: ..., "target_size_mm"?: [X,Y,Z], "uniform_scale"?: float, "preserve_bolt_holes": true}` | Stage 1: update dimensions/sketch and optionally scale while preserving bolt hole diameters. |
 | `POST /api/stage/fem` | `Optional[BionicSpec]` | Stage 2: 3D Hex8 FEM calculation and stress voxel preview (`latest_fem_preview.ply`). |
 | `POST /api/stage/mesh` | `Optional[BionicSpec]` | Stage 3: HD SDF mesh generation + `manifold3d` B-Rep booleans (runs Stage 2 automatically if cache is stale). |
-| `POST /api/stage/print_prep` | `{"spec"?: ..., "split_for_bed": false, "add_dowel_pins": true, "printer_profile"?: "creality_k1", "split_style": "bio_wave_2d", "seam_clearance_mm": 0.20, "stress_guided": true}` | Stage 4: DfAM analysis (including 3D EDT `wall_audit` for `nozzle_mm`), bed fit check (`bed_fit.fits_without_rotation` & `recommended_rotation_z_deg`), and optional bionic multi-part splitting (`bio_wave_2d`, `organic_dovetail`, `cranial_suture`, `scarf_wave`, `flat`) with `seam_clearance_mm`, `stress_guided` cut placement, and `Ø4.2 mm` dowel sockets. |
+| `POST /api/stage/print_prep` | `{"spec"?: ..., "split_for_bed": false, "add_dowel_pins": true, "printer_profile"?: "creality_k1", "split_style": "bio_wave_2d", "seam_clearance_mm": 0.20, "stress_guided": true, "custom_cut_axis"?: "x"\|"y"\|"z", "custom_cut_offset_mm"?: float, "custom_cut_points"?: [[x1,y1,z1],[x2,y2,z2],[x3,y3,z3]], "auto_lay_flat": true}` | Stage 4: DfAM analysis (multi-criteria orientation including `-Z` upside-down, `tipping_ratio`, `bed_contact_area_mm2`, `support_marks_location`, 3D EDT `wall_audit` for `nozzle_mm`, composite skin+cavity mass), bed fit check, and optional bionic or user-defined plane splitting (works even when the model fits on the bed; `auto_lay_flat` orients halves onto their cut face, with `Ø4.2 mm` dowel sockets). |
 
 ### D. AI, Async Jobs, Critic, Parameter Assistant, and Reference Media
 
 | Method & Path | Body / Parameters | Description |
 | :--- | :--- | :--- |
 | `POST /api/ai/generate` *(alias `/api/generate_ai`)* | `{"prompt": "...", "provider": "heuristic_bionic", "model_name": null, "effort": "high", "stop_at_stage": 4, "refine": false, "reference_ids": [], "design_preferences": {...}}` | Single-step model generation or modification from prompt. |
+| `POST /api/ai/refine_model` | `{"refine_prompt": "...", "provider": "heuristic_bionic", "model_name": null, "effort": "high", "base_version_id": null, "manual_overrides": {...}, "strict": false, "stop_at_stage": 4, "mesh_quality": null, "lang": "en"}` | Targeted model refinement preserving current spec/strategy context and recording `v(N+1)`. `manual_overrides` accepts both flat and nested paths (e.g. `bionic.scale_model_mode`, `optimizer.symmetry`); response returns `applied_manual_overrides`, `ignored_manual_overrides`, and `diff` containing `stroke_changes` and `zone_changes`. Passing `strict=true` fails with `HTTP 422` if any override key is unsupported. |
 | `POST /api/ai/start_job` | `StartAIJobRequest` (`prompt`, `provider`, `model_name`, `effort`, `max_iterations`, `force_full_iterations`, `refine`, `stop_at_stage`, `reference_ids`, `critic_provider`, `critic_model`, `architect_provider`, `architect_model`, `design_preferences`) | Starts the asynchronous `Generate → Critique → Refine` loop in background and returns `job_id`. |
 | `GET /api/ai/job/{job_id}` | — | Returns job status (`running`, `completed`, `failed`, `cancelled`, `awaiting_antigravity`), progress, and iteration history. |
 | `POST /api/ai/job/{job_id}/cancel` | — | Requests cancellation of a running AI job. |
@@ -157,14 +158,16 @@ FastAPI automatically generates a full **OpenAPI 3.x** specification from Pydant
 
 | Method & Path | Description |
 | :--- | :--- |
-| `POST /api/preview_render?include_zones=true` *(also `GET`)* | Renders a 4-view PNG (`Isometric`, `Front XZ`, `Side YZ`, `Top XY`) and returns `preview_url` (`/outputs/renders/...`) and `preview_path`. |
+| `GET/POST /api/preview_render` | Renders either a 4-view sheet (`view="sheet"`) or a single high-res view (`view="iso"\|"top"\|"front"\|"side"\|"bottom"\|"custom"`, default `1920×1080`, `width`/`height` in `320..4096`). Accepts query params or JSON body (`view`, `width`, `height`, `azimuth_deg`, `elevation_deg`, `show_stress`, `transparent_bg`, `show_axes`, `show_title`, `include_zones`). Unknown keys in a POST JSON body are reported in `warnings`. |
+| `GET/POST /api/plate_stress_map` | Generates/returns a top-down Von Mises plate stress map (`latest_plate_stress_top.png`, `latest_plate_stress_grid.json`, `png_base64`, `low_stress_area_pct`). Supports `cut_skylights` (`bool`), `stress_threshold_mpa` (`float \| null`), `max_area_pct` (`0..75`, default `25.0`), and `recalculate` (`bool`). |
+| `POST /api/architectural/tree_support` | Synthesizes a 3D graphic-statics force-equilibrium arboreal support `BionicSpec` + statics audit (`TreeSupportRequest`: `project_name`, `roof_size_xy_mm`, `roof_thickness_mm`, `roof_z_mm`, `trunk_bases_xy`, `branch_targets_per_tree`, `branch_split_ratio_z`, `surface_pressure_kpa`, `material_id`, `model_scale`, `target_safety_factor`, `flat_top_roof`, `scale_model_mode`, `apply_to_state`, `stop_at_stage`). |
 | `GET /api/projects` | Lists saved `.biotop.json` projects. |
 | `POST /api/projects/save` | Saves the active (or body-supplied) project: `{"name": "My_Project", "spec"?: {...}}`. |
 | `POST /api/projects/{project_id}/open` | Loads a saved project and runs the pipeline up to its saved stage. |
 | `DELETE /api/projects/{project_id}` | Deletes a saved project from server storage. |
 | `POST /api/open_freecad?launch_gui=true` | Generates `.FCStd` and `_interfaces.step` (defaults to `launch_gui=true`; pass `?launch_gui=false` for headless automation). |
 | `POST /api/open_blender?launch_gui=true` | Generates `.blend` scene (defaults to `launch_gui=true`; pass `?launch_gui=false` for headless automation). |
-| `GET /api/download/{fmt}` | Downloads the generated binary artifact. Allowed `fmt` values: **`stl`**, **`obj`**, **`ply`**, **`step`**, **`blend`**, **`split_zip`**, **`formwork_zip`** (2-part mold archive: `mold_half_A.stl`, `mold_half_B.stl`, `cast_part_reference.stl`, `instrukcja_zalewania.txt`). |
+| `GET /api/download/{fmt}` | Downloads the generated binary/JSON artifact. Allowed `fmt` values: **`stl`**, **`obj`**, **`ply`**, **`step`**, **`blend`**, **`split_zip`**, **`formwork_zip`** (2-part or `open_top` mold archive), **`skeleton_json`** (also at `GET /api/download/skeleton_json` — exports `biotopo.skeleton.v1` sampled curves & clustered nodes). |
 | `GET /api/docs/user-manual` / `GET /api/docs/api-guide` / `GET /api/docs/ai-assistants` | Returns built-in Markdown documentation; optional query parameter `?lang=pl\|en` selects Polish (default) or English. |
 | `POST /api/server/shutdown` | Gracefully shuts down the BIOTOP server process (`SIGTERM`). |
 
@@ -292,9 +295,13 @@ If an external application wants to execute the entire workflow (loading/generat
    - `role`: `"anchor"` (fixed support), `"ground_contact"` (ground contact foot), `"load"` (applied force zone `force_vector: [Fx, Fy, Fz]` in N), `"keep_out"` (void/clearance zone), `"solid_body"` (auxiliary solid), `"room_cavity"` (architectural interior), `"opening"` (door/window/skylight).
    - `shape`: `"cylinder"`, `"sphere"`, `"box"`, `"dome"`, `"ellipsoid"`.
    - Note for `box` / `dome` / `ellipsoid`: `radius` = half-size along `X`, `hole_radius` = half-size along `Y`, `height` = full height along `Z` (`rounded_mm` fillets `box` edges). For `cylinder`: `radius` = outer radius, `hole_radius` = bolt bore radius (`0` = solid cylinder), `axis` in `"x" | "y" | "z"`.
+   - `add_solid_boss`: `Optional[bool]` (`null` = legacy auto; `false` = apply surface load on a `load` zone without creating a protruding solid boss block).
+   - `preserve_exact_thickness`: `bool` (`false` by default; for `role == "solid_body"`, preserves exact specified thickness without organic inflation or smoothing).
 
 2. **`strokes` (`OrganicStroke[]`)** — smooth 3D curves (especially for `organic_sculpt`):
    - `kind`: `"spine"` (branch/arm/leg), `"plate"` (shell/panel/seat with `flatten_z`), `"ring"` (ring/eyelet/wheel-arch — `points: [[cx, cy, cz]]` or `[[cx, cy, cz], [nx, ny, nz]]`), `"cutout"` (smooth subtraction).
+   - `flat_top`: `bool` (`false` by default; for `kind == "plate"`, clamps the upper surface to a flat plane without capsule waviness or rib blend bulge).
+   - `surface_pressure_kpa`: `float` (`0.0..5000.0`, default `0.0`; distributed surface pressure [kPa] applied directly onto `plate` strokes without creating solid load boss blocks).
    - `mode_hint`: optional (`null` by default) per-stroke local structural form override — any of the 10 base construction modes (`"solid_shell" | "openwork_lattice" | "skeletal_truss" | "exoskeleton_ribs" | "double_skin" | "hyper_spatial" | "graded_cellular" | "geodesic_diagrid" | "ribbed_monocoque" | "tension_membrane"`), e.g., `"solid_shell"` for a seat, `"geodesic_diagrid"` for a backrest, `"skeletal_truss"` for legs.
 
 3. **`bionic` (`BionicParameters`)**:
@@ -312,16 +319,20 @@ If an external application wants to execute the entire workflow (loading/generat
    - `mesh_quality`: `"draft" | "standard" | "high" | "ultra"`
    - `hardware_profile`: `"local_fast" | "local_rtx3060" | "high_end_workstation"`
    - `exact_cad_booleans`: `bool`, `flat_base_cut`: `bool`, `hollow_wall_mm`: `0.0..200.0`
+   - `clip_to_bounding_box`: `bool` (default `false`; hard-clips final SDF geometry to `spec.bounding_box_mm`)
+   - `scale_model_mode`: `bool` (default `false`; nozzle-aware auto-thickening for architectural/engineering scale models with a 1:1 full-scale thickness delta report)
+   - `fenestration_max_area_pct`: `float` (`0.0..75.0`, default `25.0`; maximum area fraction [%] removed by plate skylight/fenestration cutouts)
+   - `fenestration_stress_threshold_mpa`: `Optional[float]` (`>= 0.0`, default `null`; Von Mises stress threshold [MPa] below which plate skylights are cut)
    - `nozzle_mm`: `0.15..2.0` (default `0.4`; FDM extruder nozzle diameter [mm] for hard DfAM minimum wall-thickness 3D EDT audit)
    - `min_wall_mm`: `Optional[float]` (`0.4..20.0`, default `null`; explicit minimum printable wall thickness [mm] — if `null`, derived from `nozzle_mm` & `print_material`)
    - `printer_profile` / `printer_bed_mm`: `[X, Y, Z]`
-   - `formwork` (`FormworkSettings`): optional casting-shell & split-mold parameters (`enabled`: `bool`, `mode`: `"stay_in_place" | "peel_away" | "removable_mold"`, `fill_material`: e.g. `"epoxy_resin" | "pu_foam_structural" | "uhpc_concrete"`, `reinforcement`: e.g. `"chopped_carbon_fiber" | "basalt_fiber" | "carbon_rods" | "steel_rebar"`, `reinforcement_pct`: `0..55`, `wall_mm`, `auto_wall_thickness`, `dimension_reference`: `"outer" | "inner"`, `pour_axis`: `"+z" | "-z" | "+x" | "-x" | "+y" | "-y"`, `pour_port_mm`, `add_pour_funnel`, `vent_hole_mm`, `num_vents`, `internal_ties`, `inner_grip`, `rebar_channels`, `rebar_diameter_mm`, `mold_style`: `"contoured" | "block"`, `mold_wall_mm`, `parting_clearance_mm`, `use_composite_in_fem`).
+   - `formwork` (`FormworkSettings`): optional casting-shell & split-mold parameters (`enabled`: `bool`, `mode`: `"stay_in_place" | "peel_away" | "removable_mold" | "open_top"`, `fill_material`: e.g. `"epoxy_resin" | "pu_foam_structural" | "uhpc_concrete"`, `reinforcement`: e.g. `"chopped_carbon_fiber" | "basalt_fiber" | "carbon_rods" | "steel_rebar"`, `reinforcement_pct`: `0..55`, `wall_mm`, `auto_wall_thickness`, `dimension_reference`: `"outer" | "inner"`, `pour_axis`: `"+z" | "-z" | "+x" | "-x" | "+y" | "-y"`, `pour_port_mm`, `add_pour_funnel`, `vent_hole_mm`, `num_vents`, `auto_adjust_ports_for_flow`: `bool` default `true`, `internal_ties`, `inner_grip`, `rebar_channels`, `rebar_diameter_mm`, `mold_style`: `"contoured" | "block"`, `mold_wall_mm`, `parting_clearance_mm`, `use_composite_in_fem`).
 
-4. **`material` and `print_material`**: `"pla"`, `"petg"`, `"asa"`, `"pa_cf"`, `"tpu"`, `"resin_tough"`, `"pa12_sls"`, `"alsi10mg"`, `"ti64"`, `"ss316l"`, `"concrete_3dp"`, `"concrete"`, `"reinforced_concrete"`, `"geopolymer"`, `"wood_composite"`.
+4. **`material` and `print_material`**: `"pla"`, `"petg"`, `"asa"`, `"pa_cf"`, `"tpu"`, `"resin_tough"`, `"pa12_sls"`, `"alsi10mg"`, `"ti64"`, `"ss316l"`, `"concrete_3dp"`, `"concrete"` (`min_feature_mm = 15.0`), `"reinforced_concrete"`, `"gypsum"` (structural/alpha casting gypsum, `E = 8500 MPa`, `min_feature_mm = 6.0`), `"geopolymer"`, `"wood_composite"`.
 
 5. **`loads` (`LoadSettings`)**: `gravity_g`, `gravity_dir`, `dynamic_factor`, `snow_kpa`, `wind_kpa`, `wind_dir_deg`, `load_combination` (`"simultaneous" | "separate"`), `primary_load_mode` (`"auto" | "custom"`), `primary_load_dir`, `model_scale`, `include_self_weight`, `self_weight_factor`, `live_load_mass_kg`, `gravity_scales_live_load`.
 
-6. **`optimizer` (`OptimizerSettings`)**: `method` (`"simp" | "stress_constrained" | "bone_remodeling" | "sko_tree" | "auto_supreme" | "hybrid_mix"`), `methods_mix`, `max_iterations` (`10..200`), `penal` (`1.0..5.0`), `filter_radius_mm`, `rib_side` (`"outside" | "inside"`), `target_safety_factor` (`1.0..10.0`), `stress_limit_mpa`.
+6. **`optimizer` (`OptimizerSettings`)**: `method` (`"simp" | "stress_constrained" | "bone_remodeling" | "sko_tree" | "auto_supreme" | "hybrid_mix"`), `methods_mix`, `max_iterations` (`10..200`), `penal` (`1.0..5.0`), `filter_radius_mm`, `rib_side` (`"outside" | "inside"`), `target_safety_factor` (`1.0..10.0`), `stress_limit_mpa`, `symmetry` (`List["x"|"y"|"z"]`, default `[]` — enforces mirror symmetry on density/sensitivity fields during FEM optimization), `final_check` (`"off" | "auto"`), `sf_source` (`"coarse" | "final_body"`).
 
 ### Surgical Updates via `patch_spec` (or `patch` in `/api/pipeline/run`)
 

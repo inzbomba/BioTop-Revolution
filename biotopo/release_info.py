@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -14,9 +15,19 @@ APP_NAME = "BioTop Studio"
 APP_ID = "BioTopStudio"
 BUNDLE_ID = "tech.quantumidea.biotopstudio"
 DEFAULT_GITHUB_REPO = "inzbomba/BioTop-Revolution"
-FALLBACK_VERSION = "1.1.1"
+FALLBACK_VERSION = "1.2.0"
+
+ALLOWED_UI_ENV_KEYS: Tuple[str, ...] = (
+    "GEMINI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "XAI_API_KEY",
+    "GROK_BRIDGE_DIR",
+    "BIOTOPO_BRIDGE_DIR",
+)
 
 _VERSION_RE = re.compile(r'^\s*version\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
+_VERSION_INFO_CACHE: Dict[str, Dict[str, Any]] = {}
 
 
 def get_github_repo() -> str:
@@ -143,6 +154,160 @@ def parse_semver(tag: str) -> Tuple[int, ...]:
     while len(parts) < 3:
         parts.append(0)
     return tuple(parts)
+
+
+def get_env_file_path(root_dir: Optional[Path] = None) -> Path:
+    """Resolve the active .env path identically to bootstrap_runtime_env()."""
+    root = Path(root_dir).resolve() if root_dir is not None else Path(__file__).resolve().parent.parent
+    explicit_env = os.getenv("BIOTOPO_ENV_FILE", "").strip()
+    if explicit_env:
+        return Path(explicit_env).expanduser().resolve()
+    manifest_path = find_install_manifest(root)
+    if manifest_path is not None:
+        return (manifest_path.parent / ".env").resolve()
+    return (root / ".env").resolve()
+
+
+def mask_secret_value(val: str) -> str:
+    """Return a masked preview of a secret or env value without exposing full text."""
+    s = (val or "").strip()
+    if not s:
+        return ""
+    if len(s) <= 8:
+        return "••••" + s[-2:] if len(s) >= 2 else "••••"
+    return f"{s[:4]}...{s[-4:]}"
+
+
+def _format_env_value(val: str) -> str:
+    """Format an env value safely for .env file storage."""
+    cleaned = val.replace("\r", "").replace("\n", "").strip()
+    if any(ch in cleaned for ch in (" ", "#", '"', "'", "\t")):
+        escaped = cleaned.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return cleaned
+
+
+def save_env_keys(updates: Dict[str, Optional[str]], root_dir: Optional[Path] = None) -> Path:
+    """Update whitelisted .env keys in-place and synchronize os.environ immediately."""
+    for key in updates:
+        if key not in ALLOWED_UI_ENV_KEYS:
+            raise ValueError(f"Nieobsługiwany lub niedozwolony klucz konfiguracji: {key}")
+
+    env_path = get_env_file_path(root_dir)
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    existed = env_path.is_file()
+    existing_lines = env_path.read_text(encoding="utf-8").splitlines() if existed else []
+
+    normalized: Dict[str, str] = {}
+    for k, v in updates.items():
+        if v is None:
+            continue
+        normalized[k] = str(v).replace("\r", "").replace("\n", "").strip()
+
+    seen_keys = set()
+    new_lines = []
+    for line in existing_lines:
+        stripped = line.strip()
+        candidate = stripped[7:].strip() if stripped.startswith("export ") else stripped
+        matched_key = None
+        if candidate and not candidate.startswith("#") and "=" in candidate:
+            k_part = candidate.split("=", 1)[0].strip()
+            if k_part in normalized:
+                matched_key = k_part
+        if matched_key is not None:
+            seen_keys.add(matched_key)
+            val = normalized[matched_key]
+            if val:
+                new_lines.append(f"{matched_key}={_format_env_value(val)}")
+            # Empty string removes the key cleanly from .env
+            continue
+        new_lines.append(line)
+
+    for k, val in normalized.items():
+        if k in seen_keys or not val:
+            continue
+        new_lines.append(f"{k}={_format_env_value(val)}")
+
+    content = "\n".join(new_lines).rstrip() + ("\n" if new_lines else "")
+    tmp_path = env_path.with_name(f".{env_path.name}.tmp.{os.getpid()}")
+    tmp_path.write_text(content, encoding="utf-8")
+    if not existed and os.name == "posix":
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+    tmp_path.replace(env_path)
+    if not existed and os.name == "posix":
+        try:
+            os.chmod(env_path, 0o600)
+        except OSError:
+            pass
+
+    for k, val in normalized.items():
+        if val:
+            os.environ[k] = val
+        else:
+            os.environ.pop(k, None)
+
+    return env_path
+
+
+def _run_git_cmd(root: Path, *args: str) -> str:
+    """Run a short read-only git query and return trimmed stdout or empty string."""
+    try:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return proc.stdout.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def get_runtime_version_info(root_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """Return app version along with optional git dev metadata (cached per root)."""
+    root = Path(root_dir).resolve() if root_dir is not None else Path(__file__).resolve().parent.parent
+    cache_key = str(root)
+    if cache_key in _VERSION_INFO_CACHE:
+        return dict(_VERSION_INFO_CACHE[cache_key])
+
+    version = read_pyproject_version(root)
+    git_commit = ""
+    git_branch = ""
+    git_date = ""
+    exact_tag = ""
+
+    if (root / ".git").exists():
+        git_commit = _run_git_cmd(root, "rev-parse", "--short", "HEAD")
+        git_branch = _run_git_cmd(root, "rev-parse", "--abbrev-ref", "HEAD")
+        git_date = _run_git_cmd(root, "log", "-1", "--format=%cs")
+        exact_tag = _run_git_cmd(root, "describe", "--tags", "--exact-match", "HEAD")
+
+    is_dev = bool(git_commit) and exact_tag != f"v{version}" and find_install_manifest(root) is None
+    display = f"v{version} · {git_commit}" if (is_dev and git_commit) else f"v{version}"
+    tooltip = (
+        f"BioTop Studio v{version} (dev: {git_branch or 'HEAD'} @ {git_commit}, {git_date or 'local'})"
+        if (is_dev and git_commit)
+        else f"BioTop Studio v{version}"
+    )
+
+    info = {
+        "version": version,
+        "display": display,
+        "tooltip": tooltip,
+        "is_dev": is_dev,
+        "git_commit": git_commit,
+        "git_branch": git_branch,
+        "git_date": git_date,
+    }
+    _VERSION_INFO_CACHE[cache_key] = info
+    return dict(info)
 
 
 def is_newer_version(latest: str, current: str) -> bool:

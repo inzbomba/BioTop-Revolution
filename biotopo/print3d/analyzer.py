@@ -17,15 +17,17 @@ def _compute_nozzle_min_wall_target(spec: BionicSpec, print_mat_id: str) -> Tupl
     explicit_min = getattr(spec.bionic, "min_wall_mm", None)
     if explicit_min is not None:
         return round(nozzle_mm, 2), round(float(explicit_min), 2)
+    raw_perims = getattr(spec.bionic, "wall_perimeters", None)
+    perims = max(1, int(raw_perims or 3))
     mid = str(print_mat_id).lower()
     if any(tok in mid for tok in ("cf", "gf", "carbon", "wood")):
-        target = max(nozzle_mm * 4.0, 1.6)
+        target = max(nozzle_mm * max(perims, 4), 1.6)
     elif mid in ("ti64", "alsi10mg", "ss316l", "pa12_sls", "resin_tough"):
-        target = max(0.8, nozzle_mm * 2.0)
+        target = max(0.8, nozzle_mm * (max(1, int(raw_perims)) if raw_perims is not None else 2.0))
     elif mid in ("concrete_3dp", "concrete", "reinforced_concrete", "geopolymer"):
-        target = max(nozzle_mm * 3.0, 12.0)
+        target = max(nozzle_mm * perims, 12.0)
     else:
-        target = max(nozzle_mm * 3.0, 1.2)
+        target = max(nozzle_mm * perims, 1.2)
     return round(nozzle_mm, 2), round(target, 2)
 
 
@@ -95,11 +97,12 @@ def analyze_3d_printability(
         0.0, min(92.0, (1.0 - (vol_cm3 / max(conventional_cad_cm3, 1e-3))) * 100.0)
     )
 
+    bed_x, bed_y, bed_z = [float(b) for b in spec.bionic.printer_bed_mm]
     if len(mesh.faces) > 0 and len(mesh.vertices) > 0:
         normals = mesh.face_normals
         areas = mesh.area_faces
         centers = mesh.triangles_center
-        bmin, bmax = mesh.bounds
+        vertices = mesh.vertices
         total_area = float(np.sum(areas)) + 1e-6
         plate_tol = 0.35
 
@@ -112,48 +115,129 @@ def analyze_3d_printability(
             elif profile.get("technology") == "sla" or profile.get("category") == "custom":
                 overhang_deg = prof_deg
         sin_thresh = -1.01 if overhang_deg >= 89.5 else -float(np.sin(np.radians(max(0.0, overhang_deg))))
-
-        # Exclude faces resting directly on each orientation's build plate (within 0.35 mm of plate plane)
-        overhang_z_pct = float(np.sum(areas[(normals[:, 2] < sin_thresh) & (centers[:, 2] > float(bmin[2]) + plate_tol)]) / total_area) * 100.0
-        overhang_neg_z_pct = float(np.sum(areas[(-normals[:, 2] < sin_thresh) & (centers[:, 2] < float(bmax[2]) - plate_tol)]) / total_area) * 100.0
-        overhang_y_pct = float(np.sum(areas[(normals[:, 1] < sin_thresh) & (centers[:, 1] > float(bmin[1]) + plate_tol)]) / total_area) * 100.0
-        overhang_neg_y_pct = float(np.sum(areas[(-normals[:, 1] < sin_thresh) & (centers[:, 1] < float(bmax[1]) - plate_tol)]) / total_area) * 100.0
-        overhang_x_pct = float(np.sum(areas[(normals[:, 0] < sin_thresh) & (centers[:, 0] > float(bmin[0]) + plate_tol)]) / total_area) * 100.0
-        overhang_neg_x_pct = float(np.sum(areas[(-normals[:, 0] < sin_thresh) & (centers[:, 0] < float(bmax[0]) - plate_tol)]) / total_area) * 100.0
         ext = [float(v) for v in mesh.extents]
     else:
-        overhang_z_pct = overhang_neg_z_pct = overhang_y_pct = overhang_neg_y_pct = overhang_x_pct = overhang_neg_x_pct = 0.0
+        normals = np.zeros((0, 3), dtype=float)
+        areas = np.zeros((0,), dtype=float)
+        centers = np.zeros((0, 3), dtype=float)
+        vertices = np.zeros((0, 3), dtype=float)
+        total_area = 1e-6
+        plate_tol = 0.35
+        sin_thresh = -float(np.cos(np.radians(45.0)))
         ext = [0.0, 0.0, 0.0]
 
-    bed_x, bed_y, bed_z = [float(b) for b in spec.bionic.printer_bed_mm]
-    orientations: List[Tuple[str, float, Tuple[float, float, float]]] = [
-        ("Z (Standard)", overhang_z_pct, (ext[0], ext[1], ext[2])),
-        ("Z (Odwrócony -Z)", overhang_neg_z_pct, (ext[0], ext[1], ext[2])),
-        ("Y (Na boku +Y)", overhang_y_pct, (ext[0], ext[2], ext[1])),
-        ("Y (Na boku -Y)", overhang_neg_y_pct, (ext[0], ext[2], ext[1])),
-        ("X (Na boku +X)", overhang_x_pct, (ext[1], ext[2], ext[0])),
-        ("X (Na boku -X)", overhang_neg_x_pct, (ext[1], ext[2], ext[0])),
+    orient_defs: List[Tuple[str, np.ndarray, Tuple[float, float, float], Tuple[int, int]]] = [
+        ("Z (Standard)", np.array([0.0, 0.0, 1.0]), (ext[0], ext[1], ext[2]), (0, 1)),
+        ("Z (Odwrócony -Z)", np.array([0.0, 0.0, -1.0]), (ext[0], ext[1], ext[2]), (0, 1)),
+        ("Y (Na boku +Y)", np.array([0.0, 1.0, 0.0]), (ext[0], ext[2], ext[1]), (0, 2)),
+        ("Y (Na boku -Y)", np.array([0.0, -1.0, 0.0]), (ext[0], ext[2], ext[1]), (0, 2)),
+        ("X (Na boku +X)", np.array([1.0, 0.0, 0.0]), (ext[1], ext[2], ext[0]), (1, 2)),
+        ("X (Na boku -X)", np.array([-1.0, 0.0, 0.0]), (ext[1], ext[2], ext[0]), (1, 2)),
     ]
-    best_axis_map = {lbl: pct for lbl, pct, _dims in orientations}
-    fitting_full = [lbl for lbl, _pct, (fu, fv, hw) in orientations if hw <= bed_z and _footprint_fits_bed(fu, fv, bed_x, bed_y)]
-    fitting_z = [lbl for lbl, _pct, (_fu, _fv, hw) in orientations if hw <= bed_z]
+
+    max_ext = max(max(ext), 1.0)
+    orientation_candidates: List[Dict[str, Any]] = []
+    best_axis_map: Dict[str, float] = {}
+    orientation_scores: Dict[str, float] = {}
+    support_marks_map: Dict[str, str] = {}
+    fitting_full: List[str] = []
+    fitting_z: List[str] = []
+
+    for lbl, u_vec, (fu, fv, hw), (h1, h2) in orient_defs:
+        fits_z = hw <= bed_z
+        fits_bed = bool(fits_z and _footprint_fits_bed(fu, fv, bed_x, bed_y))
+        if fits_bed:
+            fitting_full.append(lbl)
+        if fits_z:
+            fitting_z.append(lbl)
+
+        if len(mesh.faces) > 0 and len(mesh.vertices) > 0:
+            proj_c = centers @ u_vec
+            proj_v = vertices @ u_vec
+            min_proj = float(np.min(proj_v))
+            height_mm = float(np.max(proj_v) - min_proj)
+            n_dot_u = normals @ u_vec
+
+            overhang_mask = (n_dot_u < sin_thresh) & (proj_c > min_proj + plate_tol)
+            overhang_area_mm2 = float(np.sum(areas[overhang_mask]))
+            overhang_pct = (overhang_area_mm2 / total_area) * 100.0
+
+            band_tol = max(0.5, 0.008 * height_mm)
+            bed_mask = (proj_c <= min_proj + band_tol) & (n_dot_u < -0.5)
+            bed_contact_area_mm2 = float(np.sum(areas[bed_mask]))
+
+            band_verts = vertices[proj_v <= min_proj + band_tol]
+            if len(band_verts) >= 2:
+                span1 = float(np.ptp(band_verts[:, h1]))
+                span2 = float(np.ptp(band_verts[:, h2]))
+                base_min_span_mm = max(0.5, min(span1, span2))
+            else:
+                base_min_span_mm = 0.5
+
+            tipping_ratio = height_mm / max(base_min_span_mm, 0.5)
+            overhang_heights = np.maximum(0.0, proj_c[overhang_mask] - min_proj)
+            support_volume_est_cm3 = float(np.sum(areas[overhang_mask] * overhang_heights)) / 1000.0
+        else:
+            height_mm = hw
+            overhang_area_mm2 = 0.0
+            overhang_pct = 0.0
+            bed_contact_area_mm2 = 0.0
+            base_min_span_mm = 0.5
+            tipping_ratio = 0.0
+            support_volume_est_cm3 = 0.0
+
+        if overhang_pct < 2.0:
+            marks_loc = "brak istotnych śladów podpór"
+        elif lbl.startswith("Z (Odwrócony"):
+            marks_loc = "na górnej powierzchni / połaci (model odwrócony dachem w dół)"
+        elif lbl.startswith("Z"):
+            marks_loc = "od spodu zwisów / wnętrza konstrukcji"
+        else:
+            marks_loc = f"na bocznej ścianie i zwisach ({lbl})"
+
+        score = overhang_pct * 1.0 + support_volume_est_cm3 * 0.35 + (height_mm / max_ext) * 18.0
+        if tipping_ratio > 3.5:
+            score += (tipping_ratio - 3.5) * 25.0
+        if bed_contact_area_mm2 < max(15.0, 0.015 * total_area):
+            score += 120.0
+
+        best_axis_map[lbl] = overhang_pct
+        orientation_scores[lbl] = score
+        support_marks_map[lbl] = marks_loc
+        orientation_candidates.append({
+            "orientation": lbl,
+            "overhang_pct": round(overhang_pct, 1),
+            "overhang_area_mm2": round(overhang_area_mm2, 1),
+            "bed_contact_area_mm2": round(bed_contact_area_mm2, 1),
+            "base_min_span_mm": round(base_min_span_mm, 2),
+            "height_mm": round(height_mm, 1),
+            "tipping_ratio": round(tipping_ratio, 2),
+            "support_volume_est_cm3": round(support_volume_est_cm3, 2),
+            "support_marks_location": marks_loc,
+            "score": round(score, 2),
+            "fits_bed": fits_bed,
+            "fits_z": fits_z,
+        })
+
+    overhang_z_pct = best_axis_map["Z (Standard)"]
 
     bed_orientation_warning: str | None = None
     if fitting_full:
-        recommended_orientation = min(fitting_full, key=lambda o: best_axis_map[o])
+        recommended_orientation = min(fitting_full, key=lambda o: orientation_scores[o])
     elif fitting_z:
-        recommended_orientation = min(fitting_z, key=lambda o: best_axis_map[o])
+        recommended_orientation = min(fitting_z, key=lambda o: orientation_scores[o])
         bed_orientation_warning = (
             f"Uwaga: model ({ext[0]:.1f}×{ext[1]:.1f}×{ext[2]:.1f} mm) w orientacji '{recommended_orientation}' "
             f"przekracza pole robocze ({bed_x:.0f}×{bed_y:.0f}×{bed_z:.0f} mm) — wymagany podział w Etapie 4."
         )
     else:
-        recommended_orientation = min(best_axis_map, key=best_axis_map.get)  # type: ignore[arg-type]
+        recommended_orientation = min(orientation_scores, key=orientation_scores.get)  # type: ignore[arg-type]
         bed_orientation_warning = (
             f"Uwaga: model ({ext[0]:.1f}×{ext[1]:.1f}×{ext[2]:.1f} mm) przekracza wysokość Z stołu "
             f"({bed_x:.0f}×{bed_y:.0f}×{bed_z:.0f} mm) — wymagany podział w Etapie 4."
         )
     min_overhang_pct = best_axis_map[recommended_orientation]
+    support_marks_location = support_marks_map[recommended_orientation]
 
     flow_mm3_s = float(profile["sustained_flow_mm3_s"]) if profile else 12.0
     overhead = 1.0 if print_mat.process in ("SLS", "SLA", "DMLS") else 1.28
@@ -182,11 +266,69 @@ def analyze_3d_printability(
     if dfam_enforced and bed_orientation_warning:
         compat = f"{compat} | {bed_orientation_warning}"
 
-    # Mass & cost in both structural material and print prototype material
-    selected_mass_g = round(vol_cm3 * (struct_mat.density_kg_m3 / 1000.0), 1)
-    selected_cost_pln = round((selected_mass_g / 1000.0) * struct_mat.cost_per_kg_pln, 2)
-    print_mass_g = round(vol_cm3 * (print_mat.density_kg_m3 / 1000.0), 1)
-    print_cost_pln = round((print_mass_g / 1000.0) * print_mat.cost_per_kg_pln, 2)
+    meta = solver_meta if isinstance(solver_meta, dict) else {}
+    perc_meta = meta.get("percolation_audit")
+
+    # Mass & cost in both structural material and print prototype material (including composite skin+core if active)
+    skin_mass_g = round(vol_cm3 * (struct_mat.density_kg_m3 / 1000.0), 1)
+    core_mass_g = 0.0
+    enclosed_cavity_cm3 = 0.0
+
+    fw_cfg = getattr(spec.bionic, "formwork", None)
+    fw_composite_fem = bool(
+        fw_cfg is not None
+        and bool(getattr(fw_cfg, "enabled", False))
+        and bool(getattr(fw_cfg, "use_composite_in_fem", False))
+    )
+    core_id = str(getattr(spec.bionic, "core_fill_material", "same") or "same").strip().lower()
+    internal_core_mode = str(getattr(spec.bionic, "internal_core_mode", "auto") or "auto").strip().lower()
+    composite_mass_active = (
+        core_id not in ("", "same", "none")
+        and not fw_composite_fem
+        and internal_core_mode != "monolithic_solid"
+    )
+    if composite_mass_active:
+        from biotopo.formwork_materials import _resolve_core_fill_material_props
+
+        core_props = _resolve_core_fill_material_props(core_id)
+    else:
+        core_props = None
+
+    if composite_mass_active and core_props is not None:
+        raw_enc = meta.get("enclosed_cavity_volume_cm3")
+        if raw_enc is not None and float(raw_enc) > 0.0:
+            enclosed_cavity_cm3 = float(raw_enc)
+        elif len(mesh.faces) > 0 and len(mesh.vertices) > 0:
+            try:
+                comps = mesh.split(only_watertight=False)
+            except Exception:
+                comps = []
+            if len(comps) > 1:
+                outer = max(
+                    comps,
+                    key=lambda c: (float(np.prod(c.extents)) if len(c.vertices) > 0 else 0.0, abs(float(c.volume))),
+                )
+                enclosed_cavity_cm3 = max(0.0, (abs(float(outer.volume)) - abs(float(mesh.volume))) / 1000.0)
+            if enclosed_cavity_cm3 <= 0.0 and isinstance(perc_meta, dict):
+                enclosed_cavity_cm3 = max(0.0, float(perc_meta.get("trapped_void_volume_cm3", 0.0) or 0.0))
+        elif isinstance(perc_meta, dict):
+            enclosed_cavity_cm3 = max(0.0, float(perc_meta.get("trapped_void_volume_cm3", 0.0) or 0.0))
+
+        ff = max(0.0, min(1.0, float(getattr(spec.bionic, "foam_fiber_reinforcement", 0.0) or 0.0)))
+        core_rho = float(core_props["density_kg_m3"]) * (1.0 + 0.15 * ff)
+        core_mass_g = round(enclosed_cavity_cm3 * (core_rho / 1000.0), 1)
+        core_cost_per_kg = float(core_props.get("cost_per_kg_pln", 0.0) or 0.0)
+        core_cost_pln = (core_mass_g / 1000.0) * core_cost_per_kg
+        selected_mass_g = round(skin_mass_g + core_mass_g, 1)
+        selected_cost_pln = round((skin_mass_g / 1000.0) * struct_mat.cost_per_kg_pln + core_cost_pln, 2)
+        print_skin_mass_g = vol_cm3 * (print_mat.density_kg_m3 / 1000.0)
+        print_mass_g = round(print_skin_mass_g + core_mass_g, 1)
+        print_cost_pln = round((print_skin_mass_g / 1000.0) * print_mat.cost_per_kg_pln + core_cost_pln, 2)
+    else:
+        selected_mass_g = skin_mass_g
+        selected_cost_pln = round((selected_mass_g / 1000.0) * struct_mat.cost_per_kg_pln, 2)
+        print_mass_g = round(vol_cm3 * (print_mat.density_kg_m3 / 1000.0), 1)
+        print_cost_pln = round((print_mass_g / 1000.0) * print_mat.cost_per_kg_pln, 2)
 
     mass_table: Dict[str, float] = {
         f"★ {struct_mat.name} ({struct_mat.process})": selected_mass_g,
@@ -199,7 +341,6 @@ def analyze_3d_printability(
     }
 
     nozzle_mm, min_wall_target_mm = _compute_nozzle_min_wall_target(spec, print_mat.id)
-    meta = solver_meta if isinstance(solver_meta, dict) else {}
     if meta.get("measured_min_wall_mm") is not None:
         measured_min_wall = float(meta["measured_min_wall_mm"])
         median_wall = float(meta["median_wall_mm"]) if meta.get("median_wall_mm") is not None else measured_min_wall
@@ -272,7 +413,6 @@ def analyze_3d_printability(
         "source": source_mode,
     }
 
-    perc_meta = meta.get("percolation_audit")
     is_powder_or_resin = print_mat.process in ("SLS", "SLA", "DMLS", "SLM")
     if isinstance(perc_meta, dict):
         trapped_pockets = int(perc_meta.get("trapped_pocket_count", 0))
@@ -343,7 +483,7 @@ def analyze_3d_printability(
 
     is_sls_process = bool((profile and profile.get("technology") == "sls") or print_mat.process == "SLS")
     if not dfam_enforced:
-        supports_needed = "Tryb Koncepcyjny — Brak podpór (bez ograniczeń wytwarzania)"
+        supports_needed = "Tryb koncepcyjny — podpory nie są oceniane w trybie koncepcyjnym"
     elif min_overhang_pct < 12.0 or is_sls_process:
         supports_needed = "Brak podpór (Samonośny dla wybranego procesu)"
     else:
@@ -437,6 +577,9 @@ def analyze_3d_printability(
         "surface_area_cm2": round(area_cm2, 1),
         "selected_material": struct_mat.model_dump(),
         "selected_mass_g": selected_mass_g,
+        "skin_mass_g": skin_mass_g,
+        "core_mass_g": core_mass_g,
+        "enclosed_cavity_volume_cm3": round(enclosed_cavity_cm3, 2),
         "selected_cost_pln": selected_cost_pln,
         "print_material": print_mat.model_dump(),
         "print_mass_g": print_mass_g,
@@ -447,6 +590,8 @@ def analyze_3d_printability(
         "overhang_z_pct": round(overhang_z_pct, 1),
         "best_orientation": recommended_orientation,
         "best_orientation_overhang_pct": round(min_overhang_pct, 1),
+        "orientation_candidates": orientation_candidates,
+        "support_marks_location": support_marks_location,
         "bed_orientation_warning": bed_orientation_warning,
         "supports_needed": supports_needed,
         "estimated_print_time_min": est_print_minutes,

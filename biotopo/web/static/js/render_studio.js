@@ -257,6 +257,15 @@ export const MATERIAL_PBR_PROFILES = {
     sheenRoughness: 0.85,
     envMapIntensity: 0.62,
   },
+  gypsum: {
+    metalness: 0.0,
+    roughness: 0.72,
+    clearcoat: 0.04,
+    clearcoatRoughness: 0.75,
+    sheen: 0.05,
+    sheenRoughness: 0.85,
+    envMapIntensity: 0.72,
+  },
   geopolymer: {
     metalness: 0.0,
     roughness: 0.88,
@@ -274,7 +283,16 @@ export const MATERIAL_PBR_PROFILES = {
     sheen: 0.18,
     sheenRoughness: 0.72,
     envMapIntensity: 0.65,
-  },  // v1.0.6 foam cores and advanced materials (added on domino/poprawki)
+  },
+  gl24h: {
+    metalness: 0.0,
+    roughness: 0.68,
+    clearcoat: 0.08,
+    clearcoatRoughness: 0.55,
+    sheen: 0.14,
+    sheenRoughness: 0.7,
+    envMapIntensity: 0.68,
+  },  // v1.0.6 foam cores and advanced materials
   pu_foam_structural: {
     metalness: 0.0,
     roughness: 0.86,

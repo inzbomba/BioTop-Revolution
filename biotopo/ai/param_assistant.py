@@ -11,7 +11,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from biotopo.ai.router import CLAUDE_CLI_MODELS
+from biotopo.ai.router import CLAUDE_CLI_MODELS, CODEX_CLI_MODELS
 from biotopo.materials import MATERIALS
 from biotopo.models import INTERNAL_CORE_MODES, _INTERNAL_CORE_MODE_ALIASES, _PATTERN_ALIASES
 
@@ -590,8 +590,8 @@ _PRINT_STRUCTURE_MODE_ALIASES: Dict[str, str] = {
 def _bridge_dir() -> Path:
     if BRIDGE_DIR != _DEFAULT_BRIDGE_DIR:
         return BRIDGE_DIR
-    env_dir = os.getenv("GROK_BRIDGE_DIR", "").strip()
-    return Path(env_dir) if env_dir else BRIDGE_DIR
+    env_dir = os.getenv("GROK_BRIDGE_DIR", "").strip() or os.getenv("BIOTOPO_BRIDGE_DIR", "").strip()
+    return Path(env_dir).expanduser() if env_dir else BRIDGE_DIR
 
 
 def _to_float(val: Any) -> Optional[float]:
@@ -2310,6 +2310,26 @@ def list_assistant_providers(router: Any) -> Dict[str, Any]:
         "note_en": "Default engine using your Claude subscription.",
     })
 
+    cx_cli = by_id.get("codex_cli") or {}
+    providers.append({
+        "id": "codex_cli",
+        "available": bool(cx_cli.get("available")),
+        "models": cx_cli.get("models") or CODEX_CLI_MODELS,
+        "default_model": "default",
+        "default_effort": "",
+        "efforts": [],
+        "billing": "subscription",
+        "async": False,
+        "label_pl": "💳 OpenAI Codex CLI (Abonament ChatGPT)",
+        "label_en": "💳 OpenAI Codex CLI (ChatGPT Subscription)",
+        "note_pl": "Korzysta z konta ChatGPT Plus/Pro przez `codex login`."
+        if cx_cli.get("available")
+        else "Zainstaluj `npm i -g @openai/codex` i uruchom `codex login`.",
+        "note_en": "Uses your ChatGPT Plus/Pro subscription via `codex login`."
+        if cx_cli.get("available")
+        else "Install `npm i -g @openai/codex` and run `codex login`.",
+    })
+
     providers.append({
         "id": "grok_bridge",
         "available": bool(grok["available"]),
@@ -2342,6 +2362,7 @@ def list_assistant_providers(router: Any) -> Dict[str, Any]:
     })
 
     for pid, lbl_pl, lbl_en in (
+        ("grok_api", "💲 SuperGrok / xAI API (płatne $)", "💲 SuperGrok / xAI API (paid $)"),
         ("gemini_api", "💲 Google Gemini API (płatne $)", "💲 Google Gemini API (paid $)"),
         ("claude_api", "💲 Claude Anthropic API (płatne $)", "💲 Claude Anthropic API (paid $)"),
         ("openai_api", "💲 OpenAI API (płatne $)", "💲 OpenAI API (paid $)"),

@@ -13,7 +13,7 @@
       }
     }
   </script>
-  <link rel="stylesheet" href="/static/css/studio.css?v=20261212a" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=20261214a" />
 </head>
 <body>
   <header>
@@ -24,6 +24,7 @@
         <circle cx="18" cy="18" r="3.2" fill="var(--accent)"/>
       </svg>
       <span class="brand-badge">BIOTOP</span>
+      <span id="appVersionBadge" class="brand-version" title="Wersja BioTop Studio"></span>
       <span class="brand-sub" data-i18n="brandSub">Stwarzanie Organiczne — Projektowanie AI, Bionika</span>
     </div>
     <div class="top-actions">
@@ -43,6 +44,7 @@
       <button type="button" class="btn btn-sm" id="btnOnboardingTour" onclick="openOnboardingTour()" title="Przewodnik po nowościach i skrótach 3D">
         <span data-i18n="onboardingTourBtn">✨ Przewodnik</span>
       </button>
+      <button type="button" class="btn btn-sm" id="btnAiSettings" onclick="openAiSettingsModal()" title="Konfiguruj silniki AI, abonamentowe CLI/mosty (Claude, Codex, Grok Bot) i klucze API (.env)">⚙️ Silniki AI</button>
       <button type="button" class="btn btn-sm" id="btnAiIntegration" onclick="openAiIntegrationModal()" title="Połącz własnego AI Agenta (Ścieżka instrukcji / Prompt / MCP / llms.txt)" data-i18n="aiConnectBtn">🤖 Połącz AI</button>
       <div class="header-dropdown">
         <button type="button" class="btn btn-sm header-dropdown-trigger" id="btnMenuExport" onclick="toggleHeaderMenu('menuExportDropdown', event)" aria-expanded="false" aria-haspopup="true" data-i18n="menuExportBtn">⬇️ Eksport &amp; Mosty ▾</button>
@@ -57,6 +59,7 @@
           <div class="header-menu-section-lbl">Pola &amp; Pakiety</div>
           <a class="header-menu-item" href="/api/download/field_npz" download data-i18n="dlFieldNpzMenu">🧲 .biotop.field.npz</a>
           <a class="header-menu-item" href="/api/download/wolff_json" download data-i18n="dlWolffJson">🦴 Linie Wolffa (.json)</a>
+          <a class="header-menu-item" href="/api/download/skeleton_json" download data-i18n="dlSkeletonJson">🕸️ Szkielet 3D (skeleton.json)</a>
           <a class="header-menu-item" href="/api/download/organ_recipe_zip" download data-i18n="dlOrganRecipeZipMenu">🧬 Przepis na Organ ZIP</a>
           <div class="header-menu-sep"></div>
           <div class="header-menu-section-lbl">Mosty CAD</div>
@@ -171,7 +174,7 @@
           </div>
           <div class="ai-mode-switcher" role="group" aria-label="Tryb pracy AI">
             <button type="button" id="btnModeAutoApi" class="ai-mode-pill active" title="Automatyczne generowanie lokalne lub przez wybrane API AI">⚡ Auto / API</button>
-            <button type="button" id="btnModeWebChat" class="ai-mode-pill" title="Praca przez zwykłe okno czatu ChatGPT / Gemini / Grok bez kluczy API (obsługuje też poprawki i obrazy)">💬 Zwykły Czat AI</button>
+            <button type="button" id="btnModeWebChat" class="ai-mode-pill" data-i18n="modeWebChatBtn" title="Praca przez zwykłe okno czatu ChatGPT / Gemini / Grok bez kluczy API (obsługuje też poprawki i obrazy)">💬 Zwykły Czat AI</button>
           </div>
         </div>
 
@@ -186,8 +189,8 @@
         <!-- 1. MAIN PROMPT HERO CARD -->
         <div id="mainPromptHeroCard" class="card prompt-hero-card">
           <div class="card-title">
-            <span>🌱 Stwarzanie ze słowa (Główny Prompt)</span>
-            <span class="status-pill" id="providerBadge">Auto-Reżyser</span>
+            <span data-i18n="mainPromptHeroTitle">🌱 Stwarzanie ze słowa (Główny Prompt)</span>
+            <span class="status-pill" id="providerBadge" data-i18n="providerBadgeAutoDir">Auto-Reżyser</span>
           </div>
 
           <div class="prompt-hero-subtitle" id="promptHeroSubtitle">
@@ -196,6 +199,7 @@
 
           <div id="wizStep1QuickBar" class="wiz-step1-quick-bar">
             <select id="wizStep1ProviderSelect" class="wiz-mini-select" title="Silnik AI"></select>
+            <button type="button" id="btnQuickAiSettings" class="wiz-mini-pill" onclick="openAiSettingsModal()" title="Konfiguruj silniki AI, abonamentowe CLI/mosty i klucze API">⚙️ Silniki</button>
             <button type="button" id="btnWizAddRef" class="wiz-mini-pill" title="Dodaj zdjęcie lub wideo referencyjne">📷 Referencja <span id="wizRefCountBadge"></span></button>
           </div>
 
@@ -214,53 +218,73 @@
 
           <!-- UNIFIED WEB CHAT MODE PANEL (ChatGPT / Gemini / Grok — Zero API Keys) -->
           <div id="webChatModePanel" class="webchat-mode-panel" style="display:none;">
-            <div class="webchat-head-note">💬 Praca przez zwykłe okno czatu (bez kluczy API). Tryby API są wygaszone.</div>
+            <div class="webchat-head-note" data-i18n="wcHeadNote">💬 Praca przez zwykłe okno czatu (bez kluczy API). Tryby API są wygaszone.</div>
+            <div id="webChatStepsGuide" class="webchat-steps-guide">
+              <span>1. Opisz</span>
+              <span class="wiz-arrow">→</span>
+              <span>2. Skopiuj pakiet &amp; wklej w czat</span>
+              <span class="wiz-arrow">→</span>
+              <span>3. Wklej odpowiedź JSON i Zastosuj</span>
+            </div>
             <div class="webchat-type-tabs">
-              <button type="button" id="btnWcTypeNew3d" class="btn btn-sm active">🆕 Nowy 3D</button>
-              <button type="button" id="btnWcTypeRefine3d" class="btn btn-sm">🔧 Poprawka v1→v2</button>
-              <button type="button" id="btnWcTypeImage" class="btn btn-sm">🖼️ Obraz / Render</button>
+              <button type="button" id="btnWcTypeNew3d" class="btn btn-sm active" data-i18n="wcTypeNew3d">🆕 Nowy 3D</button>
+              <button type="button" id="btnWcTypeRefine3d" class="btn btn-sm" data-i18n="wcTypeRefine3d">🔧 Poprawka v1→v2</button>
+              <button type="button" id="btnWcTypeImage" class="btn btn-sm" data-i18n="wcTypeImage">🖼️ Obraz / Render</button>
+            </div>
+
+            <div id="webChatRefineWrap" class="webchat-refine-wrap" style="display:none;">
+              <label for="webChatRefineInput" style="font-size:0.72rem; font-weight:600; color:var(--text-soft);">🔧 Co dokładnie poprawić w obecnym modelu?</label>
+              <textarea id="webChatRefineInput" rows="2" placeholder="Opisz zmianę, np. 'pogrub żebra o 2 mm, wygładź górną krawędź, dodaj otwory montażowe M5'..."></textarea>
+              <div class="webchat-refine-chips">
+                <button type="button" class="chip" data-wc-refine="Pogrub żebra i zwiększ sztywność konstrukcji">🦴 Sztywniejsze żebra</button>
+                <button type="button" class="chip" data-wc-refine="Wygładź przejścia i zaokrąglij ostre krawędzie">✨ Gładsza forma</button>
+                <button type="button" class="chip" data-wc-refine="Zwiększ grubość ścianek o 1.5 mm">🧱 Grubsze ścianki</button>
+                <button type="button" class="chip" data-wc-refine="Odchudź kratownicę zachowując nośność">🪶 Lżejsza kratownica</button>
+              </div>
             </div>
 
             <div id="webChatImageTools" class="webchat-image-tools" style="display:none;">
               <div class="webchat-img-submodes">
-                <button type="button" id="btnWcImgConcept" class="btn btn-sm active">🎨 Koncept 2D → 3D</button>
-                <button type="button" id="btnWcImgRender3d" class="btn btn-sm">📸 Render 3D</button>
+                <button type="button" id="btnWcImgConcept" class="btn btn-sm active" data-i18n="wcImgConcept">🎨 Koncept 2D → 3D</button>
+                <button type="button" id="btnWcImgRender3d" class="btn btn-sm" data-i18n="wcImgRender3d">📸 Render 3D</button>
               </div>
               <div id="webChatStyleChips" class="chat-img-style-chips"></div>
               <div id="webChat3dCopyRow" style="display:none; gap:6px; flex-wrap:wrap;">
-                <button type="button" id="btnWcCopy3dPng" class="btn btn-sm">📋 Kopiuj obraz 3D</button>
-                <button type="button" id="btnWcDownload3dPng" class="btn btn-sm">⬇️ Pobierz PNG 3D</button>
+                <button type="button" id="btnWcCopy3dPng" class="btn btn-sm" data-i18n="wcCopy3dPng">📋 Kopiuj obraz 3D</button>
+                <button type="button" id="btnWcDownload3dPng" class="btn btn-sm" data-i18n="wcDownload3dPng">⬇️ Pobierz PNG 3D</button>
               </div>
             </div>
 
             <div class="webchat-send-row">
-              <button type="button" id="btnWebChatCopyPacket" class="btn btn-primary btn-sm" style="flex:1; justify-content:center;">📋 Kopiuj pakiet dla czatu</button>
+              <button type="button" id="btnWebChatCopyPacket" class="btn btn-primary btn-sm" style="flex:1; justify-content:center;" data-i18n="wcCopyPacket">📋 Kopiuj pakiet dla czatu</button>
               <button type="button" id="btnWcOpenChatGpt" class="btn btn-sm">ChatGPT</button>
               <button type="button" id="btnWcOpenGemini" class="btn btn-sm">Gemini</button>
               <button type="button" id="btnWcOpenGrok" class="btn btn-sm">Grok</button>
             </div>
 
+            <div id="webChatFlowHint" class="webchat-flow-hint" style="display:none;"></div>
+
             <div id="webChatDropWrap" class="webchat-drop-wrap">
-              <textarea id="webChatUniversalInput" rows="3" placeholder="Wklej odpowiedź z czatu: JSON modelu/poprawki LUB obrazek (Ctrl+V) albo kliknij poniżej aby wybrać plik..."></textarea>
+              <textarea id="webChatUniversalInput" rows="3" data-i18n-placeholder="wcUniversalPlaceholder" placeholder="Wklej odpowiedź z czatu: JSON modelu/poprawki LUB obrazek (Ctrl+V) albo kliknij poniżej aby wybrać plik..."></textarea>
               <input type="file" id="webChatFileInput" accept="image/*" style="display:none;" />
               <div id="webChatImgPreviewWrap" class="webchat-img-preview-wrap" style="display:none;">
                 <img id="webChatImgPreview" alt="Wklejony obraz z czatu" />
-                <span id="webChatImgPreviewLabel" style="font-size:0.7rem; color:var(--accent);">Obraz dołączony jako referencja 3D</span>
+                <span id="webChatImgPreviewLabel" style="font-size:0.7rem; color:var(--accent);" data-i18n="wcImgPreviewLbl">Obraz dołączony jako referencja 3D</span>
               </div>
               <div class="webchat-apply-row">
-                <button type="button" id="btnWebChatPickFile" class="btn btn-sm">🖼️ Wczytaj obraz</button>
-                <button type="button" id="btnWebChatApplyReply" class="btn btn-primary btn-sm" style="flex:1; justify-content:center;">🚀 Zastosuj odpowiedź z czatu</button>
+                <button type="button" id="btnWebChatPickFile" class="btn btn-sm" data-i18n="wcPickFile">🖼️ Wczytaj obraz</button>
+                <button type="button" id="btnWebChatApplyReply" class="btn btn-primary btn-sm" style="flex:1; justify-content:center;" data-i18n="wcApplyReply">🚀 Zastosuj odpowiedź z czatu</button>
               </div>
             </div>
           </div>
 
           <div class="seeds-section">
-            <div class="seeds-label">Ziarna inspiracji (bioniczno-matematyczne):</div>
+            <div class="seeds-label" data-i18n="seedsLabel">Ziarna inspiracji (bioniczno-matematyczne):</div>
             <div id="inspirationSeedsWrap" class="seeds-wrap"></div>
           </div>
 
           <div class="recipes-section">
-            <div class="seeds-label">Zapisane receptury / fuzje:</div>
+            <div class="seeds-label" data-i18n="recipesLabel">Zapisane receptury / fuzje:</div>
             <div id="savedRecipesList" class="recipes-list"></div>
           </div>
 
@@ -268,16 +292,16 @@
           <div id="specValidationBanner" class="spec-val-banner" style="display:none;"></div>
 
           <details id="moreAiToolsDetails" class="more-ai-tools-details">
-            <summary>🧰 Więcej narzędzi AI (Warianty, Krytyk, Pętla, Obraz, JSON)</summary>
+            <summary data-i18n="moreAiToolsSummary">🧰 Więcej narzędzi AI (Warianty, Krytyk, Pętla, Obraz, JSON)</summary>
             <div class="more-ai-tools-body">
               <div class="secondary-ai-actions">
-                <button class="btn btn-sm api-only-control" id="btnAiNew" style="justify-content:center;" onclick="generateWithAI(false)">⚙️ Pełna Pętla AI</button>
+                <button class="btn btn-sm api-only-control" id="btnAiNew" style="justify-content:center;" onclick="generateWithAI(false)" data-i18n="btnAiNewLoop">⚙️ Pełna Pętla AI</button>
                 <button class="btn btn-sm api-only-control" id="btnAiRefine" style="justify-content:center;" onclick="generateWithAI(true)">🔧 Zmień Obecny</button>
                 <button class="btn btn-sm" style="justify-content:center; border-color:#a855f7; color:var(--purple-text);" onclick="openVariantsModal()">🎨 Warianty A/B/C</button>
-                <button class="btn btn-sm" id="btnOpenChatImageFromPrompt" style="justify-content:center; border-color:rgba(16,185,129,0.5); color:var(--accent);" onclick="openChatImageModal('concept')">🖼️ Obraz z Czatu AI</button>
+                <button class="btn btn-sm" id="btnOpenChatImageFromPrompt" style="justify-content:center; border-color:rgba(16,185,129,0.5); color:var(--accent);" onclick="openChatImageModal('concept')" data-i18n="btnOpenChatImage">🖼️ Obraz z Czatu AI</button>
               </div>
               <div style="display:grid; grid-template-columns: 1fr 1fr; gap:6px;">
-                <button type="button" class="btn btn-sm api-only-control" id="btnCritiqueCurrent" style="justify-content:center;" onclick="runCurrentModelCritique()">🧐 Krytyk 4-rzutowy</button>
+                <button type="button" class="btn btn-sm api-only-control" id="btnCritiqueCurrent" style="justify-content:center;" onclick="runCurrentModelCritique()" data-i18n="critiqueBtn">🧐 Krytyk 4-rzutowy</button>
                 <button type="button" class="btn btn-sm" style="justify-content:center;" onclick="openSubscriptionModal()">📋 JSON / Exchange</button>
               </div>
             </div>
@@ -289,13 +313,13 @@
         <!-- 2. COMPACT AI DECISIONS & NATURE STRATEGY AUTOFUSION CARD -->
         <div id="aiDecisionsCard" class="card ai-decisions-card">
           <div class="card-title">
-            <span>🧬 Decyzje AI &amp; Autofuzja Strategii Natury</span>
+            <span data-i18n="aiDecisionsTitle">🧬 Decyzje AI &amp; Autofuzja Strategii Natury</span>
             <span class="status-pill" id="aiDecisionsStatusPill">Auto</span>
           </div>
 
           <div id="wizStep2PromptBanner" class="wiz-prompt-banner" style="display:none;">
             <span id="wizStep2PromptQuote" class="wiz-prompt-quote"></span>
-            <button type="button" id="btnWizEditPrompt" class="btn btn-sm">✏️ Zmień</button>
+            <button type="button" id="btnWizEditPrompt" class="btn btn-sm" data-i18n="btnWizEdit">✏️ Zmień</button>
           </div>
           <div id="wizStep2LoadingRow" class="wiz-loading-row" style="display:none;">
             ⏳ Analizuję prompt i dobieram strategie natury...
@@ -303,7 +327,7 @@
 
           <div class="fusion-header-row">
             <span id="aiBalanceLabel" class="ai-balance-label">Organiczność · Matematyka</span>
-            <button type="button" class="btn btn-sm" onclick="switchTab('tabBionic')">🎛️ Edytuj w Bionice</button>
+            <button type="button" class="btn btn-sm" onclick="switchTab('tabBionic')" data-i18n="editInBionicsBtn">🎛️ Edytuj w Bionice</button>
           </div>
 
           <div id="strategyFusionBar" class="strategy-fusion-bar" aria-label="Proporcje autofuzji strategii natury"></div>
@@ -311,10 +335,10 @@
 
           <div id="wizStep2QuickTools" class="wiz-step2-quick-tools">
             <div class="wiz-preset-row">
-              <button type="button" class="wiz-mini-pill" data-wiz-preset="organic">🌿 Organiczne</button>
-              <button type="button" class="wiz-mini-pill" data-wiz-preset="hybrid">⚖️ Hybryda 50/50</button>
-              <button type="button" class="wiz-mini-pill" data-wiz-preset="math">🔷 Matematyczne</button>
-              <button type="button" class="wiz-mini-pill" data-wiz-preset="openwork">🪶 Ażurowe</button>
+              <button type="button" class="wiz-mini-pill" data-wiz-preset="organic" data-i18n="wizPresetOrganic">🌿 Organiczne</button>
+              <button type="button" class="wiz-mini-pill" data-wiz-preset="hybrid" data-i18n="wizPresetHybrid">⚖️ Hybryda 50/50</button>
+              <button type="button" class="wiz-mini-pill" data-wiz-preset="math" data-i18n="wizPresetMath">🔷 Matematyczne</button>
+              <button type="button" class="wiz-mini-pill" data-wiz-preset="openwork" data-i18n="wizPresetOpenwork">🪶 Ażurowe</button>
             </div>
             <div id="wizStrategyChipPicker" class="wiz-strategy-chip-picker"></div>
           </div>
@@ -325,20 +349,20 @@
           <div id="generationStagesStrip" class="generation-stages-strip" style="display:none;"></div>
 
           <details id="aiOverridesDetails" class="ai-overrides-details">
-            <summary>🎚️ Proporcje autofuzji strategii &amp; Przypięte parametry</summary>
+            <summary data-i18n="aiOverridesSummary">🎚️ Proporcje autofuzji strategii &amp; Przypięte parametry</summary>
             <div class="ai-overrides-body">
               <div id="ovPinnedList" class="ov-pinned-list"></div>
-              <div class="ov-weights-title">Proporcje autofuzji strategii natury:</div>
+              <div class="ov-weights-title" data-i18n="ovWeightsTitle">Proporcje autofuzji strategii natury:</div>
               <div id="ovStrategySliders" class="ov-strategy-sliders"></div>
               <div style="display:flex; justify-content:flex-end;">
-                <button type="button" id="btnResetAutoOverrides" class="btn btn-sm">↺ Przywróć pełne Auto</button>
+                <button type="button" id="btnResetAutoOverrides" class="btn btn-sm" data-i18n="resetAutoOverridesBtn">↺ Przywróć pełne Auto</button>
               </div>
             </div>
           </details>
 
           <div class="decisions-actions-row">
-            <button type="button" id="btnCardAutoGenerate" class="btn btn-primary btn-sm wizard-only-btn" style="flex:1; justify-content:center;">🚀 Generuj z tym planem</button>
-            <button type="button" id="btnSaveRecipe" class="btn btn-sm">💾 Zapisz recepturę</button>
+            <button type="button" id="btnCardAutoGenerate" class="btn btn-primary btn-sm wizard-only-btn" style="flex:1; justify-content:center;" data-i18n="btnCardAutoGen">🚀 Generuj z tym planem</button>
+            <button type="button" id="btnSaveRecipe" class="btn btn-sm" data-i18n="btnSaveRecipe">💾 Zapisz recepturę</button>
           </div>
         </div>
 
@@ -349,9 +373,9 @@
           </div>
           <div id="wizStep3MetricsGrid" class="wiz-step3-metrics">
             <div class="wiz-step3-metric"><span>SF</span><strong id="wizMetSf">-</strong></div>
-            <div class="wiz-step3-metric"><span>Masa</span><strong id="wizMetMass">-</strong></div>
-            <div class="wiz-step3-metric"><span>Rdzeń</span><strong id="wizMetCore">-</strong></div>
-            <div class="wiz-step3-metric"><span>Indeks Kości</span><strong id="wizMetBoneIdx">-</strong></div>
+            <div class="wiz-step3-metric"><span data-i18n="wizMetMassLbl">Masa</span><strong id="wizMetMass">-</strong></div>
+            <div class="wiz-step3-metric"><span data-i18n="wizMetCoreLbl">Rdzeń</span><strong id="wizMetCore">-</strong></div>
+            <div class="wiz-step3-metric"><span data-i18n="wizMetBoneIdxLbl">Indeks Kości</span><strong id="wizMetBoneIdx">-</strong></div>
           </div>
           <div class="decisions-actions-row" style="flex-wrap:wrap;">
             <button type="button" id="btnWizRunCritique" class="btn btn-sm api-only-control">🧐 Krytyk 3D</button>
@@ -396,6 +420,10 @@
           <div class="morfopilot-spotlight-sub" data-i18n="morfoSpotlightSub">
             Wydawaj polecenia zmian parametrów, sprawdzaj model z podglądem 3D Vision, uruchamiaj etapy i zapisuj pamięć projektanta.
           </div>
+          <div class="morfopilot-spotlight-engine-row">
+            <select id="morfoSpotlightProviderSelect" class="wiz-mini-select" title="Silnik AI dla MorfoPilot AI" onchange="onMorfoSpotlightProviderChange()"></select>
+            <button type="button" class="wiz-mini-pill" onclick="openAiSettingsModal()" title="Konfiguruj silniki CLI, mosty i klucze API">⚙️</button>
+          </div>
           <div class="morfopilot-spotlight-row">
             <input type="text" id="morfoSpotlightInput" data-i18n-placeholder="morfoSpotlightPlaceholder" placeholder="Polecenie dla MorfoPilota (Enter), np. zmień materiał na Ti64..." onkeydown="if(event.key==='Enter'){event.preventDefault();runMorfoSpotlightCommand();}" />
             <button type="button" id="btnMorfoSpotlightSend" class="btn btn-primary btn-sm" onclick="runMorfoSpotlightCommand()" title="Wykonaj w MorfoPilot AI">▶</button>
@@ -411,7 +439,7 @@
         <!-- ETAP 1: DIMENSIONS (VISIBLE WITHOUT COLLAPSED ACCORDION) -->
         <div id="dimensionsStage1Card" class="card dimensions-stage1-card">
           <div class="card-title">
-            <span>📐 Etap 1: Wymiary &amp; Gabaryty (mm)</span>
+            <span data-i18n="dimStage1Title">📐 Etap 1: Wymiary &amp; Gabaryty (mm)</span>
             <span class="status-pill" id="bedFitMiniBadge">Stół OK</span>
           </div>
           <div class="dim-grid">
@@ -444,14 +472,14 @@
 
         <!-- 4. COLLAPSED BY DEFAULT: ADVANCED TECHNICAL PARAMETERS (AUTO) -->
         <details id="advancedTechParamsDetails" class="card advanced-tech-details">
-          <summary>⚙️ Parametry szczegółowe (silnik AI, referencje, pętla, presety)</summary>
+          <summary data-i18n="advTechSummary">⚙️ Parametry szczegółowe (silnik AI, referencje, pętla, presety)</summary>
           <div class="advanced-tech-body">
             <div class="card-subblock">
               <div class="card-title">
-                <span>Silnik AI &amp; Tryb Pętli</span>
+                <span data-i18n="advAiLoopTitle">Silnik AI &amp; Tryb Pętli</span>
               </div>
               <div>
-                <label>Silnik AI (Abonamenty, Antigravity MCP lub lokalny):</label>
+                <label data-i18n="advAiEngineLbl">Silnik AI (Abonamenty, Antigravity MCP lub lokalny):</label>
                 <select id="aiProviderSelect" onchange="onProviderChange()"></select>
               </div>
 
@@ -472,7 +500,7 @@
               </div>
 
               <div>
-                <label>Zdjęcia &amp; Wideo Referencyjne:</label>
+                <label data-i18n="advRefsLbl">Zdjęcia &amp; Wideo Referencyjne:</label>
                 <div id="refDropZone" class="ref-drop-zone">
                   <span>📷 Przeciągnij zdjęcia/wideo, kliknij lub wklej (Ctrl+V)</span>
                   <input type="file" id="refFileInput" multiple accept="image/*,video/*" style="display:none;" />
@@ -498,12 +526,12 @@
                   <input type="range" id="rngAiIters" min="1" max="8" value="3" oninput="document.getElementById('valAiIters').innerText = this.value + ' iter.'" />
                   <label style="cursor:pointer; display:flex; align-items:center; gap:6px; margin:0; font-size:0.73rem;">
                     <input type="checkbox" id="chkForceFullIters" checked />
-                    <span>Wymuś pełne N iteracji</span>
+                    <span data-i18n="advForceFullItersLbl">Wymuś pełne N iteracji</span>
                   </label>
                   <div>
                     <label style="margin-bottom:2px;">Rola Krytyka (Multi-Agent):</label>
                     <select id="aiCriticSelect" style="font-size:0.75rem; padding:4px 7px;" onchange="onCriticSelectChange()">
-                      <option value="same">Ten sam model co Budowniczy / Automatyczny</option>
+                      <option value="same" data-i18n="advCriticSameOpt">Ten sam model co Budowniczy / Automatyczny</option>
                     </select>
                     <input type="text" id="aiCustomCriticInput" data-i18n-placeholder="aiCustomCriticPlaceholder" placeholder="np. claude_cli::fable" style="display:none; margin-top:5px; font-size:0.74rem; padding:4px 7px;" />
                     <div id="aiCriticNote" class="ai-note-box" style="display:none; margin-top:5px;"></div>
@@ -543,7 +571,7 @@
             <span>Pętla Projektowa: Wytwórz → Oceń → Popraw</span>
             <div style="display:flex; align-items:center; gap:6px;">
               <span class="status-pill" id="aiJobStatusPill">Gotowy</span>
-              <button type="button" id="btnCancelAiJob" class="btn btn-sm" style="display:none; padding:2px 7px; font-size:0.69rem; border-color:var(--red); color:var(--red);" onclick="cancelActiveProcess()">⛔ Anuluj</button>
+              <button type="button" id="btnCancelAiJob" class="btn btn-sm" style="display:none; padding:2px 7px; font-size:0.69rem; border-color:var(--red); color:var(--red);" onclick="cancelActiveProcess()" data-i18n="cancelBtn">⛔ Anuluj</button>
             </div>
           </div>
           <div style="display:flex; flex-direction:column; gap:5px;">
@@ -570,10 +598,10 @@
             🧪 Aktywny w MES: <strong>PLA (Monomateriał)</strong>
           </div>
           <div id="matCategoryFilter" class="mat-cat-filter" role="group" aria-label="Filtr kategorii materiałów">
-            <button type="button" class="mat-cat-pill active" data-mat-cat="all" onclick="setMaterialCategoryFilter('all')">Wszystkie</button>
-            <button type="button" class="mat-cat-pill" data-mat-cat="industrial" onclick="setMaterialCategoryFilter('industrial')">🏭 Przemysł / 3D</button>
-            <button type="button" class="mat-cat-pill" data-mat-cat="foam" onclick="setMaterialCategoryFilter('foam')">🧽 Piany</button>
-            <button type="button" class="mat-cat-pill" data-mat-cat="future" onclick="setMaterialCategoryFilter('future')">🚀 Przyszłościowe</button>
+            <button type="button" class="mat-cat-pill active" data-mat-cat="all" onclick="setMaterialCategoryFilter('all')" data-i18n="matCatAll">Wszystkie</button>
+            <button type="button" class="mat-cat-pill" data-mat-cat="industrial" onclick="setMaterialCategoryFilter('industrial')" data-i18n="matCatIndustrial">🏭 Przemysł / 3D</button>
+            <button type="button" class="mat-cat-pill" data-mat-cat="foam" onclick="setMaterialCategoryFilter('foam')" data-i18n="matCatFoam">🧽 Piany</button>
+            <button type="button" class="mat-cat-pill" data-mat-cat="future" onclick="setMaterialCategoryFilter('future')" data-i18n="matCatFuture">🚀 Przyszłościowe</button>
           </div>
           <div>
             <label for="materialSelect" id="lblPrimaryMaterialSelect">Materiał główny (lub powłoka zewnętrzna):</label>
@@ -582,24 +610,24 @@
           <div class="mat-spec-bar" id="matSpecInfo">Ładowanie materiału...</div>
 
           <div class="mat-structure-switcher" id="matStructureSwitcher" role="group" aria-label="Budowa materiałowa">
-            <button type="button" class="mat-struct-pill active" data-mat-struct="mono" onclick="setMaterialStructureMode('mono')">🧱 Monomateriał</button>
-            <button type="button" class="mat-struct-pill" data-mat-struct="composite" onclick="setMaterialStructureMode('composite')">🧪 Powłoka + Rdzeń</button>
-            <button type="button" class="mat-struct-pill" data-mat-struct="formwork" onclick="setMaterialStructureMode('formwork')">🏗️ Szalunek / Odlew</button>
+            <button type="button" class="mat-struct-pill active" data-mat-struct="mono" onclick="setMaterialStructureMode('mono')" data-i18n="matStructMono">🧱 Monomateriał</button>
+            <button type="button" class="mat-struct-pill" data-mat-struct="composite" onclick="setMaterialStructureMode('composite')" data-i18n="matStructComposite">🧪 Powłoka + Rdzeń</button>
+            <button type="button" class="mat-struct-pill" data-mat-struct="formwork" onclick="setMaterialStructureMode('formwork')" data-i18n="matStructFormwork">🏗️ Szalunek / Odlew</button>
           </div>
 
           <div id="coreCompositeWrap" class="core-composite-wrap" style="display:none;">
             <div>
-              <label for="coreFillMaterialSelect">🧪 Materiał rdzenia (piany / żywice / Future Tech):</label>
+              <label for="coreFillMaterialSelect" data-i18n="coreFillMatLbl">🧪 Materiał rdzenia (piany / żywice / Future Tech):</label>
               <select id="coreFillMaterialSelect" onchange="onCoreFillMaterialChanged()">
-                <option value="same" selected>Ten sam co powłoka zewnętrzna (monomateriał)</option>
-                <optgroup label="🧽 Piany strukturalne / metaliczne">
+                <option value="same" selected data-i18n="coreFillSameOpt">Ten sam co powłoka zewnętrzna (monomateriał)</option>
+                <optgroup label="🧽 Piany strukturalne / metaliczne" data-i18n-label="coreOptFoam">
                   <option value="pu_foam_structural">Piana PU Strukturalna (80 kg/m³)</option>
                   <option value="pu_foam_cf_reinforced">Piana PU zbrojona Włóknem Węglowym</option>
                   <option value="syntactic_foam_epoxy">Piana Syntaktyczna Epoksyd-Mikrosfery</option>
                   <option value="al_foam_closed_cell">Piana Aluminiowa Alporas (420 kg/m³)</option>
                   <option value="epoxy_resin">Żywica Epoksydowa Odlewnicza</option>
                 </optgroup>
-                <optgroup label="🚀 Materiały przyszłości (TRL 2–5)">
+                <optgroup label="🚀 Materiały przyszłości (TRL 2–5)" data-i18n-label="coreOptFuture">
                   <option value="cmf_steel_foam">🚀 CMF Kompozytowa Piana Stalowa (TRL 4)</option>
                   <option value="cmf_titanium_foam">🚀 CMF Kompozytowa Piana Tytanowa (TRL 3)</option>
                   <option value="graphene_aerogel_foam">🚀 Aerożel Grafenowo-Polimerowy (TRL 2)</option>
@@ -610,18 +638,18 @@
                 </optgroup>
               </select>
             </div>
-            <div id="coreFillFutureBadge" style="display:none; font-size:0.69rem; font-weight:700; color:#c084fc; background:rgba(168,85,247,0.14); border:1px solid rgba(168,85,247,0.38); border-radius:6px; padding:3px 7px;">
+            <div id="coreFillFutureBadge" data-i18n="coreFillFutureBadge" style="display:none; font-size:0.69rem; font-weight:700; color:#c084fc; background:rgba(168,85,247,0.14); border:1px solid rgba(168,85,247,0.38); border-radius:6px; padding:3px 7px;">
               🚀 MATERIAŁ PRZYSZŁOŚCI (KONCEPCYJNY) — rdzeń z technologii przyszłości (TRL 2–5)
             </div>
             <div>
-              <label><span>🧵 Zbrojenie Włóknami w Rdzeniu (CF/GF/CNT)</span><span id="valFoamFiber" class="val-badge">0%</span></label>
+              <label><span data-i18n="foamFiberReinfLbl">🧵 Zbrojenie Włóknami w Rdzeniu (CF/GF/CNT)</span><span id="valFoamFiber" class="val-badge">0%</span></label>
               <input type="range" id="rngFoamFiber" min="0" max="1" step="0.05" value="0" oninput="valFoamFiber.innerText=Math.round(this.value*100)+'%'" onchange="scheduleRebuild()" />
             </div>
           </div>
 
           <div id="formworkMatSummaryWrap" class="formwork-mat-summary-wrap" style="display:none;">
             <div id="formworkMatSummaryText" style="font-size:0.72rem; color:var(--text-soft); line-height:1.4;"></div>
-            <button type="button" class="btn btn-sm" onclick="switchTab('tabManufacturing')" style="justify-content:center;">⚙️ Konfiguruj szalunek, wypełnienie i otwory →</button>
+            <button type="button" class="btn btn-sm" onclick="switchTab('tabManufacturing')" style="justify-content:center;" data-i18n="fwConfigBtn">⚙️ Konfiguruj szalunek, wypełnienie i otwory →</button>
           </div>
         </div>
 
@@ -927,42 +955,42 @@
                 <input type="checkbox" id="chkAnisoExpansion" onchange="scheduleRebuild()" /> 📐 Kierunkowa ekspansja zginania (przekrój owalny / dwuteowy)
               </label>
               <div id="bionicCoreMatShortcut" class="bionic-core-mat-shortcut">
-                <span id="bionicCoreMatShortcutTxt">🧪 Materiał rdzenia: Monomateriał</span>
-                <button type="button" class="btn btn-sm" onclick="switchTab('tabPhysics')">Zmień materiał →</button>
+                <span id="bionicCoreMatShortcutTxt" data-i18n="bionicCoreMatShortcutMono">🧪 Materiał rdzenia: Monomateriał</span>
+                <button type="button" class="btn btn-sm" onclick="switchTab('tabPhysics')" data-i18n="changeMaterialLinkBtn">Zmień materiał →</button>
               </div>
             </div>
 
             <details id="bionicAdvancedPanel" style="margin-top:4px; padding:7px 8px; border-radius:8px; background:rgba(16,185,129,0.06); border:1px solid rgba(16,185,129,0.22);">
-              <summary style="cursor:pointer; font-size:0.74rem; font-weight:700; color:#34d399;">🌿 Organiczność &amp; Zaawansowana Bionika (1–6)</summary>
+              <summary style="cursor:pointer; font-size:0.74rem; font-weight:700; color:#34d399;" data-i18n="bionicAdvSummary">🌿 Organiczność &amp; Zaawansowana Bionika (1–6)</summary>
               <div style="display:flex; flex-direction:column; gap:6px; margin-top:8px;">
                 <div>
-                  <label><span>1. 🌿 Bio-Fillet Matthecka (Węzły / Root Flare)</span><span id="valBioFillet" class="val-badge">0%</span></label>
+                  <label><span data-i18n="bioFilletLbl">1. 🌿 Bio-Fillet Matthecka (Węzły / Root Flare)</span><span id="valBioFillet" class="val-badge">0%</span></label>
                   <input type="range" id="rngBioFillet" min="0" max="1" step="0.05" value="0" oninput="valBioFillet.innerText=Math.round(this.value*100)+'%'" onchange="scheduleRebuild()" />
                 </div>
                 <div>
-                  <label><span>2. 🧬 Hierarchia Wieloskalowa (Makro + Mezo)</span><span id="valMultiscale" class="val-badge">0%</span></label>
+                  <label><span data-i18n="bioMultiscaleLbl">2. 🧬 Hierarchia Wieloskalowa (Makro + Mezo)</span><span id="valMultiscale" class="val-badge">0%</span></label>
                   <input type="range" id="rngMultiscale" min="0" max="1" step="0.05" value="0" oninput="valMultiscale.innerText=Math.round(this.value*100)+'%'" onchange="scheduleRebuild()" />
                 </div>
                 <div>
-                  <label><span>3. ⚡ Żebra po Liniach Sił Głównych (Nervi)</span><span id="valStreamlineRibs" class="val-badge">0%</span></label>
+                  <label><span data-i18n="bioStreamlineRibsLbl">3. ⚡ Żebra po Liniach Sił Głównych (Nervi)</span><span id="valStreamlineRibs" class="val-badge">0%</span></label>
                   <input type="range" id="rngStreamlineRibs" min="0" max="1" step="0.05" value="0" oninput="valStreamlineRibs.innerText=Math.round(this.value*100)+'%'" onchange="scheduleRebuild()" />
                 </div>
                 <div>
-                  <label><span>4. 🌊 Organiczny Domain Warping &amp; Tropizm</span><span id="valOrganicWarp" class="val-badge">0%</span></label>
+                  <label><span data-i18n="bioOrganicWarpLbl">4. 🌊 Organiczny Domain Warping &amp; Tropizm</span><span id="valOrganicWarp" class="val-badge">0%</span></label>
                   <input type="range" id="rngOrganicWarp" min="0" max="1" step="0.05" value="0" oninput="valOrganicWarp.innerText=Math.round(this.value*100)+'%'" onchange="scheduleRebuild()" />
                 </div>
                 <div>
-                  <label><span>5. 🪟 Bioniczne Fenestracje (Okna z Rantem)</span><span id="valFenestration" class="val-badge">0%</span></label>
+                  <label><span data-i18n="bioFenestrationLbl">5. 🪟 Bioniczne Fenestracje (Okna z Rantem)</span><span id="valFenestration" class="val-badge">0%</span></label>
                   <input type="range" id="rngFenestration" min="0" max="1" step="0.05" value="0" oninput="valFenestration.innerText=Math.round(this.value*100)+'%'" onchange="scheduleRebuild()" />
                 </div>
                 <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer; font-size:0.72rem;">
-                  <input type="checkbox" id="chkTensegrityDual" onchange="scheduleRebuild()" /> 6. 🦴💪 Dwumateriałowy Mięsień+Kość (Tensegrity 2× STL)
+                  <input type="checkbox" id="chkTensegrityDual" onchange="scheduleRebuild()" /> <span data-i18n="bioTensegrityLbl">6. 🦴💪 Dwumateriałowy Mięsień+Kość (Tensegrity 2× STL)</span>
                 </label>
                 <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:2px;">
-                  <button type="button" class="btn btn-sm" style="flex:1; border-color:#34d399; color:#34d399;" onclick="activateOrganicBionicPreset()">🌿 Pełna Organiczność</button>
-                  <button type="button" class="btn btn-sm" style="flex:1; border-color:#f59e0b; color:#fbbf24;" onclick="activateMetalFoamCompositePreset()">🛡️ Metal + Piana CMF</button>
+                  <button type="button" class="btn btn-sm" style="flex:1; border-color:#34d399; color:#34d399;" onclick="activateOrganicBionicPreset()" data-i18n="bioFullOrganicBtn">🌿 Pełna Organiczność</button>
+                  <button type="button" class="btn btn-sm" style="flex:1; border-color:#f59e0b; color:#fbbf24;" onclick="activateMetalFoamCompositePreset()" data-i18n="bioMetalFoamBtn">🛡️ Metal + Piana CMF</button>
                 </div>
-                <a id="btnDownloadTensegrityZip" href="/api/download/tensegrity_zip" class="btn btn-sm" style="display:none; text-align:center; border-color:#a855f7; color:#c084fc;" download>📦 Pobierz 2× STL (Kość + Ścięgna TPU)</a>
+                <a id="btnDownloadTensegrityZip" href="/api/download/tensegrity_zip" class="btn btn-sm" style="display:none; text-align:center; border-color:#a855f7; color:#c084fc;" download data-i18n="bioDownloadTensZipBtn">📦 Pobierz 2× STL (Kość + Ścięgna TPU)</a>
               </div>
             </details>
           </div>
@@ -1768,11 +1796,11 @@
           <div class="refinement-dock-head" id="refinementDockDragHandle" title="Przeciągnij w trybie pływającym">
             <div class="refinement-dock-title-row">
               <span class="refinement-badge" id="refineActiveVersionBadge">v1</span>
-              <span class="refinement-title">🛠️ Poprawki</span>
+              <span class="refinement-title" data-i18n="refineDockTitle">🛠️ Poprawki</span>
             </div>
             <div class="refinement-input-inline">
-              <input type="text" id="refinePromptInput" placeholder="Celowana poprawka modelu (Ctrl+Enter)..." />
-              <button type="button" id="btnApplyRefinement" class="btn btn-primary btn-sm">✨ Popraw</button>
+              <input type="text" id="refinePromptInput" data-i18n-placeholder="refinePromptPlaceholder" placeholder="Celowana poprawka modelu (Ctrl+Enter)..." />
+              <button type="button" id="btnApplyRefinement" class="btn btn-primary btn-sm" data-i18n="refineApplyBtn">✨ Popraw</button>
             </div>
             <div class="refinement-dock-controls">
               <button type="button" id="btnToggleRefineExpand" class="btn btn-sm" title="Rozwiń chipy, historię wersji i diff">▴</button>
@@ -1785,11 +1813,11 @@
 
           <div id="refinementExpandBody" class="refinement-expand-body" style="display:none;">
             <div class="refinement-head-actions">
-              <button type="button" id="btnOpenChatImageFromModel" class="btn btn-sm" onclick="openChatImageModal('render_3d')">🖼️ Wizualizuj w Czacie</button>
-              <button type="button" id="btnCompareVersions" class="btn btn-sm" disabled>📊 Porównaj przed/po</button>
-              <button type="button" id="btnRevertVersion" class="btn btn-sm" disabled>↩️ Cofnij</button>
-              <button type="button" id="btnBranchVersion" class="btn btn-sm" disabled>🌿 Rozgałęź</button>
-              <button type="button" id="btnRefineStartNew" class="btn btn-sm">✨ Nowy od zera</button>
+              <button type="button" id="btnOpenChatImageFromModel" class="btn btn-sm" onclick="openChatImageModal('render_3d')" data-i18n="refineVisualizeBtn">🖼️ Wizualizuj w Czacie</button>
+              <button type="button" id="btnCompareVersions" class="btn btn-sm" disabled data-i18n="refineCompareBtn">📊 Porównaj przed/po</button>
+              <button type="button" id="btnRevertVersion" class="btn btn-sm" disabled data-i18n="refineUndoBtn">↩️ Cofnij</button>
+              <button type="button" id="btnBranchVersion" class="btn btn-sm" disabled data-i18n="refineBranchBtn">🌿 Rozgałęź</button>
+              <button type="button" id="btnRefineStartNew" class="btn btn-sm" data-i18n="refineStartNewBtn">✨ Nowy od zera</button>
             </div>
             <div id="versionTimelineBar" class="version-timeline-bar"></div>
             <div id="refineQuickChips" class="refine-quick-chips"></div>
@@ -2245,6 +2273,101 @@
     </div>
   </div>
 
+  <!-- AI ENGINES, CLI SUBSCRIPTIONS & API KEYS MODAL -->
+  <div class="modal-backdrop" id="aiSettingsModal" onclick="closeAiSettingsModal()">
+    <div class="modal ai-settings-modal" onclick="event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="aiSettingsTitle">
+      <div class="card-title">
+        <span id="aiSettingsTitle">⚙️ Silniki AI, Abonamenty CLI i Klucze API</span>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button type="button" class="btn btn-sm" onclick="refreshAiSettingsModal()" title="Odśwież wykrywanie CLI i mostów">🔄 Odśwież</button>
+          <button type="button" class="btn btn-sm" onclick="closeAiSettingsModal()" aria-label="Zamknij">✕ Zamknij</button>
+        </div>
+      </div>
+
+      <div class="ai-settings-section">
+        <div class="ai-settings-sec-head">
+          <strong>💳 Abonamenty CLI &amp; Mosty (Zalecane — bez opłat za tokeny API)</strong>
+          <span class="ai-settings-sec-sub">Używasz swojego abonamentu ChatGPT Plus/Pro, Claude Pro/Max, SuperGrok lub lokalnego GPU.</span>
+        </div>
+        <div id="aiSettingsSubList" class="ai-settings-sub-grid"></div>
+      </div>
+
+      <details id="aiSettingsApiKeysDetails" class="ai-settings-details">
+        <summary>🔑 Klucze API (Opcjonalnie — płatne za tokeny $, zapis do .env)</summary>
+        <div class="ai-settings-keys-body">
+          <div class="ai-settings-env-note">
+            Plik konfiguracji na tym komputerze: <code id="aiSettingsEnvPath">.env</code>
+            <span style="display:block; margin-top:3px; color:var(--muted);">Zostaw pole puste, aby nie zmieniać istniejącego klucza, albo kliknij ✕, aby go usunąć.</span>
+          </div>
+          <div class="ai-settings-keys-grid">
+            <div class="ai-settings-key-row">
+              <div class="ai-settings-key-meta">
+                <label for="inpKey_XAI_API_KEY">SuperGrok / xAI API (<code>XAI_API_KEY</code>)</label>
+                <span id="keyStat_XAI_API_KEY" class="ai-settings-status-pill">Brak</span>
+              </div>
+              <div class="ai-settings-key-inputs">
+                <input type="password" id="inpKey_XAI_API_KEY" autocomplete="off" placeholder="xai-..." />
+                <button type="button" class="btn btn-sm" onclick="clearAiSettingsKey('XAI_API_KEY')" title="Usuń klucz z .env">✕</button>
+              </div>
+            </div>
+            <div class="ai-settings-key-row">
+              <div class="ai-settings-key-meta">
+                <label for="inpKey_GEMINI_API_KEY">Google Gemini API (<code>GEMINI_API_KEY</code>)</label>
+                <span id="keyStat_GEMINI_API_KEY" class="ai-settings-status-pill">Brak</span>
+              </div>
+              <div class="ai-settings-key-inputs">
+                <input type="password" id="inpKey_GEMINI_API_KEY" autocomplete="off" placeholder="AIza..." />
+                <button type="button" class="btn btn-sm" onclick="clearAiSettingsKey('GEMINI_API_KEY')" title="Usuń klucz z .env">✕</button>
+              </div>
+            </div>
+            <div class="ai-settings-key-row">
+              <div class="ai-settings-key-meta">
+                <label for="inpKey_ANTHROPIC_API_KEY">Anthropic Claude API (<code>ANTHROPIC_API_KEY</code>)</label>
+                <span id="keyStat_ANTHROPIC_API_KEY" class="ai-settings-status-pill">Brak</span>
+              </div>
+              <div class="ai-settings-key-inputs">
+                <input type="password" id="inpKey_ANTHROPIC_API_KEY" autocomplete="off" placeholder="sk-ant-..." />
+                <button type="button" class="btn btn-sm" onclick="clearAiSettingsKey('ANTHROPIC_API_KEY')" title="Usuń klucz z .env">✕</button>
+              </div>
+            </div>
+            <div class="ai-settings-key-row">
+              <div class="ai-settings-key-meta">
+                <label for="inpKey_OPENAI_API_KEY">OpenAI API (<code>OPENAI_API_KEY</code>)</label>
+                <span id="keyStat_OPENAI_API_KEY" class="ai-settings-status-pill">Brak</span>
+              </div>
+              <div class="ai-settings-key-inputs">
+                <input type="password" id="inpKey_OPENAI_API_KEY" autocomplete="off" placeholder="sk-..." />
+                <button type="button" class="btn btn-sm" onclick="clearAiSettingsKey('OPENAI_API_KEY')" title="Usuń klucz z .env">✕</button>
+              </div>
+            </div>
+            <div class="ai-settings-key-row">
+              <div class="ai-settings-key-meta">
+                <label for="inpKey_GROK_BRIDGE_DIR">Katalog mostu Grok Bot (<code>GROK_BRIDGE_DIR</code>)</label>
+                <span id="keyStat_GROK_BRIDGE_DIR" class="ai-settings-status-pill">Domyślny</span>
+              </div>
+              <div class="ai-settings-key-inputs">
+                <input type="text" id="inpKey_GROK_BRIDGE_DIR" autocomplete="off" placeholder="~/bridge" />
+                <button type="button" class="btn btn-sm" onclick="clearAiSettingsKey('GROK_BRIDGE_DIR')" title="Przywróć domyślny">✕</button>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:10px;">
+            <button type="button" class="btn btn-primary btn-sm" id="btnSaveAiSettingsKeys" onclick="saveAiSettingsKeys()">💾 Zapisz do .env i odśwież silniki</button>
+          </div>
+        </div>
+      </details>
+
+      <div class="ai-settings-api-footer">
+        <span style="font-size:0.74rem; color:var(--muted);">🔌 Integracja REST API / MCP na tym komputerze:</span>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <a class="btn btn-sm" href="/docs" target="_blank">🔌 Swagger REST API (/docs)</a>
+          <a class="btn btn-sm" href="/llms.txt" target="_blank">📄 /llms.txt</a>
+          <button type="button" class="btn btn-sm" onclick="closeAiSettingsModal(); openAiIntegrationModal();">🤖 Połącz AI (MCP / OpenClaw)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- AI STUDIO COPILOT OMNI-BAR MODAL (Ctrl+K) -->
   <div class="modal-backdrop copilot-omni-backdrop" id="copilotOmniModal" aria-hidden="true" onclick="closeCopilotOmniBar()">
     <div class="modal copilot-omni-modal" onclick="event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="copilotOmniTitle">
@@ -2283,8 +2406,10 @@
           <label for="copilotProviderSelect" data-i18n="copilotProviderLbl">Silnik:</label>
           <select id="copilotProviderSelect" onchange="onCopilotProviderChange()"></select>
           <select id="copilotModelSelect" class="btn btn-sm" style="display:none; max-width:170px;" onchange="onCopilotModelChange()"></select>
+          <button type="button" class="btn btn-sm" onclick="openAiSettingsModal()" title="Konfiguruj silniki CLI, mosty i klucze API">⚙️</button>
         </div>
       </div>
+      <div id="copilotProviderNote" class="copilot-provider-note" style="display:none;"></div>
 
       <div class="chip-wrap copilot-starter-chips">
         <button type="button" class="chip" onclick="runCopilotOmniCommand('Pokaż linie Wolffa 3D i włącz tryb kino')" data-i18n="copilotChipWolff">🦴 Wolff + Kino</button>
@@ -2357,7 +2482,7 @@
     </div>
   </div>
 
-  <script type="module" src="/static/js/studio_app.js?v=20261212a"></script>
+  <script type="module" src="/static/js/studio_app.js?v=20261214a"></script>
   <div id="agToast" class="ag-toast" role="status" aria-live="polite" onclick="this.classList.remove('show')"></div>
 </body>
 </html>
