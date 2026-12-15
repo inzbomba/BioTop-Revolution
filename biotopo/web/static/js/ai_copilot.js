@@ -1269,11 +1269,41 @@ export function createAiCopilotController(ctx = {}) {
         allow_llm_fallback: options.allowLlmFallback !== false,
       };
 
-      const data = await postJson(
+      let data = await postJson(
         '/api/ai/assistant/command',
         payload,
         en ? 'MorfoPilot command failed' : 'Błąd polecenia MorfoPilot AI'
       );
+
+      if (data?.pending === true && data?.request_id) {
+        const reqId = encodeURIComponent(String(data.request_id));
+        const langParam = en ? 'en' : 'pl';
+        const pollDeadline = Date.now() + 90000;
+        setStatusText(
+          en ? '⏳ Grok Bot is working (bridge)...' : '⏳ Grok Bot pracuje przez most (1–2 min)...',
+          'busy'
+        );
+        while (Date.now() < pollDeadline) {
+          await new Promise(resolve => setTimeout(resolve, 1500));
+          const pollResp = await apiFetch(`/api/ai/assistant/poll/${reqId}?lang=${langParam}`);
+          if (!pollResp.ok) {
+            const errTxt = await pollResp.text().catch(() => String(pollResp.status));
+            throw new Error(en ? `Grok Bot poll failed: ${errTxt}` : `Błąd odczytu mostu Grok Bot: ${errTxt}`);
+          }
+          const polled = await pollResp.json();
+          if (polled && polled.pending === false) {
+            data = polled;
+            break;
+          }
+        }
+        if (data?.pending === true) {
+          throw new Error(
+            en
+              ? 'Timed out waiting for Grok Bot bridge reply (90 s).'
+              : 'Przekroczono czas oczekiwania na odpowiedź z mostu Grok Bot (90 s).'
+          );
+        }
+      }
 
       const elapsedMs = Math.max(
         1,

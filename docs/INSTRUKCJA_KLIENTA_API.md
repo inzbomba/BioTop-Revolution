@@ -110,7 +110,8 @@ FastAPI generuje automatycznie pełną specyfikację **OpenAPI 3.x** na podstawi
 | `POST /api/ai/validate_spec` | Body (opcjonalne): `BionicSpec` lub `{"spec": ...}` | Deterministyczna walidacja geometrii, stref, połączeń i drukowalności przed uruchomieniem MES. |
 | `POST /api/ai/patch_spec` | Body: `{"patch": {...}, "stop_at_stage": 1, "provider_label": "..."}` | Chirurgiczna aktualizacja aktywnego modelu (deep-merge + `upsert_zones`, `remove_zones`, `upsert_strokes`, `remove_strokes`). |
 | `POST /api/preset/{preset_id}` | Query: `stop_at_stage=4` | Ładuje wbudowany preset i zatrzymuje się na etapie `1..4`. |
-| `POST /api/import_subscription_json` | Body: `{"json_text": "...", "stop_at_stage": 4, "provider_label": "..."}` | Parsuje JSON (również wyciągnięty z bloku Markdown) i ładuje do studia. |
+| `POST /api/import_subscription_json` | Body: `{"json_text": "...", "stop_at_stage": 4, "provider_label": "...", "strict": false}` | Parsuje JSON (również wyciągnięty z bloku Markdown) i ładuje do studia. **Uwaga:** domyślnie `strict=false` dla zachowania kompatybilności wstecznej ze starszymi plikami `.biotop.json`; w zautomatyzowanych botach podaj `"strict": true`, aby wymusić odrzucenie błędnej specyfikacji kodem **HTTP 422**. |
+| `POST /api/architectural/tree_support` | Body (`TreeSupportRequest`, opcjonalne): `project_name`, `roof_size_xy_mm`, `roof_thickness_mm`, `roof_z_mm`, `trunk_bases_xy`, `branch_targets_per_tree`, `branch_split_ratio_z`, `surface_pressure_kpa`, `material_id`, `model_scale`, `target_safety_factor`, `flat_top_roof`, `scale_model_mode`, `apply_to_state`, `stop_at_stage` | Generator podpory drzewiastej z 3D równowagi sił (`tree_statics`): buduje `BionicSpec` dachu i rozgałęzień w równowadze statycznej, zwraca audyt statyki oraz opcjonalnie ładuje wynik do aktywnego stanu (`apply_to_state=true`). |
 
 ### C. Sterowanie 4-etapowym potokiem i automatyzacja
 
@@ -120,7 +121,8 @@ FastAPI generuje automatycznie pełną specyfikację **OpenAPI 3.x** na podstawi
 | `POST /api/stage/layout` | `{"spec"?: ..., "target_size_mm"?: [X,Y,Z], "uniform_scale"?: float, "preserve_bolt_holes": true}` | Etap 1: aktualizacja wymiarów/szkicu i opcjonalne przeskalowanie z zachowaniem średnic otworów. |
 | `POST /api/stage/fem` | `Optional[BionicSpec]` | Etap 2: obliczenia Hex8 MES 3D i wygenerowanie podglądu wokseli naprężeń (`latest_fem_preview.ply`). |
 | `POST /api/stage/mesh` | `Optional[BionicSpec]` | Etap 3: generacja siatki HD SDF + wycięcia B-Rep `manifold3d` (automatycznie uruchamia Etap 2, jeśli cache nieaktualny). |
-| `POST /api/stage/print_prep` | `{"spec"?: ..., "split_for_bed": false, "add_dowel_pins": true, "printer_profile"?: "creality_k1", "split_style": "bio_wave_2d", "seam_clearance_mm": 0.20, "stress_guided": true}` | Etap 4: analiza DfAM (w tym audyt grubości ścianek `wall_audit` 3D EDT dla `nozzle_mm`), sprawdzenie stołu (`bed_fit.fits_without_rotation` i `recommended_rotation_z_deg`) oraz opcjonalny bioniczny podział bryły (`bio_wave_2d`, `organic_dovetail`, `cranial_suture`, `scarf_wave`, `flat`) z luzem `seam_clearance_mm`, cięciem prowadzonym naprężeniami (`stress_guided`) i gniazdami pod kołki Ø4.2 mm. |
+| `POST /api/stage/print_prep` | `PrintPrepRequest`: `{"spec"?: ..., "split_for_bed": false, "add_dowel_pins": true, "printer_profile"?: "creality_k1", "split_style": "bio_wave_2d", "seam_clearance_mm": 0.20, "stress_guided": true, "custom_cut_axis"?: "x"\|"y"\|"z", "custom_cut_offset_mm"?: float, "custom_cut_points"?: [[x,y,z],...], "auto_lay_flat": true}` | Etap 4: wielo-kryterialna analiza DfAM (stabilność/przewrócenie, pole styku, preferencja `-Z`, lokalizacja podpór, audyt `wall_audit` 3D EDT dla `nozzle_mm`), sprawdzenie stołu oraz opcjonalny bioniczny podział bryły (w tym cięcie własną płaszczyzną przez `custom_cut_axis`/`custom_cut_offset_mm` lub 3 punkty `custom_cut_points` nawet gdy model mieści się na stole, z `auto_lay_flat` i gniazdami pod kołki Ø4.2 mm). |
+| `GET/POST /api/plate_stress_map` | Query lub Body (`PlateStressMapRequest`): `cut_skylights=false`, `stress_threshold_mpa` (`float \| null`), `max_area_pct=25.0`, `recalculate=false` | Generuje/zwraca mapę naprężeń Von Misesa płyty od góry (`latest_plate_stress_top.png`, `latest_plate_stress_grid.json`, `png_base64`, `low_stress_area_pct`); z `cut_skylights=true` i `recalculate=true` włącza i przelicza wycinanie świetlików w strefach niskich naprężeń. |
 
 ### D. AI, zadania asynchroniczne, krytyk i media referencyjne
 
@@ -132,6 +134,7 @@ FastAPI generuje automatycznie pełną specyfikację **OpenAPI 3.x** na podstawi
 | `POST /api/ai/job/{job_id}/cancel` | — | Żąda przerwania działającego zadania AI. |
 | `POST /api/ai/upload_reference` | Multipart `file` (max 80 MB) | Wgrywa zdjęcie lub wideo referencyjne (z filmów ekstrahowane są klatki). |
 | `GET /api/ai/references` | — | Lista ostatnich wgranych materiałów referencyjnych i ich `frame_urls`. |
+| `POST /api/ai/refine_model` | `RefineModelRequest`: `{"refine_prompt": "...", "provider": "heuristic_bionic", "model_name": null, "effort": "high", "base_version_id": null, "manual_overrides": {...}, "strict": false, "stop_at_stage": 4, "mesh_quality": null, "lang": "pl"}` | Celowana modyfikacja aktualnego modelu z zachowaniem kontekstu: `manual_overrides` przyjmuje zarówno płaskie klucze, jak i zagnieżdżone ścieżki obiektu `BionicSpec`. Zwraca `applied_manual_overrides`, `ignored_manual_overrides` oraz `diff` (z `stroke_changes` i `zone_changes`); przy `strict=true` nieobsługiwane klucze zwracają błąd **HTTP 422**. |
 | `POST /api/ai/critique` | `{"prompt": "...", "critic_provider": "claude_cli", "critic_model": null, "effort": "high", "reference_ids": [], "design_preferences": {...}}` | Ocena aktualnego modelu 4-rzutowego przez wskazanego Krytyka AI. |
 | `POST /api/subscription_packet` | `{"prompt": "...", "refine": false, "model_name": null, "effort": "high", "max_iterations": 3, "reference_ids": [], "design_preferences": {...}}` | Buduje gotowy pakiet promptu do ręcznej wymiany przez zewnętrzny czat LLM. |
 | `POST /api/ai/dispatch_antigravity` | `AntigravityDispatchRequest` (`prompt`, `model_name`, `effort`, `max_iterations`, `force_full_iterations`, `refine`, `reference_ids`, `critic_provider`, `critic_model`, `design_preferences`, `target_assistant`) | Zapisuje zadanie w skrzynce `workspace/ai_inbox/active_task.json` i `.md`. |
@@ -157,14 +160,15 @@ FastAPI generuje automatycznie pełną specyfikację **OpenAPI 3.x** na podstawi
 
 | Metoda i ścieżka | Opis |
 | :--- | :--- |
-| `POST /api/preview_render?include_zones=true` *(też `GET`)* | Renderuje planszę PNG w 4 rzutach (`Izometria`, `Przód XZ`, `Bok YZ`, `Góra XY`) i zwraca `preview_url` (`/outputs/renders/...`) oraz `preview_path`. |
+| `GET/POST /api/preview_render` | Renderuje planszę 4 rzutów (`view="sheet"`) lub pojedynczy widok HD (`1920×1080+`, także z przezroczystym tłem). Dla `POST` przyjmuje body JSON (oraz parametry query): `view` (`"sheet" \| "iso" \| "top" \| "front" \| "side" \| "bottom" \| "custom"`), `width`, `height`, `azimuth_deg`, `elevation_deg`, `show_stress` (`true`), `transparent_bg` (`false`), `show_axes` (`true`), `show_title` (`false`), `include_zones` (`true`). Zwraca `preview_url`, `preview_path`, a przy nierozpoznanych kluczach w body JSON dołącza tablicę `warnings`. |
+| `GET /api/download/skeleton_json` | Eksportuje plik JSON w formacie `biotopo.skeleton.v1` (`latest_skeleton.json`) zawierający spróbkowane krzywe szkieletu oraz zgrupowane węzły konstrukcji. |
 | `GET /api/projects` | Lista zapisanych projektów `.biotop.json`. |
 | `POST /api/projects/save` | Zapisuje aktywny (lub podany w body) projekt: `{"name": "Moj_Projekt", "spec"?: {...}}`. |
 | `POST /api/projects/{project_id}/open` | Wczytuje zapisany projekt i uruchamia potok do zapisanego etapu. |
 | `DELETE /api/projects/{project_id}` | Usuwa zapisany projekt z dysku serwera. |
 | `POST /api/open_freecad?launch_gui=true` | Generuje pliki `.FCStd` i `_interfaces.step` (domyślnie `launch_gui=true`; w automatyzacji podaj `?launch_gui=false`). |
 | `POST /api/open_blender?launch_gui=true` | Generuje scenę `.blend` (domyślnie `launch_gui=true`; w automatyzacji podaj `?launch_gui=false`). |
-| `GET /api/download/{fmt}` | Pobiera gotowy plik binarny. Dozwolone wartości `fmt`: **`stl`**, **`obj`**, **`ply`**, **`step`**, **`blend`**, **`split_zip`**, **`formwork_zip`** (paczka formy 2-częściowej: `mold_half_A.stl`, `mold_half_B.stl`, `cast_part_reference.stl`, `instrukcja_zalewania.txt`). |
+| `GET /api/download/{fmt}` | Pobiera gotowy plik binarny. Dozwolone wartości `fmt`: **`stl`**, **`obj`**, **`ply`**, **`step`**, **`step_body`**, **`blend`**, **`split_zip`**, **`formwork_zip`** (paczka formy 2-częściowej: `mold_half_A.stl`, `mold_half_B.stl`, `cast_part_reference.stl`, `instrukcja_zalewania.txt`), **`skeleton_json`**, **`wolff_json`**, **`field_npz`**, **`organ_recipe_zip`**, **`calibration_coupons_stl`**. |
 | `GET /api/docs/user-manual` / `GET /api/docs/api-guide` / `GET /api/docs/ai-assistants` | Zwraca treść Markdown wbudowanej dokumentacji; opcjonalny parametr query `?lang=pl\|en` wybiera wersję polską (domyślnie) lub angielską. |
 | `POST /api/server/shutdown` | Bezpiecznie zamyka proces serwera BIOTOP (`SIGTERM`). |
 
@@ -292,9 +296,13 @@ Jeśli zewnętrzna aplikacja chce wykonać cały proces (od wczytania/wygenerowa
    - `role`: `"anchor"` (stała podpora), `"ground_contact"` (stopa styku z podłożem), `"load"` (strefa przyłożenia siły `force_vector: [Fx, Fy, Fz]` w N), `"keep_out"` (strefa bez materiału), `"solid_body"` (bryła pomocnicza), `"room_cavity"` (wnętrze w architekturze), `"opening"` (drzwi/okno/świetlik).
    - `shape`: `"cylinder"`, `"sphere"`, `"box"`, `"dome"`, `"ellipsoid"`.
    - Uwaga dla `box` / `dome` / `ellipsoid`: `radius` = połowa szerokości w osi `X`, `hole_radius` = połowa rozmiaru w osi `Y`, `height` = pełna wysokość w osi `Z` (`rounded_mm` zaokrągla krawędzie bryły `box`). Dla `cylinder`: `radius` = promień zewnętrzny, `hole_radius` = promień otworu pod śrubę (`0` = pełny walec), `axis` in `"x" | "y" | "z"`.
+   - `add_solid_boss`: `Optional[bool]` (`null` = zachowanie domyślne; `false` = czyste obciążenie powierzchniowe dla `role == "load"` bez dodawania wystającego klocka).
+   - `preserve_exact_thickness`: `bool` (`false` domyślnie) — dla `role == "solid_body"` zachowuje dokładną zadaną grubość bez organicznego pogrubiania i wygładzania.
 
 2. **`strokes` (`OrganicStroke[]`)** — płynne krzywe 3D (szczególnie dla `organic_sculpt`):
    - `kind`: `"spine"` (gałąź/ramię/noga), `"plate"` (muszla/panel/blat o spłaszczeniu `flatten_z`), `"ring"` (pierścień/oczko/nadkole — `points: [[cx, cy, cz]]` lub `[[cx, cy, cz], [nx, ny, nz]]`), `"cutout"` (gładkie wycięcie).
+   - `flat_top`: `bool` (`false` domyślnie) — dla `kind == "plate"` przycina górną powierzchnię dokładnie do płaskiej płaszczyzny bez falowania kapsuł ani wybrzuszeń od żeber.
+   - `surface_pressure_kpa`: `float` (`0.0..5000.0`, domyślnie `0.0`) — rozłożone ciśnienie powierzchniowe `[kPa]` przykładane bezpośrednio do płyt `plate` bez tworzenia brył `boss`.
    - `mode_hint`: opcjonalne (`null` domyślnie) lokalne nadpisanie formy konstrukcyjnej dla strefy tej krzywej — jeden z 10 bazowych trybów (`"solid_shell" | "openwork_lattice" | "skeletal_truss" | "exoskeleton_ribs" | "double_skin" | "hyper_spatial" | "graded_cellular" | "geodesic_diagrid" | "ribbed_monocoque" | "tension_membrane"`), np. `"solid_shell"` dla siedziska, `"geodesic_diagrid"` dla oparcia, `"skeletal_truss"` dla nóg.
 
 3. **`bionic` (`BionicParameters`)**:
@@ -312,16 +320,20 @@ Jeśli zewnętrzna aplikacja chce wykonać cały proces (od wczytania/wygenerowa
    - `mesh_quality`: `"draft" | "standard" | "high" | "ultra"`
    - `hardware_profile`: `"local_fast" | "local_rtx3060" | "high_end_workstation"`
    - `exact_cad_booleans`: `bool`, `flat_base_cut`: `bool`, `hollow_wall_mm`: `0.0..200.0`
+   - `clip_to_bounding_box`: `bool` (`false` domyślnie) — twardo przycina końcową geometrię SDF do obrysu `bounding_box_mm`.
+   - `scale_model_mode`: `bool` (`false` domyślnie) — tryb makiety automatycznie pogrubiający elementy cieńsze od minimum dyszy wraz z raportem wymiarów w skali `1:1`.
+   - `fenestration_max_area_pct`: `0.0..75.0` (domyślnie `25.0`) — maksymalny procent powierzchni płyty wycinany przez świetliki / fenestrację.
+   - `fenestration_stress_threshold_mpa`: `Optional[float]` (`null` domyślnie) — opcjonalny próg naprężeń Von Misesa `[MPa]`, poniżej którego w płycie wycinane są świetliki.
    - `nozzle_mm`: `0.15..2.0` (domyślnie `0.4`; średnica dyszy FDM dla twardego audytu minimalnej grubości ścianek DfAM 3D EDT)
    - `min_wall_mm`: `Optional[float]` (`0.4..20.0`, domyślnie `null`; jawny próg min. grubości ścianki — przy `null` wyliczany z `nozzle_mm` i `print_material`)
    - `printer_profile` / `printer_bed_mm`: `[X, Y, Z]`
-   - `formwork` (`FormworkSettings`): opcjonalny moduł struktur szalunkowych i form odlewniczych (`enabled`: `bool`, `mode`: `"stay_in_place" | "peel_away" | "removable_mold"`, `fill_material`: np. `"epoxy_resin" | "pu_foam_structural" | "uhpc_concrete"`, `reinforcement`: np. `"chopped_carbon_fiber" | "basalt_fiber" | "carbon_rods" | "steel_rebar"`, `reinforcement_pct`: `0..55`, `wall_mm`, `auto_wall_thickness`, `dimension_reference`: `"outer" | "inner"`, `pour_axis`: `"+z" | "-z" | "+x" | "-x" | "+y" | "-y"`, `pour_port_mm`, `add_pour_funnel`, `vent_hole_mm`, `num_vents`, `internal_ties`, `inner_grip`, `rebar_channels`, `rebar_diameter_mm`, `mold_style`: `"contoured" | "block"`, `mold_wall_mm`, `parting_clearance_mm`, `use_composite_in_fem`).
+   - `formwork` (`FormworkSettings`): opcjonalny moduł struktur szalunkowych i form odlewniczych (`enabled`: `bool`, `mode`: `"stay_in_place" | "peel_away" | "removable_mold" | "open_top"`, `fill_material`: np. `"epoxy_resin" | "pu_foam_structural" | "uhpc_concrete"`, `reinforcement`: np. `"chopped_carbon_fiber" | "basalt_fiber" | "carbon_rods" | "steel_rebar"`, `reinforcement_pct`: `0..55`, `wall_mm`, `auto_wall_thickness`, `dimension_reference`: `"outer" | "inner"`, `pour_axis`: `"+z" | "-z" | "+x" | "-x" | "+y" | "-y"`, `pour_port_mm`, `add_pour_funnel`, `vent_hole_mm`, `num_vents`, `auto_adjust_ports_for_flow`: `bool` — automatyczne poszerzanie wlewu i odpowietrzników pod reologię wypełnienia, `internal_ties`, `inner_grip`, `rebar_channels`, `rebar_diameter_mm`, `mold_style`: `"contoured" | "block"`, `mold_wall_mm`, `parting_clearance_mm`, `use_composite_in_fem`).
 
-4. **`material` i `print_material`**: `"pla"`, `"petg"`, `"asa"`, `"pa_cf"`, `"tpu"`, `"resin_tough"`, `"pa12_sls"`, `"alsi10mg"`, `"ti64"`, `"ss316l"`, `"concrete_3dp"`, `"concrete"`, `"reinforced_concrete"`, `"geopolymer"`, `"wood_composite"`.
+4. **`material` i `print_material`**: `"pla"`, `"petg"`, `"asa"`, `"pa_cf"`, `"tpu"`, `"resin_tough"`, `"pa12_sls"`, `"alsi10mg"`, `"ti64"`, `"ss316l"`, `"concrete_3dp"`, `"concrete"`, `"reinforced_concrete"`, `"gypsum"`, `"geopolymer"`, `"wood_composite"`.
 
 5. **`loads` (`LoadSettings`)**: `gravity_g`, `gravity_dir`, `dynamic_factor`, `snow_kpa`, `wind_kpa`, `wind_dir_deg`, `load_combination` (`"simultaneous" | "separate"`), `primary_load_mode` (`"auto" | "custom"`), `primary_load_dir`, `model_scale`, `include_self_weight`, `self_weight_factor`, `live_load_mass_kg`, `gravity_scales_live_load`.
 
-6. **`optimizer` (`OptimizerSettings`)**: `method` (`"simp" | "stress_constrained" | "bone_remodeling" | "sko_tree" | "auto_supreme" | "hybrid_mix"`), `methods_mix`, `max_iterations` (`10..200`), `penal` (`1.0..5.0`), `filter_radius_mm`, `rib_side` (`"outside" | "inside"`), `target_safety_factor` (`1.0..10.0`), `stress_limit_mpa`.
+6. **`optimizer` (`OptimizerSettings`)**: `method` (`"simp" | "stress_constrained" | "bone_remodeling" | "sko_tree" | "auto_supreme" | "hybrid_mix"`), `methods_mix`, `max_iterations` (`10..200`), `penal` (`1.0..5.0`), `filter_radius_mm`, `rib_side` (`"outside" | "inside"`), `target_safety_factor` (`1.0..10.0`), `stress_limit_mpa`, `symmetry` (`List[Literal["x", "y", "z"]]` — opcjonalne osie symetrii lustrzanej nakładane na pola gęstości i wrażliwości podczas optymalizacji MES).
 
 ### Chirurgiczna poprawka przez `patch_spec` (lub `patch` w `/api/pipeline/run`)
 

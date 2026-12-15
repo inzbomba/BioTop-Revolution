@@ -22,8 +22,12 @@ from biotopo.ai.validator import validate_bionic_spec
 from biotopo.materials import MATERIALS
 from biotopo.models import (
     BASE_CONSTRUCTION_MODES,
+    BionicParameters,
     BionicSpec,
+    FormworkSettings,
     INTERNAL_CORE_MODES,
+    LoadSettings,
+    OptimizerSettings,
     PRESETS,
     _CONSTRUCTION_MODE_ALIASES,
     _INTERNAL_CORE_MODE_ALIASES,
@@ -376,6 +380,411 @@ def _clamp_int(val: Any, lo: int, hi: int, default: int, key: str, warns: List[s
     return iv
 
 
+_FUSION_EXPLICIT_KEYWORDS: Tuple[str, ...] = (
+    "hybrid",
+    "hybryd",
+    "fuzj",
+    "autofuzj",
+    "autofusion",
+    "hybrid_mix",
+    "bio_patterns_mix",
+    "strategy_weights",
+    "miks",
+    "połącz",
+    "polacz",
+    "łącząc",
+    "laczac",
+    "kombinac",
+    "multi-pattern",
+    "multipattern",
+    "wielowzor",
+    "fusion",
+)
+
+_STRATEGY_PROMPT_GROUPS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("trabecular_bone", ("trabecular", "kość", "kosc", "wolff")),
+    ("plant_venation", ("venation", "unerwien", "liść", "lisc", "roślin", "roslin")),
+    ("arboreal_canopy", ("canopy", "koron", "drzew")),
+    ("bamboo_nodes", ("bamboo", "bambus")),
+    ("voronoi_truss", ("voronoi", "woronoj")),
+    ("gyroid", ("gyroid",)),
+    ("schwarz_p", ("schwarz p", "schwarz_p")),
+    ("schwarz_d", ("schwarz d", "schwarz_d", "diament", "diamond")),
+    ("spinodoid", ("spinodoid", "spinodal")),
+    ("auxetic", ("auxetic", "aukset")),
+    ("honeycomb_diatom", ("honeycomb", "diatom", "plaster miodu", "okrzemk")),
+    ("nautilus_spiral", ("nautilus", "spirala")),
+    ("euplectella_glass", ("euplectella",)),
+    ("bouligand_helicoid", ("bouligand", "helicoid", "helikoid")),
+)
+
+
+def _prompt_requests_strategy_fusion(prompt: str) -> bool:
+    """Return True only when the user prompt explicitly requests hybrid or multi-pattern fusion."""
+    p = (prompt or "").lower().strip()
+    if not p:
+        return False
+    if any(k in p for k in _FUSION_EXPLICIT_KEYWORDS) or re.search(r"\bmix\b", p):
+        return True
+    matched_groups = sum(1 for _name, kws in _STRATEGY_PROMPT_GROUPS if any(kw in p for kw in kws))
+    return matched_groups >= 2
+
+
+def _overrides_request_strategy_fusion(manual_overrides: Optional[Dict[str, Any]]) -> bool:
+    """Return True when manual_overrides explicitly ask for multi-pattern fusion or strategy weights."""
+    if not isinstance(manual_overrides, dict) or not manual_overrides:
+        return False
+    bionic_sec = manual_overrides.get("bionic") if isinstance(manual_overrides.get("bionic"), dict) else {}
+    sw = manual_overrides.get("strategy_weights") or manual_overrides.get("bionic.strategy_weights") or bionic_sec.get("strategy_weights")
+    if isinstance(sw, dict) and len(sw) >= 2:
+        return True
+    mix = manual_overrides.get("bio_patterns_mix") or manual_overrides.get("bionic.bio_patterns_mix") or bionic_sec.get("bio_patterns_mix")
+    if isinstance(mix, (list, tuple)) and len(mix) >= 2:
+        return True
+    pat = manual_overrides.get("bio_pattern") or manual_overrides.get("bionic.bio_pattern") or bionic_sec.get("bio_pattern")
+    if isinstance(pat, str):
+        pat_norm = _PATTERN_ALIASES.get(pat.lower().strip(), pat.lower().strip())
+        if pat_norm in ("hybrid_mix", "auto_supreme"):
+            return True
+    return False
+
+
+def _is_nullable_field(model_cls: Any, field_name: str) -> bool:
+    info = model_cls.model_fields.get(field_name)
+    if info is None:
+        return False
+    ann = info.annotation
+    # Works for Optional[T] / Union[T, None]
+    args = getattr(ann, "__args__", ())
+    return type(None) in args
+
+
+def _validate_and_assign_model_field(
+    model_obj: Any,
+    model_cls: Any,
+    field_name: str,
+    raw_val: Any,
+) -> Tuple[bool, Any, Optional[str]]:
+    """Validate a single field update against a Pydantic model without touching sibling fields."""
+    if field_name not in model_cls.model_fields:
+        return False, model_obj, f"Unknown field '{field_name}'"
+
+    if raw_val is None and not _is_nullable_field(model_cls, field_name):
+        return False, model_obj, f"Field '{field_name}' cannot be null"
+
+    # Prevent Python bool leaking into numeric int/float fields
+    info = model_cls.model_fields[field_name]
+    ann_str = str(info.annotation)
+    if isinstance(raw_val, bool) and ("bool" not in ann_str.lower()):
+        return False, model_obj, f"Invalid boolean for non-boolean field '{field_name}'"
+    if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool) and not math.isfinite(float(raw_val)):
+        return False, model_obj, f"Non-finite numeric value for '{field_name}'"
+
+    # Guard fields whose Pydantic validators silently strip invalid entries instead of raising
+    if field_name == "strategy_weights":
+        if not isinstance(raw_val, dict) or not raw_val:
+            return False, model_obj, "strategy_weights must be a non-empty dict"
+        cleaned_sw: Dict[str, float] = {}
+        for sk, sv in raw_val.items():
+            pat = _norm_pattern_key(str(sk))
+            if not pat or pat == "solid":
+                return False, model_obj, f"Invalid strategy weight key '{sk}'"
+            if isinstance(sv, bool):
+                return False, model_obj, f"Invalid weight for '{sk}'"
+            try:
+                wf = float(sv)
+            except (TypeError, ValueError):
+                return False, model_obj, f"Non-numeric weight for '{sk}'"
+            if not math.isfinite(wf) or wf <= 0.0:
+                return False, model_obj, f"Non-positive weight for '{sk}'"
+            cleaned_sw[pat] = cleaned_sw.get(pat, 0.0) + wf
+        raw_val = normalize_strategy_weights(cleaned_sw, require_fusion=False)
+    elif field_name in ("bio_patterns_mix", "construction_modes_mix", "internal_core_modes_mix", "methods_mix"):
+        if not isinstance(raw_val, (list, tuple)):
+            return False, model_obj, f"'{field_name}' must be a list"
+        if field_name == "bio_patterns_mix":
+            valid_items = {
+                s for s in BASE_STRATEGIES if s != "solid"
+            }
+            alias_map = _PATTERN_ALIASES
+        elif field_name == "construction_modes_mix":
+            valid_items = set(BASE_CONSTRUCTION_MODES)
+            alias_map = _CONSTRUCTION_MODE_ALIASES
+        elif field_name == "internal_core_modes_mix":
+            valid_items = {m for m in INTERNAL_CORE_MODES if m != "auto"}
+            alias_map = _INTERNAL_CORE_MODE_ALIASES
+        else:
+            valid_items = {"simp", "stress_constrained", "bone_remodeling", "sko_tree"}
+            alias_map = {}
+        cleaned_list: List[str] = []
+        for item in raw_val:
+            key = str(item).lower().strip()
+            if field_name == "internal_core_modes_mix":
+                key = key.replace("-", "_").replace(" ", "_")
+            mapped = alias_map.get(key, key)
+            if mapped not in valid_items:
+                return False, model_obj, f"Invalid entry '{item}' in '{field_name}'"
+            if mapped not in cleaned_list:
+                cleaned_list.append(mapped)
+        raw_val = cleaned_list
+
+    try:
+        data = model_obj.model_dump()
+        data[field_name] = raw_val
+        validated = model_cls.model_validate(data)
+        return True, validated, None
+    except Exception as exc:
+        return False, model_obj, _short_exc_msg(exc)
+
+
+def _apply_manual_overrides_to_spec(
+    spec: BionicSpec,
+    manual_overrides: Optional[Dict[str, Any]],
+    lang: str = "pl",
+) -> Tuple[BionicSpec, Dict[str, Any], List[str], List[str]]:
+    """Validate and apply flat and nested manual_overrides onto BionicSpec and its sub-models.
+
+    Returns (updated_spec, applied_manual_overrides, ignored_manual_overrides, warnings).
+    """
+    out = spec.model_copy(deep=True)
+    if not manual_overrides or not isinstance(manual_overrides, dict):
+        return out, {}, [], []
+
+    applied: Dict[str, Any] = {}
+    ignored: List[str] = []
+    warns: List[str] = []
+
+    spec_scalar_fields = set(BionicSpec.model_fields) - {"bionic", "optimizer", "loads"}
+    bionic_fields = set(BionicParameters.model_fields) - {"formwork"}
+    optimizer_fields = set(OptimizerSettings.model_fields)
+    load_fields = set(LoadSettings.model_fields)
+    formwork_fields = set(FormworkSettings.model_fields)
+
+    flat_aliases: Dict[str, Tuple[str, str]] = {
+        "optimizer_method": ("optimizer", "method"),
+        "optimizer_methods_mix": ("optimizer", "methods_mix"),
+        "safety_factor": ("optimizer", "target_safety_factor"),
+    }
+
+    # Build ordered list of (report_key, section, field, value)
+    entries: List[Tuple[str, str, str, Any]] = []
+    for raw_k, raw_v in manual_overrides.items():
+        if not isinstance(raw_k, str) or not raw_k.strip():
+            ignored.append(str(raw_k))
+            warns.append(f"Ignored invalid override key {raw_k!r}.")
+            continue
+        k = raw_k.strip()
+
+        if k in ("bionic", "optimizer", "loads", "formwork"):
+            if not isinstance(raw_v, dict):
+                ignored.append(k)
+                warns.append(f"Section override '{k}' must be a dict; ignored.")
+                continue
+            for sub_k, sub_v in raw_v.items():
+                sk = str(sub_k).strip()
+                if k == "bionic" and sk == "formwork":
+                    if not isinstance(sub_v, dict):
+                        ignored.append("bionic.formwork")
+                        warns.append("Section override 'bionic.formwork' must be a dict; ignored.")
+                        continue
+                    for fw_k, fw_v in sub_v.items():
+                        entries.append((f"bionic.formwork.{fw_k}", "formwork", str(fw_k).strip(), fw_v))
+                elif k == "optimizer" and sk in flat_aliases and flat_aliases[sk][0] == "optimizer":
+                    entries.append((f"optimizer.{sk}", "optimizer", flat_aliases[sk][1], sub_v))
+                else:
+                    entries.append((f"{k}.{sk}", k, sk, sub_v))
+            continue
+
+        if "." in k:
+            parts = k.split(".")
+            if len(parts) == 2 and parts[0] in ("bionic", "optimizer", "loads", "formwork", "spec"):
+                sec = parts[0]
+                fld = parts[1]
+                if sec == "optimizer" and fld in flat_aliases and flat_aliases[fld][0] == "optimizer":
+                    fld = flat_aliases[fld][1]
+                entries.append((k, sec, fld, raw_v))
+            elif len(parts) == 3 and parts[0] == "bionic" and parts[1] == "formwork":
+                entries.append((k, "formwork", parts[2], raw_v))
+            else:
+                ignored.append(k)
+                warns.append(f"Unknown nested override key '{k}'; ignored.")
+            continue
+
+        if k in flat_aliases:
+            sec, fld = flat_aliases[k]
+            entries.append((k, sec, fld, raw_v))
+        elif k in spec_scalar_fields:
+            entries.append((k, "spec", k, raw_v))
+        elif k in bionic_fields:
+            entries.append((k, "bionic", k, raw_v))
+        elif k in optimizer_fields:
+            entries.append((k, "optimizer", k, raw_v))
+        elif k in load_fields:
+            entries.append((k, "loads", k, raw_v))
+        elif k in formwork_fields:
+            entries.append((k, "formwork", k, raw_v))
+        else:
+            ignored.append(k)
+            warns.append(f"Unknown manual override key '{k}'; ignored.")
+
+    explicit_bio_pattern = False
+    explicit_strategy_weights = False
+    explicit_bio_patterns_mix = False
+    explicit_print_material = False
+    explicit_design_scope = False
+    explicit_construction_mode = False
+    explicit_internal_core_mode = False
+    explicit_opt_method = False
+
+    for report_key, section, field, val in entries:
+        if section == "spec":
+            if field in ("material", "print_material"):
+                if not isinstance(val, str) or val.lower().strip() not in MATERIALS:
+                    ignored.append(report_key)
+                    warns.append(f"Unknown material '{val}' for '{report_key}'; ignored.")
+                    continue
+                mat_id = val.lower().strip()
+                if field == "material":
+                    out.material = mat_id
+                    if not explicit_print_material:
+                        out.print_material = mat_id
+                else:
+                    explicit_print_material = True
+                    out.print_material = mat_id
+                applied[report_key] = mat_id
+                continue
+
+            if field == "bounding_box_mm":
+                if not isinstance(val, (list, tuple)) or len(val) != 3 or any(isinstance(x, bool) for x in val):
+                    ignored.append(report_key)
+                    warns.append(f"Invalid bounding_box_mm '{val}'; ignored.")
+                    continue
+                try:
+                    tb = (round(float(val[0]), 1), round(float(val[1]), 1), round(float(val[2]), 1))
+                except (TypeError, ValueError):
+                    ignored.append(report_key)
+                    warns.append(f"Non-numeric bounding_box_mm '{val}'; ignored.")
+                    continue
+                if not all(math.isfinite(x) and 1.0 <= x <= 50000.0 for x in tb):
+                    ignored.append(report_key)
+                    warns.append(f"Out-of-range bounding_box_mm '{val}'; ignored.")
+                    continue
+                if any(abs(tb[i] - out.bounding_box_mm[i]) > 0.5 for i in range(3)):
+                    out = rescale_spec_geometry(out, target_size_mm=tb, preserve_bolt_holes=True)
+                else:
+                    out.bounding_box_mm = tb
+                applied[report_key] = list(out.bounding_box_mm)
+                continue
+
+            ok, validated_spec, err = _validate_and_assign_model_field(out, BionicSpec, field, val)
+            if not ok:
+                ignored.append(report_key)
+                warns.append(f"Invalid override '{report_key}': {err}")
+                continue
+            out = validated_spec
+            applied[report_key] = getattr(out, field)
+
+        elif section == "bionic":
+            ok, validated_bionic, err = _validate_and_assign_model_field(out.bionic, BionicParameters, field, val)
+            if not ok:
+                ignored.append(report_key)
+                warns.append(f"Invalid override '{report_key}': {err}")
+                continue
+            out.bionic = validated_bionic
+            applied[report_key] = getattr(out.bionic, field)
+            if field == "bio_pattern":
+                explicit_bio_pattern = True
+            elif field == "strategy_weights":
+                explicit_strategy_weights = True
+            elif field == "bio_patterns_mix":
+                explicit_bio_patterns_mix = True
+            elif field == "design_scope":
+                explicit_design_scope = True
+            elif field == "construction_mode":
+                explicit_construction_mode = True
+            elif field == "internal_core_mode":
+                explicit_internal_core_mode = True
+
+        elif section == "optimizer":
+            ok, validated_opt, err = _validate_and_assign_model_field(out.optimizer, OptimizerSettings, field, val)
+            if not ok:
+                ignored.append(report_key)
+                warns.append(f"Invalid override '{report_key}': {err}")
+                continue
+            out.optimizer = validated_opt
+            applied[report_key] = getattr(out.optimizer, field)
+            if field == "method":
+                explicit_opt_method = True
+
+        elif section == "loads":
+            ok, validated_loads, err = _validate_and_assign_model_field(out.loads, LoadSettings, field, val)
+            if not ok:
+                ignored.append(report_key)
+                warns.append(f"Invalid override '{report_key}': {err}")
+                continue
+            out.loads = validated_loads
+            applied[report_key] = getattr(out.loads, field)
+
+        elif section == "formwork":
+            ok, validated_fw, err = _validate_and_assign_model_field(out.bionic.formwork, FormworkSettings, field, val)
+            if not ok:
+                ignored.append(report_key)
+                warns.append(f"Invalid override '{report_key}': {err}")
+                continue
+            out.bionic.formwork = validated_fw
+            if out.bionic.formwork.enabled and out.bionic.print_structure_mode == "auto":
+                out.bionic.print_structure_mode = "formwork_fill"
+                if not explicit_design_scope:
+                    out.bionic.design_scope = "print_3d"
+            applied[report_key] = getattr(out.bionic.formwork, field)
+
+        else:
+            ignored.append(report_key)
+            warns.append(f"Unknown override section '{section}' for '{report_key}'; ignored.")
+
+    # Coherent cross-field syncing without ever clobbering explicit user choices
+    if explicit_bio_pattern and not explicit_strategy_weights and not explicit_bio_patterns_mix:
+        if out.bionic.bio_pattern not in ("hybrid_mix", "auto_supreme"):
+            out.bionic.strategy_weights = {}
+            out.bionic.bio_patterns_mix = []
+    else:
+        if explicit_strategy_weights and out.bionic.strategy_weights:
+            if not explicit_bio_patterns_mix:
+                out.bionic.bio_patterns_mix = list(out.bionic.strategy_weights.keys())
+            if not explicit_bio_pattern and len(out.bionic.strategy_weights) >= 2 and out.bionic.bio_pattern != "auto_supreme":
+                out.bionic.bio_pattern = "hybrid_mix"
+        elif explicit_bio_patterns_mix and len(out.bionic.bio_patterns_mix) >= 2:
+            if not explicit_bio_pattern and out.bionic.bio_pattern != "auto_supreme":
+                out.bionic.bio_pattern = "hybrid_mix"
+
+    if not explicit_construction_mode and len(out.bionic.construction_modes_mix) >= 2 and out.bionic.construction_mode != "auto_supreme":
+        if any(k.endswith("construction_modes_mix") for k in applied):
+            out.bionic.construction_mode = "hybrid_mix"
+
+    if not explicit_internal_core_mode and len(out.bionic.internal_core_modes_mix) >= 2 and out.bionic.internal_core_mode in ("auto", "hybrid_mix"):
+        if any(k.endswith("internal_core_modes_mix") for k in applied):
+            out.bionic.internal_core_mode = "hybrid_mix"
+
+    if not explicit_opt_method and len(out.optimizer.methods_mix) >= 2 and out.optimizer.method != "auto_supreme":
+        if any(k.endswith("methods_mix") for k in applied):
+            out.optimizer.method = "hybrid_mix"
+
+    if not explicit_design_scope and out.bionic.print_structure_mode != "auto":
+        if any(k.endswith("print_structure_mode") for k in applied):
+            out.bionic.design_scope = "print_3d"
+
+    if ignored:
+        summary_msg = (
+            f"Pominięto nieznane lub niepoprawne parametry manual_overrides: {', '.join(ignored)}"
+            if lang == "pl"
+            else f"Ignored unknown or invalid manual_overrides: {', '.join(ignored)}"
+        )
+        if summary_msg not in warns:
+            warns.append(summary_msg)
+
+    return out, applied, ignored, warns
+
+
 def sanitize_auto_plan(
     raw_plan: Optional[Dict[str, Any]],
     prompt: str = "",
@@ -392,14 +801,40 @@ def sanitize_auto_plan(
     manual_keys: List[str] = []
     auto_keys: List[str] = []
 
+    explicit_autofusion = overrides.pop("autofusion_enabled", None) if "autofusion_enabled" in overrides else None
+    validated_spec, applied_manual_overrides, ignored_manual_overrides, ov_warns = _apply_manual_overrides_to_spec(
+        defaults_spec,
+        overrides,
+        lang=lang,
+    )
+    warns.extend(ov_warns)
+
+    # Extract applied overrides mapped onto _DIRECT_AUTO_KEYS (supports flat, nested, and dotted keys)
+    direct_overrides: Dict[str, Any] = {}
+    for k in _DIRECT_AUTO_KEYS:
+        if k in applied_manual_overrides:
+            direct_overrides[k] = applied_manual_overrides[k]
+        elif f"bionic.{k}" in applied_manual_overrides:
+            direct_overrides[k] = applied_manual_overrides[f"bionic.{k}"]
+        elif k == "optimizer_method" and ("optimizer.method" in applied_manual_overrides or "method" in applied_manual_overrides):
+            direct_overrides[k] = validated_spec.optimizer.method
+        elif k == "target_safety_factor" and (
+            "optimizer.target_safety_factor" in applied_manual_overrides or "safety_factor" in applied_manual_overrides
+        ):
+            direct_overrides[k] = validated_spec.optimizer.target_safety_factor
+
     merged: Dict[str, Any] = {}
     for k in _DIRECT_AUTO_KEYS:
-        if k in overrides and overrides[k] is not None:
-            merged[k] = overrides[k]
+        if k in direct_overrides and direct_overrides[k] is not None:
+            merged[k] = direct_overrides[k]
             manual_keys.append(k)
         else:
             merged[k] = raw.get(k)
             auto_keys.append(k)
+
+    for ak in applied_manual_overrides:
+        if ak not in manual_keys:
+            manual_keys.append(ak)
 
     # Bounding box
     raw_bbox = merged.get("bounding_box_mm")
@@ -457,7 +892,8 @@ def sanitize_auto_plan(
         cm = "hybrid_mix"
 
     # Strategy autofusion & weights
-    raw_pat = str(merged.get("bio_pattern") or "hybrid_mix").lower().strip()
+    default_pat = defaults_spec.bionic.bio_pattern if base_spec is not None else "hybrid_mix"
+    raw_pat = str(merged.get("bio_pattern") or default_pat or "hybrid_mix").lower().strip()
     pat = _PATTERN_ALIASES.get(raw_pat, raw_pat)
     if pat not in _VALID_PATTERNS:
         pat = "hybrid_mix"
@@ -472,15 +908,43 @@ def sanitize_auto_plan(
     if pat in BASE_STRATEGIES and pat != "solid" and pat not in fallback_pats:
         fallback_pats.insert(0, pat)
 
-    require_fusion = bool(raw.get("autofusion_enabled", True)) and pat != "solid"
-    strategy_weights = normalize_strategy_weights(
-        merged.get("strategy_weights"),
-        fallback_patterns=fallback_pats,
-        require_fusion=require_fusion,
+    explicit_bio_pattern = "bio_pattern" in direct_overrides
+    explicit_fusion_override = ("strategy_weights" in direct_overrides) or ("bio_patterns_mix" in direct_overrides)
+    default_autofusion = (
+        bool(defaults_spec.bionic.strategy_weights) or _prompt_requests_strategy_fusion(prompt)
+        if (base_spec is not None and not raw)
+        else True
     )
-    bio_patterns_mix = list(strategy_weights.keys())
-    if len(bio_patterns_mix) >= 2 and pat != "auto_supreme":
-        pat = "hybrid_mix"
+    autofusion_raw = explicit_autofusion if explicit_autofusion is not None else raw.get("autofusion_enabled", default_autofusion)
+
+    if explicit_bio_pattern and not explicit_fusion_override and pat not in ("hybrid_mix", "auto_supreme"):
+        # Never let autofusion_enabled overwrite an explicit single bio_pattern in manual_overrides
+        require_fusion = False
+        if pat == "solid":
+            strategy_weights: Dict[str, float] = {}
+        elif merged.get("strategy_weights"):
+            strategy_weights = normalize_strategy_weights(
+                merged.get("strategy_weights"),
+                fallback_patterns=[],
+                require_fusion=False,
+            )
+        else:
+            strategy_weights = {}
+        bio_patterns_mix = list(strategy_weights.keys())
+    else:
+        require_fusion = bool(autofusion_raw) and pat != "solid"
+        if require_fusion or merged.get("strategy_weights"):
+            strategy_weights = normalize_strategy_weights(
+                merged.get("strategy_weights"),
+                fallback_patterns=fallback_pats,
+                require_fusion=require_fusion,
+            )
+            bio_patterns_mix = list(strategy_weights.keys())
+            if len(bio_patterns_mix) >= 2 and pat != "auto_supreme" and not explicit_bio_pattern:
+                pat = "hybrid_mix"
+        else:
+            strategy_weights = {}
+            bio_patterns_mix = list(defaults_spec.bionic.bio_patterns_mix) if base_spec is not None else []
 
     # Scalar bionic & optimizer params
     target_sf = round(_clamp_float(merged.get("target_safety_factor"), 1.0, 5.0, float(defaults_spec.optimizer.target_safety_factor), "target_safety_factor", warns), 2)
@@ -524,11 +988,11 @@ def sanitize_auto_plan(
     dominant_label_pl = ", ".join(
         f"{STRATEGY_CATALOG.get(k, {}).get('label_pl', k)} ({round(w * 100)}%)"
         for k, w in strategy_weights.items()
-    )
+    ) or STRATEGY_CATALOG.get(pat, {}).get("label_pl", pat)
     dominant_label_en = ", ".join(
         f"{STRATEGY_CATALOG.get(k, {}).get('label_en', k)} ({round(w * 100)}%)"
         for k, w in strategy_weights.items()
-    )
+    ) or STRATEGY_CATALOG.get(pat, {}).get("label_en", pat)
 
     rationale_pl = str(raw.get("rationale_pl") or "").strip() or (
         f"Autofuzja strategii: {dominant_label_pl}. "
@@ -586,6 +1050,8 @@ def sanitize_auto_plan(
         },
         "manual_keys": manual_keys,
         "auto_keys": auto_keys,
+        "applied_manual_overrides": applied_manual_overrides,
+        "ignored_manual_overrides": ignored_manual_overrides,
         "sanity_warnings": warns,
         "rationale_pl": rationale_pl,
         "rationale_en": rationale_en,
@@ -763,16 +1229,25 @@ def _apply_offline_refinement_rules(spec: BionicSpec, refine_prompt: str) -> Tup
     p = (refine_prompt or "").lower()
     notes: List[str] = []
 
-    weights = normalize_strategy_weights(
-        out.bionic.strategy_weights or None,
-        fallback_patterns=out.bionic.bio_patterns_mix or [out.bionic.bio_pattern],
-        require_fusion=True,
-    )
+    has_existing_weights = bool(out.bionic.strategy_weights)
+    prompt_wants_fusion = _prompt_requests_strategy_fusion(refine_prompt)
+    allow_fusion_update = has_existing_weights or prompt_wants_fusion
+
+    weights: Dict[str, float] = {}
+    if allow_fusion_update:
+        weights = normalize_strategy_weights(
+            out.bionic.strategy_weights or None,
+            fallback_patterns=out.bionic.bio_patterns_mix or [out.bionic.bio_pattern],
+            require_fusion=prompt_wants_fusion or (len(out.bionic.strategy_weights or {}) >= 2),
+        )
+    weights_modified = False
 
     # 1. Boost organic / bionic nature
     if any(k in p for k in ["organiczn", "roślin", "roslin", "bionic", "natural", "organic", "venation", "koron", "płynniejsz"]):
-        weights["plant_venation"] = weights.get("plant_venation", 0.0) + 0.25
-        weights["trabecular_bone"] = weights.get("trabecular_bone", 0.0) + 0.15
+        if allow_fusion_update:
+            weights["plant_venation"] = weights.get("plant_venation", 0.0) + 0.25
+            weights["trabecular_bone"] = weights.get("trabecular_bone", 0.0) + 0.15
+            weights_modified = True
         out.bionic.bionic_flair = round(min(1.0, float(out.bionic.bionic_flair) + 0.16), 2)
         out.bionic.organic_blend_radius = round(min(60.0, float(out.bionic.organic_blend_radius) + 2.5), 1)
         out.bionic.smoothing_iterations = min(25, int(out.bionic.smoothing_iterations) + 2)
@@ -780,10 +1255,12 @@ def _apply_offline_refinement_rules(spec: BionicSpec, refine_prompt: str) -> Tup
 
     # 2. Boost mathematical / geometric character
     if any(k in p for k in ["matematyczn", "geometryczn", "gyroid", "tpms", "voronoi", "schwarz", "fraktal", "math", "geometric"]):
-        weights["gyroid"] = weights.get("gyroid", 0.0) + 0.26
-        weights["voronoi_truss"] = weights.get("voronoi_truss", 0.0) + 0.18
-        if "schwarz" in p:
-            weights["schwarz_d"] = weights.get("schwarz_d", 0.0) + 0.25
+        if allow_fusion_update:
+            weights["gyroid"] = weights.get("gyroid", 0.0) + 0.26
+            weights["voronoi_truss"] = weights.get("voronoi_truss", 0.0) + 0.18
+            if "schwarz" in p:
+                weights["schwarz_d"] = weights.get("schwarz_d", 0.0) + 0.25
+            weights_modified = True
         out.bionic.internal_core_mode = "tpms_minimal"
         if out.bionic.construction_mode == "solid_shell":
             out.bionic.construction_mode = "openwork_lattice"
@@ -833,11 +1310,15 @@ def _apply_offline_refinement_rules(spec: BionicSpec, refine_prompt: str) -> Tup
         out.bionic.cortical_shell_mm = round(min(25.0, float(out.bionic.cortical_shell_mm) + 0.6), 2)
         notes.append("wzmocniono sztywność i współczynnik bezpieczeństwa")
 
-    normed = normalize_strategy_weights(weights, require_fusion=True)
-    out.bionic.strategy_weights = normed
-    out.bionic.bio_patterns_mix = list(normed.keys())
-    if len(out.bionic.bio_patterns_mix) >= 2 and out.bionic.bio_pattern != "auto_supreme":
-        out.bionic.bio_pattern = "hybrid_mix"
+    if allow_fusion_update and (weights_modified or prompt_wants_fusion):
+        normed = normalize_strategy_weights(
+            weights,
+            require_fusion=prompt_wants_fusion or (len(weights) >= 2),
+        )
+        out.bionic.strategy_weights = normed
+        out.bionic.bio_patterns_mix = list(normed.keys())
+        if len(out.bionic.bio_patterns_mix) >= 2 and out.bionic.bio_pattern != "auto_supreme":
+            out.bionic.bio_pattern = "hybrid_mix"
 
     # Generic safe adjustment if prompt used custom wording without known keywords
     if not notes:
@@ -856,12 +1337,15 @@ def apply_targeted_refinement(
     model_name: Optional[str] = None,
     manual_overrides: Optional[Dict[str, Any]] = None,
     lang: str = "pl",
-) -> Tuple[BionicSpec, str, Optional[str]]:
+    return_details: bool = False,
+) -> Any:
     """Refine an existing BionicSpec while preserving full context, strategies, and constraints."""
     used_provider = provider or "heuristic_bionic"
     warning: Optional[str] = None
     refined: Optional[BionicSpec] = None
     notes: List[str] = []
+    applied_manual_overrides: Dict[str, Any] = {}
+    ignored_manual_overrides: List[str] = []
 
     if router is not None and used_provider not in ("heuristic_bionic", "antigravity_mcp"):
         try:
@@ -906,29 +1390,35 @@ def apply_targeted_refinement(
     if refined is None:
         refined, notes = _apply_offline_refinement_rules(current_spec, refine_prompt)
     else:
-        # Ensure strategy weights stay normalized on LLM refinement too
+        # Preserve existing strategy_weights if LLM dropped them, or fuse only when explicitly requested
+        prompt_wants_fusion = _prompt_requests_strategy_fusion(refine_prompt)
+        overrides_want_fusion = _overrides_request_strategy_fusion(manual_overrides)
         if not refined.bionic.strategy_weights:
-            refined.bionic.strategy_weights = normalize_strategy_weights(
-                current_spec.bionic.strategy_weights,
-                fallback_patterns=refined.bionic.bio_patterns_mix or [refined.bionic.bio_pattern],
-                require_fusion=True,
-            )
+            if current_spec.bionic.strategy_weights:
+                refined.bionic.strategy_weights = normalize_strategy_weights(
+                    current_spec.bionic.strategy_weights,
+                    fallback_patterns=refined.bionic.bio_patterns_mix or [refined.bionic.bio_pattern],
+                    require_fusion=len(current_spec.bionic.strategy_weights) >= 2,
+                )
+            elif prompt_wants_fusion or overrides_want_fusion:
+                refined.bionic.strategy_weights = normalize_strategy_weights(
+                    None,
+                    fallback_patterns=refined.bionic.bio_patterns_mix or [refined.bionic.bio_pattern],
+                    require_fusion=True,
+                )
+                refined.bionic.bio_patterns_mix = list(refined.bionic.strategy_weights.keys())
+                if len(refined.bionic.bio_patterns_mix) >= 2 and refined.bionic.bio_pattern != "auto_supreme":
+                    refined.bionic.bio_pattern = "hybrid_mix"
 
     if manual_overrides:
-        sanitized = sanitize_auto_plan(
-            {},
-            prompt=refine_prompt,
-            manual_overrides=manual_overrides,
-            base_spec=refined,
+        refined, applied_manual_overrides, ignored_manual_overrides, ov_warns = _apply_manual_overrides_to_spec(
+            refined,
+            manual_overrides,
             lang=lang,
         )
-        # Apply ONLY explicitly overridden keys so we don't clobber refined spec fields
-        only_manual = {k: sanitized["params"][k] for k in sanitized["manual_keys"] if k in sanitized["params"]}
-        if only_manual:
-            only_manual["preserve_character"] = True
-            only_manual["apply_material"] = "material" in only_manual
-            only_manual["apply_dimensions"] = "bounding_box_mm" in only_manual
-            refined = apply_design_preferences(refined, only_manual)
+        if ov_warns:
+            ov_msg = "; ".join(ov_warns)
+            warning = f"{warning}; {ov_msg}" if warning else ov_msg
 
     # Validate & record warnings if any
     val_res = validate_bionic_spec(refined)
@@ -939,7 +1429,101 @@ def apply_targeted_refinement(
 
     summary_note = "; ".join(notes) if notes else refine_prompt.strip()
     refined.ai_reasoning = f"Poprawka: {summary_note}" if lang == "pl" else f"Refinement: {summary_note}"
+    if return_details:
+        return {
+            "spec": refined,
+            "provider": used_provider,
+            "warning": warning,
+            "applied_manual_overrides": applied_manual_overrides,
+            "ignored_manual_overrides": ignored_manual_overrides,
+        }
     return refined, used_provider, warning
+
+
+_STROKE_DIFF_FIELDS: Tuple[str, ...] = (
+    "kind",
+    "points",
+    "radius_start",
+    "radius_end",
+    "flatten_y",
+    "flatten_z",
+    "flat_top",
+    "surface_pressure_kpa",
+    "mode_hint",
+)
+
+_ZONE_DIFF_FIELDS: Tuple[str, ...] = (
+    "role",
+    "shape",
+    "center",
+    "radius",
+    "hole_radius",
+    "height",
+    "axis",
+    "force_vector",
+)
+
+
+def _norm_diff_value(val: Any, field_name: str) -> Any:
+    if field_name == "points":
+        return [[round(float(c), 4) for c in pt] for pt in (val or [])]
+    if field_name in ("center", "force_vector"):
+        return [round(float(c), 4) for c in (val or (0.0, 0.0, 0.0))]
+    if field_name in (
+        "radius_start",
+        "radius_end",
+        "flatten_y",
+        "flatten_z",
+        "surface_pressure_kpa",
+        "radius",
+        "hole_radius",
+        "height",
+    ):
+        return round(float(val), 4)
+    if field_name == "flat_top":
+        return bool(val)
+    return val
+
+
+def _index_named_items(items: Iterable[Any]) -> Dict[str, Any]:
+    indexed: Dict[str, Any] = {}
+    counts: Dict[str, int] = {}
+    for item in items:
+        base = str(getattr(item, "name", "") or "unnamed")
+        idx = counts.get(base, 0)
+        counts[base] = idx + 1
+        key = base if idx == 0 else f"{base}#{idx + 1}"
+        indexed[key] = item
+    return indexed
+
+
+def _is_field_requested(field_name: str, req_set: Optional[set]) -> bool:
+    if req_set is None:
+        return True
+    if field_name in req_set:
+        return True
+    if "." in field_name:
+        sec, fld = field_name.split(".", 1)
+        if fld in req_set or sec in req_set:
+            return True
+        if field_name == "optimizer.method" and "optimizer_method" in req_set:
+            return True
+        if field_name == "optimizer.target_safety_factor" and (
+            "target_safety_factor" in req_set or "safety_factor" in req_set
+        ):
+            return True
+        if field_name.startswith("formwork.") and (f"bionic.{field_name}" in req_set or "bionic.formwork" in req_set):
+            return True
+    else:
+        if f"bionic.{field_name}" in req_set:
+            return True
+        if field_name == "optimizer_method" and ("optimizer.method" in req_set or "method" in req_set):
+            return True
+        if field_name == "target_safety_factor" and (
+            "optimizer.target_safety_factor" in req_set or "safety_factor" in req_set
+        ):
+            return True
+    return False
 
 
 def compute_spec_diff(
@@ -947,12 +1531,19 @@ def compute_spec_diff(
     new_spec: BionicSpec,
     old_meta: Optional[Dict[str, Any]] = None,
     new_meta: Optional[Dict[str, Any]] = None,
+    requested_keys: Optional[Iterable[str]] = None,
 ) -> Dict[str, Any]:
-    """Compute clear human-readable parameter, strategy-weight, and metric diffs between two versions."""
+    """Compute clear human-readable parameter, stroke, zone, strategy-weight, and metric diffs between two versions."""
     param_changes: List[Dict[str, Any]] = []
+    req_set: Optional[set] = (
+        {str(k).strip() for k in requested_keys if str(k).strip()}
+        if requested_keys is not None
+        else None
+    )
 
     tracked_fields: List[Tuple[str, Any, Any]] = [
         ("material", old_spec.material, new_spec.material),
+        ("print_material", old_spec.print_material, new_spec.print_material),
         ("bounding_box_mm", list(old_spec.bounding_box_mm), list(new_spec.bounding_box_mm)),
         ("design_scope", old_spec.bionic.design_scope, new_spec.bionic.design_scope),
         ("print_structure_mode", old_spec.bionic.print_structure_mode, new_spec.bionic.print_structure_mode),
@@ -974,9 +1565,170 @@ def compute_spec_diff(
         ("flat_base_cut", bool(old_spec.bionic.flat_base_cut), bool(new_spec.bionic.flat_base_cut)),
     ]
 
+    # Additional BionicParameters / OptimizerSettings / LoadSettings / FormworkSettings fields
+    already_tracked_bionic = {
+        "design_scope",
+        "print_structure_mode",
+        "internal_core_mode",
+        "construction_mode",
+        "construction_modes_mix",
+        "bio_pattern",
+        "bio_patterns_mix",
+        "bionic_flair",
+        "spatial_freedom",
+        "volume_fraction",
+        "cortical_shell_mm",
+        "trabecular_porosity",
+        "trabecular_scale_mm",
+        "organic_blend_radius",
+        "smoothing_iterations",
+        "flat_base_cut",
+        "strategy_weights",
+        "formwork",
+    }
+    for bf in BionicParameters.model_fields:
+        if bf not in already_tracked_bionic:
+            tracked_fields.append((bf, getattr(old_spec.bionic, bf), getattr(new_spec.bionic, bf)))
+    for of in OptimizerSettings.model_fields:
+        if of not in ("method", "target_safety_factor"):
+            tracked_fields.append((f"optimizer.{of}", getattr(old_spec.optimizer, of), getattr(new_spec.optimizer, of)))
+    for lf in LoadSettings.model_fields:
+        tracked_fields.append((f"loads.{lf}", getattr(old_spec.loads, lf), getattr(new_spec.loads, lf)))
+    for ff in FormworkSettings.model_fields:
+        tracked_fields.append((f"formwork.{ff}", getattr(old_spec.bionic.formwork, ff), getattr(new_spec.bionic.formwork, ff)))
+
     for field_name, old_val, new_val in tracked_fields:
         if old_val != new_val:
-            param_changes.append({"field": field_name, "old": old_val, "new": new_val})
+            entry: Dict[str, Any] = {"field": field_name, "old": old_val, "new": new_val}
+            if not _is_field_requested(field_name, req_set):
+                entry["unrequested"] = True
+            param_changes.append(entry)
+
+    n_scalar_param_changes = len(param_changes)
+
+    # Strokes diff by name
+    old_strokes = _index_named_items(old_spec.strokes)
+    new_strokes = _index_named_items(new_spec.strokes)
+    stroke_changes: List[Dict[str, Any]] = []
+    for s_key in list(dict.fromkeys(list(old_strokes.keys()) + list(new_strokes.keys()))):
+        os_obj = old_strokes.get(s_key)
+        ns_obj = new_strokes.get(s_key)
+        s_name = getattr(ns_obj or os_obj, "name", s_key)
+        s_req = True if req_set is None else (
+            "strokes" in req_set or f"strokes.{s_name}" in req_set or f"stroke:{s_name}" in req_set
+        )
+        if os_obj is None and ns_obj is not None:
+            sc_entry: Dict[str, Any] = {
+                "name": s_name,
+                "change": "added",
+                "fields": {f: _norm_diff_value(getattr(ns_obj, f), f) for f in _STROKE_DIFF_FIELDS},
+            }
+            if not s_req:
+                sc_entry["unrequested"] = True
+            stroke_changes.append(sc_entry)
+            pc = {"field": f"stroke:{s_name}", "old": None, "new": f"added ({ns_obj.kind})"}
+            if not s_req:
+                pc["unrequested"] = True
+            param_changes.append(pc)
+        elif ns_obj is None and os_obj is not None:
+            sc_entry = {
+                "name": s_name,
+                "change": "removed",
+                "fields": {f: _norm_diff_value(getattr(os_obj, f), f) for f in _STROKE_DIFF_FIELDS},
+            }
+            if not s_req:
+                sc_entry["unrequested"] = True
+            stroke_changes.append(sc_entry)
+            pc = {"field": f"stroke:{s_name}", "old": f"present ({os_obj.kind})", "new": "removed"}
+            if not s_req:
+                pc["unrequested"] = True
+            param_changes.append(pc)
+        elif os_obj is not None and ns_obj is not None:
+            changed_fields: Dict[str, Dict[str, Any]] = {}
+            for f in _STROKE_DIFF_FIELDS:
+                ov = _norm_diff_value(getattr(os_obj, f), f)
+                nv = _norm_diff_value(getattr(ns_obj, f), f)
+                if ov != nv:
+                    changed_fields[f] = {"old": ov, "new": nv}
+            if changed_fields:
+                sc_entry = {
+                    "name": s_name,
+                    "change": "modified",
+                    "changed_fields": changed_fields,
+                }
+                if not s_req:
+                    sc_entry["unrequested"] = True
+                stroke_changes.append(sc_entry)
+                pc = {
+                    "field": f"stroke:{s_name}",
+                    "old": ", ".join(f"{k}={v['old']}" for k, v in changed_fields.items()),
+                    "new": ", ".join(f"{k}={v['new']}" for k, v in changed_fields.items()),
+                }
+                if not s_req:
+                    pc["unrequested"] = True
+                param_changes.append(pc)
+
+    # Zones diff by name
+    old_zones = _index_named_items(old_spec.zones)
+    new_zones = _index_named_items(new_spec.zones)
+    zone_changes: List[Dict[str, Any]] = []
+    for z_key in list(dict.fromkeys(list(old_zones.keys()) + list(new_zones.keys()))):
+        oz_obj = old_zones.get(z_key)
+        nz_obj = new_zones.get(z_key)
+        z_name = getattr(nz_obj or oz_obj, "name", z_key)
+        z_req = True if req_set is None else (
+            "zones" in req_set or f"zones.{z_name}" in req_set or f"zone:{z_name}" in req_set
+        )
+        if oz_obj is None and nz_obj is not None:
+            zc_entry: Dict[str, Any] = {
+                "name": z_name,
+                "change": "added",
+                "fields": {f: _norm_diff_value(getattr(nz_obj, f), f) for f in _ZONE_DIFF_FIELDS},
+            }
+            if not z_req:
+                zc_entry["unrequested"] = True
+            zone_changes.append(zc_entry)
+            pc = {"field": f"zone:{z_name}", "old": None, "new": f"added ({nz_obj.role})"}
+            if not z_req:
+                pc["unrequested"] = True
+            param_changes.append(pc)
+        elif nz_obj is None and oz_obj is not None:
+            zc_entry = {
+                "name": z_name,
+                "change": "removed",
+                "fields": {f: _norm_diff_value(getattr(oz_obj, f), f) for f in _ZONE_DIFF_FIELDS},
+            }
+            if not z_req:
+                zc_entry["unrequested"] = True
+            zone_changes.append(zc_entry)
+            pc = {"field": f"zone:{z_name}", "old": f"present ({oz_obj.role})", "new": "removed"}
+            if not z_req:
+                pc["unrequested"] = True
+            param_changes.append(pc)
+        elif oz_obj is not None and nz_obj is not None:
+            changed_fields = {}
+            for f in _ZONE_DIFF_FIELDS:
+                ov = _norm_diff_value(getattr(oz_obj, f), f)
+                nv = _norm_diff_value(getattr(nz_obj, f), f)
+                if ov != nv:
+                    changed_fields[f] = {"old": ov, "new": nv}
+            if changed_fields:
+                zc_entry = {
+                    "name": z_name,
+                    "change": "modified",
+                    "changed_fields": changed_fields,
+                }
+                if not z_req:
+                    zc_entry["unrequested"] = True
+                zone_changes.append(zc_entry)
+                pc = {
+                    "field": f"zone:{z_name}",
+                    "old": ", ".join(f"{k}={v['old']}" for k, v in changed_fields.items()),
+                    "new": ", ".join(f"{k}={v['new']}" for k, v in changed_fields.items()),
+                }
+                if not z_req:
+                    pc["unrequested"] = True
+                param_changes.append(pc)
 
     # Strategy weights diff
     old_w = dict(old_spec.bionic.strategy_weights or {})
@@ -987,14 +1739,21 @@ def compute_spec_diff(
         ov = round(float(old_w.get(s, 0.0)), 4)
         nv = round(float(new_w.get(s, 0.0)), 4)
         if abs(nv - ov) >= 0.005:
-            strategy_weight_changes.append(
-                {
-                    "strategy": s,
-                    "old": ov,
-                    "new": nv,
-                    "delta": round(nv - ov, 4),
-                }
-            )
+            sw_entry: Dict[str, Any] = {
+                "strategy": s,
+                "old": ov,
+                "new": nv,
+                "delta": round(nv - ov, 4),
+            }
+            if req_set is not None and not (
+                "strategy_weights" in req_set
+                or "bionic.strategy_weights" in req_set
+                or "bio_patterns_mix" in req_set
+                or "bionic.bio_patterns_mix" in req_set
+                or f"strategy_weights.{s}" in req_set
+            ):
+                sw_entry["unrequested"] = True
+            strategy_weight_changes.append(sw_entry)
 
     # Metrics diff
     metric_changes: List[Dict[str, Any]] = []
@@ -1014,19 +1773,31 @@ def compute_spec_diff(
                     )
 
     total_changes = len(param_changes) + len(strategy_weight_changes)
-    summary_pl = (
-        f"Zmieniono {len(param_changes)} param. i {len(strategy_weight_changes)} wag strategii"
-        if total_changes
-        else "Brak zmian parametrów"
-    )
-    summary_en = (
-        f"Changed {len(param_changes)} params and {len(strategy_weight_changes)} strategy weights"
-        if total_changes
-        else "No parameter changes"
-    )
+    if total_changes:
+        parts_pl: List[str] = []
+        parts_en: List[str] = []
+        if n_scalar_param_changes:
+            parts_pl.append(f"{n_scalar_param_changes} param.")
+            parts_en.append(f"{n_scalar_param_changes} params")
+        if strategy_weight_changes:
+            parts_pl.append(f"{len(strategy_weight_changes)} wag strategii")
+            parts_en.append(f"{len(strategy_weight_changes)} strategy weights")
+        if stroke_changes:
+            parts_pl.append(f"{len(stroke_changes)} krzywych")
+            parts_en.append(f"{len(stroke_changes)} strokes")
+        if zone_changes:
+            parts_pl.append(f"{len(zone_changes)} stref")
+            parts_en.append(f"{len(zone_changes)} zones")
+        summary_pl = "Zmieniono " + ", ".join(parts_pl)
+        summary_en = "Changed " + ", ".join(parts_en)
+    else:
+        summary_pl = "Brak zmian parametrów"
+        summary_en = "No parameter changes"
 
     return {
         "param_changes": param_changes,
+        "stroke_changes": stroke_changes,
+        "zone_changes": zone_changes,
         "strategy_weight_changes": strategy_weight_changes,
         "metric_changes": metric_changes,
         "total_changes": total_changes,

@@ -412,14 +412,30 @@ def biotopo_critique_current_model(
 
 
 @mcp.tool()
-def biotopo_final_check(h_mm: Optional[float] = None) -> Dict[str, Any]:
+def biotopo_final_check(
+    h_mm: Optional[float] = None,
+    real_scale: Optional[bool] = None,
+    self_weight: Optional[bool] = None,
+    e_mode: Optional[str] = None,
+    climate_loads: Optional[bool] = None,
+) -> Dict[str, Any]:
     """Sprawdź gotową bryłę: MES na wokselach gotowej siatki (z wnętrzem), warunki brzegowe ze stref spec.
 
     Zwraca `final_check` (sf_p98 — ta sama miara co SF z optymalizacji, sf_max_excl — najsłabsze miejsce poza strefami
     podpór i sił, hotspot_mm, load_path_ok, loose_parts). Używaj przed oddaniem projektu: SF z optymalizacji bywa
     zawyżony na cienkich prętach i nie uwzględnia struktury wewnętrznej.
     """
-    payload: Dict[str, Any] = {} if h_mm is None else {"h_mm": float(h_mm)}
+    payload: Dict[str, Any] = {}
+    if h_mm is not None:
+        payload["h_mm"] = float(h_mm)
+    if real_scale is not None:
+        payload["real_scale"] = bool(real_scale)
+    if self_weight is not None:
+        payload["self_weight"] = bool(self_weight)
+    if e_mode is not None:
+        payload["e_mode"] = str(e_mode)
+    if climate_loads is not None:
+        payload["climate_loads"] = bool(climate_loads)
     return _api("POST", "/api/final_check", payload=payload, timeout=600.0, tool_name="biotopo_final_check")
 
 

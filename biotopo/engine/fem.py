@@ -219,6 +219,8 @@ class FEMProblem:
     initial_x: Optional[np.ndarray] = None
     compressive_strength_ratio: float = 1.0
     capture_growth_frames: bool = True
+    symmetry: Tuple[str, ...] = ()
+    fixed_dofs: Optional[np.ndarray] = None  # optional explicit constrained DOF indices (3*node + axis)
 
     @property
     def nel(self) -> int:
@@ -246,6 +248,8 @@ class FEMResult:
     principal_dirs: Optional[np.ndarray] = None  # (nel, 3) float32 dominant principal stress direction
     principal_sigmas: Optional[np.ndarray] = None  # (nel, 3) float32 sigma1 >= sigma2 >= sigma3 [MPa]
     growth_frames: List[Dict[str, Any]] = field(default_factory=list)
+    stress_constraint_active: bool = False
+    peak_stress_ratio: float = 0.0
 
 
 def node_id(i, j, k, ny: int, nz: int):
@@ -288,11 +292,15 @@ class TopologyOptimizer:
 
         fixed = np.zeros(self.ndof, dtype=bool)
         fn = np.unique(prob.fixed_nodes)
-        for d in range(3):
-            fixed[3 * fn + d] = True
+        if prob.fixed_dofs is not None and len(prob.fixed_dofs) > 0:
+            fixed[np.unique(np.asarray(prob.fixed_dofs, dtype=np.int64))] = True
+        else:
+            for d in range(3):
+                fixed[3 * fn + d] = True
+        self.fixed_mask = fixed
         self.free = np.flatnonzero(~fixed)
         self.nfree = len(self.free)
-        if len(fn) == 0:
+        if not np.any(fixed):
             raise ValueError("Brak podpór (anchor) – konstrukcja nie jest zamocowana.")
 
         self._build_pattern()
@@ -377,6 +385,31 @@ class TopologyOptimizer:
         den = a + np.tanh(beta * (1.0 - eta))
         t = np.tanh(beta * (xt - eta))
         return (a + t) / den, beta * (1.0 - t**2) / den
+
+    def _sym_axes(self) -> Tuple[int, ...]:
+        """Return unique 3D grid axis indices for active symmetry planes."""
+        ax_map = {"x": 0, "y": 1, "z": 2}
+        raw = getattr(self.p, "symmetry", ()) or ()
+        axes: List[int] = []
+        for ax_name in raw:
+            idx = ax_map.get(str(ax_name).strip().lower())
+            if idx is not None and idx not in axes:
+                axes.append(idx)
+        return tuple(axes)
+
+    def _symmetrize(self, arr: np.ndarray, active_mask: Optional[np.ndarray] = None) -> np.ndarray:
+        """Mirror-symmetrize a 1D element field across configured symmetry axes over active elements."""
+        axes = self._sym_axes()
+        if not axes:
+            return arr
+        out = arr.reshape(self.shape).copy()
+        act = (~self.p.void if active_mask is None else active_mask).reshape(self.shape)
+        for ax in axes:
+            act_flip = np.flip(act, axis=ax)
+            both = act & act_flip
+            out_flip = np.flip(out, axis=ax)
+            out = np.where(both, 0.5 * (out + out_flip), out)
+        return out.ravel()
 
     def physical(self, x: np.ndarray, beta: float):
         xt = self.filt(x)
@@ -493,6 +526,11 @@ class TopologyOptimizer:
                     x[design] = np.clip(x[design] * (target_mean / cur_mean), 0.02, 0.98)
         x[p.solid] = 1.0
         x[p.void] = 0.0
+        sym_axes = self._sym_axes()
+        if sym_axes:
+            x = self._symmetrize(x, active_mask=design)
+            x[p.solid] = 1.0
+            x[p.void] = 0.0
         warmup_iters = (
             max(2, min(p.max_iter - 4, int(round(p.max_iter * warmup_ratio))))
             if (perturb_s > 1e-4 and p.max_iter >= 8)
@@ -517,6 +555,9 @@ class TopologyOptimizer:
             else max(0.3, float(p.allowable_stress_mpa) / max(1.0, float(p.target_safety_factor)))
         )
         active_volfrac = float(p.volfrac)
+        min_adaptive_vf = min(0.14, float(p.volfrac))
+        stress_active_flag = False
+        peak_stress_ratio_run = 0.0
 
         auto_supreme_weights = {
             "stress_constrained": 0.38,
@@ -542,6 +583,10 @@ class TopologyOptimizer:
 
         if design.sum() > 0:
             for it in range(1, p.max_iter + 1):
+                if sym_axes:
+                    x = self._symmetrize(x, active_mask=design)
+                    x[p.solid] = 1.0
+                    x[p.void] = 0.0
                 xphys, dH = self.physical(x, beta)
                 f, df = self.interp(xphys, p.penal)
                 Ee = E0 * (emin + (1.0 - emin) * f) * p.h_real
@@ -608,12 +653,16 @@ class TopologyOptimizer:
                 if warmup_iters > 0 and it <= warmup_iters and np.any(design):
                     temp = perturb_s * 0.5 * (1.0 + math.cos(math.pi * (it - 1) / max(1, warmup_iters)))
                     g3 = gaussian_filter(rng.standard_normal(self.shape), sigma=max(0.75, float(p.rmin) * 0.65)).ravel()
+                    if sym_axes:
+                        g3 = self._symmetrize(g3, active_mask=design)
                     g_std = float(np.std(g3[design])) + 1e-8
                     g_norm = (g3 - float(np.mean(g3[design]))) / g_std
                     mult = np.ones(p.nel, dtype=float)
                     mult[design] = np.exp(np.clip(temp * 0.42 * g_norm[design], -0.85, 0.85))
                     if dropout_r > 1e-3 and it <= max(2, warmup_iters // 2 + 1):
                         d3 = gaussian_filter(rng.standard_normal(self.shape), sigma=max(1.1, float(p.rmin) * 0.9)).ravel()
+                        if sym_axes:
+                            d3 = self._symmetrize(d3, active_mask=design)
                         q_drop = float(np.quantile(d3[design], dropout_r))
                         drop_mask = design & (d3 <= q_drop)
                         mult[drop_mask] *= 0.35
@@ -621,11 +670,23 @@ class TopologyOptimizer:
                     stim_wolff = stim_wolff * mult
                     stim_sko = stim_sko * mult
 
+                if sym_axes:
+                    dc = self._symmetrize(dc, active_mask=design)
+                    stim_wolff = self._symmetrize(stim_wolff, active_mask=design)
+                    stim_sko = self._symmetrize(stim_sko, active_mask=design)
+
                 # Evaluate current 96th-percentile solid stress vs design ceiling (allowable / target SF)
                 s_smooth = np.zeros(p.nel)
                 if need_vm:
+                    if sym_axes:
+                        vm_iter = self._symmetrize(vm_iter, active_mask=(~p.void))
                     s_ratio = vm_iter / max(sigma_design, 0.25)
                     s_smooth = gaussian_filter(s_ratio.reshape(self.shape), sigma=0.7).ravel()
+                    if sym_axes:
+                        s_smooth = self._symmetrize(s_smooth, active_mask=(~p.void))
+                    act_s = design | p.solid
+                    if np.any(act_s):
+                        peak_stress_ratio_run = max(peak_stress_ratio_run, float(np.max(s_ratio[act_s])))
                     if it >= 3:
                         solid_m = (xphys > 0.45) & (design | p.solid)
                         vm_p96 = float(np.percentile(vm_iter[solid_m], 96)) if np.any(solid_m) else 0.0
@@ -633,8 +694,21 @@ class TopologyOptimizer:
                             excess = min(2.5, vm_p96 / max(sigma_design, 0.25) - 1.0)
                             step_up = min(0.06, 0.02 + 0.025 * excess)
                             active_volfrac = min(0.84, active_volfrac + step_up)
+                            stress_active_flag = True
                         elif ("stress_constrained" in method_weights) and it >= 5 and vm_p96 < sigma_design * 0.58 and p.target_safety_factor <= 2.2:
-                            active_volfrac = max(max(0.14, p.volfrac * 0.70), active_volfrac - 0.015)
+                            active_volfrac = max(max(min_adaptive_vf, p.volfrac * 0.70), active_volfrac - 0.015)
+                            stress_active_flag = True
+
+                if need_vm and np.any(design):
+                    s_des = s_smooth[design]
+                    if ("stress_constrained" in method_weights) and np.any(s_des > 0.35):
+                        stress_active_flag = True
+                    elif ("simp" in method_weights) and np.any(s_des > 0.70):
+                        stress_active_flag = True
+                    elif (("bone_remodeling" in method_weights) or ("sko_tree" in method_weights)) and p.target_safety_factor > 1.2 and np.any(s_des > 0.65):
+                        stress_active_flag = True
+                    elif is_multi_method and np.any(s_des > 0.85):
+                        stress_active_flag = True
 
                 if not is_multi_method:
                     single_m = next(iter(method_weights))
@@ -678,6 +752,11 @@ class TopologyOptimizer:
                     stress_ref = candidates.get("stress_constrained", candidates.get("sko_tree", x_blend))
                     hot_w = np.clip((s_smooth - 0.85) * 1.4, 0.0, 0.65)
                     x_new = np.clip(x_blend * (1.0 - hot_w) + np.maximum(x_blend, stress_ref) * hot_w, 0.0, 1.0)
+                    x_new[p.solid] = 1.0
+                    x_new[p.void] = 0.0
+
+                if sym_axes:
+                    x_new = self._symmetrize(x_new, active_mask=design)
                     x_new[p.solid] = 1.0
                     x_new[p.void] = 0.0
 
@@ -739,10 +818,9 @@ class TopologyOptimizer:
             fe = Ee[:, None] * (ue @ self.KE)
             F_int = np.zeros(self.ndof, dtype=float)
             np.add.at(F_int, self.edof.ravel(), fe.ravel())
-            R_vec = (F_int - F).reshape(-1, 3)
-            R_fixed = np.zeros_like(R_vec)
-            R_fixed[fn] = R_vec[fn]
-            reactions_per_case.append(R_fixed)
+            R_fixed_flat = np.zeros(self.ndof, dtype=float)
+            R_fixed_flat[self.fixed_mask] = (F_int - F)[self.fixed_mask]
+            reactions_per_case.append(R_fixed_flat.reshape(-1, 3))
 
             vm_cent = von_mises((ue @ self.B0.T) @ self.D.T)
             vm_gauss_peak = np.max(
@@ -766,7 +844,15 @@ class TopologyOptimizer:
         first_eigenfreq_hz, buckling_load_factor, stability_ok = self._compute_stability_stats(
             xphys, K, u_worst, E0, principal_sigmas
         )
-        final_vf = float(xphys[design].mean()) if np.any(design) else float(xphys.mean())
+        non_void = ~p.void
+        final_vf = float(xphys[design].mean()) if np.any(design) else (float(xphys[non_void].mean()) if np.any(non_void) else float(xphys.mean()))
+        total_vf = float(xphys[non_void].mean()) if np.any(non_void) else float(xphys.mean())
+        solid_frac = float(p.solid[non_void].mean()) if np.any(non_void) else 0.0
+        final_stress_mask = solid_e & non_void
+        if not np.any(final_stress_mask):
+            final_stress_mask = non_void
+        final_peak_vm = float(np.max(vm_worst[final_stress_mask])) if np.any(final_stress_mask) else 0.0
+        peak_stress_ratio = max(peak_stress_ratio_run, final_peak_vm / max(sigma_design, 0.25))
         growth_frames = (
             self._select_growth_keyframes(raw_frames, it, beta, c_final, final_vf, xphys)
             if capture_frames
@@ -788,6 +874,8 @@ class TopologyOptimizer:
             principal_dirs=principal_dirs,
             principal_sigmas=principal_sigmas,
             growth_frames=growth_frames,
+            stress_constraint_active=bool(stress_active_flag),
+            peak_stress_ratio=round(float(peak_stress_ratio), 4),
             solver_stats={
                 "setup_s": round(self.setup_time, 2),
                 "dofs": int(self.nfree),
@@ -795,6 +883,13 @@ class TopologyOptimizer:
                 "cg_iters_total": int(self.cg_iters_total),
                 "beta_final": round(float(beta), 2),
                 "adaptive_volfrac": round(active_volfrac, 3),
+                "volume_fraction_target": round(float(p.volfrac), 4),
+                "volume_fraction_design_achieved": round(final_vf, 4),
+                "volume_fraction_total_achieved": round(total_vf, 4),
+                "passive_solid_fraction": round(solid_frac, 4),
+                "stress_constraint_active": bool(stress_active_flag),
+                "peak_stress_ratio": round(float(peak_stress_ratio), 4),
+                "symmetry": list(getattr(p, "symmetry", ()) or ()),
                 "target_sigma_mpa": round(sigma_design, 2),
                 "structural_label": p.structural_label,
                 "E_eff_ratio": round(float(p.E_eff_ratio), 3),
@@ -952,11 +1047,21 @@ class TopologyOptimizer:
     def _bisect(self, make_x, beta: float, target_volfrac: Optional[float] = None) -> np.ndarray:
         p = self.p
         vf_goal = float(p.volfrac if target_volfrac is None else target_volfrac)
+        has_sym = bool(self._sym_axes())
+
+        def make_sym(lam: float) -> np.ndarray:
+            xn = make_x(lam)
+            if has_sym:
+                xn = self._symmetrize(xn, active_mask=p.design)
+                xn[p.solid] = 1.0
+                xn[p.void] = 0.0
+            return xn
+
         l1, l2 = 1e-5, 1e5
-        xn = make_x(np.sqrt(l1 * l2))
+        xn = make_sym(np.sqrt(l1 * l2))
         for _ in range(16):
             lm = np.sqrt(l1 * l2)
-            xn = make_x(lm)
+            xn = make_sym(lm)
             xp, _ = self.project(xn, beta)
             if xp[p.design].mean() > vf_goal:
                 l1 = lm

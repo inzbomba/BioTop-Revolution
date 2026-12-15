@@ -204,14 +204,20 @@ export function createPromptDirectorController(deps) {
   }
 
   function renderModeControls() {
+    const en = isEn();
     const autoChk = document.getElementById('chkAutoDirectorMode');
     if (autoChk) autoChk.checked = autoMode;
     document.getElementById('btnCreateModeAuto')?.classList.toggle('active', autoMode);
     document.getElementById('btnCreateModeManual')?.classList.toggle('active', !autoMode);
+    const btnAuto = document.getElementById('btnCreateModeAuto');
+    if (btnAuto) btnAuto.textContent = en ? '✨ AI Auto-Params' : '✨ AI Auto-Parametry';
+    const btnMan = document.getElementById('btnCreateModeManual');
+    if (btnMan) btnMan.textContent = en ? '🎛️ My Settings' : '🎛️ Moje Ustawienia';
+    const btnWc = document.getElementById('btnModeWebChat');
+    if (btnWc) btnWc.textContent = en ? '💬 Web AI Chat' : '💬 Zwykły Czat AI';
 
     const btnWiz = document.getElementById('btnToggleWizardMode');
     const wizBar = document.getElementById('wizardStepperWrap');
-    const en = isEn();
     if (btnWiz) {
       btnWiz.classList.toggle('active', wizardMode);
       btnWiz.textContent = wizardMode
@@ -495,6 +501,9 @@ export function createPromptDirectorController(deps) {
     document.getElementById('btnWcTypeNew3d')?.classList.toggle('active', wcTaskType === 'new_3d');
     document.getElementById('btnWcTypeRefine3d')?.classList.toggle('active', wcTaskType === 'refine_3d');
     document.getElementById('btnWcTypeImage')?.classList.toggle('active', wcTaskType === 'image_2d');
+
+    const refWrap = document.getElementById('webChatRefineWrap');
+    if (refWrap) refWrap.style.display = wcTaskType === 'refine_3d' ? 'flex' : 'none';
 
     const imgTools = document.getElementById('webChatImageTools');
     if (imgTools) imgTools.style.display = wcTaskType === 'image_2d' ? 'flex' : 'none';
@@ -1151,6 +1160,13 @@ export function createPromptDirectorController(deps) {
       });
     }
 
+    const refineInp = document.getElementById('refinePromptInput');
+    if (refineInp) {
+      refineInp.placeholder = en
+        ? 'Targeted model refinement (Ctrl+Enter)...'
+        : 'Celowana poprawka modelu (Ctrl+Enter)...';
+    }
+
     const verBadge = document.getElementById('refineActiveVersionBadge');
     if (verBadge) {
       verBadge.textContent = currentVersionId || (en ? 'active' : 'model');
@@ -1323,7 +1339,26 @@ export function createPromptDirectorController(deps) {
       alert(isEn() ? 'Describe what you want to refine in the current model.' : 'Opisz, co chcesz poprawić w bieżącym modelu.');
       return;
     }
+    if (aiWorkflowMode === 'webchat') {
+      const wcRefInp = document.getElementById('webChatRefineInput');
+      if (wcRefInp) wcRefInp.value = refine_prompt;
+      wcTaskType = 'refine_3d';
+      renderWebChatControls();
+      await copyUnifiedWebChatPacket(null);
+      const wcUni = document.getElementById('webChatUniversalInput');
+      if (wcUni) {
+        wcUni.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        wcUni.focus();
+      }
+      return;
+    }
     const provider = getActiveProvider ? getActiveProvider() : 'heuristic_bionic';
+    if (provider === 'antigravity_mcp' && typeof window.dispatchToAntigravity === 'function') {
+      const mainInp = document.getElementById('aiPromptInput');
+      if (mainInp) mainInp.value = refine_prompt;
+      await window.dispatchToAntigravity(true);
+      return;
+    }
     const model_name = getActiveModel ? getActiveModel() : null;
     showLoading(isEn() ? 'Applying targeted refinement...' : 'Wprowadzanie celowanej poprawki...');
     try {
@@ -1629,6 +1664,15 @@ export function createPromptDirectorController(deps) {
       }
     });
     document.getElementById('btnWebChatApplyReply')?.addEventListener('click', applyUnifiedWebChatReply);
+    document.querySelectorAll('[data-wc-refine]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const refInp = document.getElementById('webChatRefineInput');
+        if (refInp) {
+          refInp.value = btn.getAttribute('data-wc-refine') || '';
+          refInp.focus();
+        }
+      });
+    });
 
     document.querySelectorAll('.wiz-step-pill').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -1926,7 +1970,16 @@ export function createPromptDirectorController(deps) {
 
   async function copyUnifiedWebChatPacket(openTargetKey = null, opts = {}) {
     const en = isEn();
-    let prompt = document.getElementById('aiPromptInput')?.value.trim() || '';
+    let prompt = '';
+    if (wcTaskType === 'refine_3d') {
+      prompt =
+        document.getElementById('webChatRefineInput')?.value.trim()
+        || document.getElementById('refinePromptInput')?.value.trim()
+        || document.getElementById('aiPromptInput')?.value.trim()
+        || '';
+    } else {
+      prompt = document.getElementById('aiPromptInput')?.value.trim() || '';
+    }
     if (opts.includeStrategies) {
       const effPlan = currentAutoPlan || buildPlanFromCurrentSpec();
       if (effPlan) {
@@ -1983,6 +2036,14 @@ export function createPromptDirectorController(deps) {
           await navigator.clipboard.writeText(textToCopy);
         }
       } catch (_e) {}
+      const flowHint = document.getElementById('webChatFlowHint');
+      if (flowHint) {
+        flowHint.style.display = 'block';
+        flowHint.textContent = en
+          ? '✅ Packet copied! Paste it into ChatGPT / Gemini / Grok (Ctrl+V), then paste the AI reply JSON below and click 🚀 Apply.'
+          : '✅ Pakiet skopiowany! Wklej go w okno czatu (Ctrl+V), a potem wklej poniżej otrzymany JSON i kliknij 🚀 Zastosuj odpowiedź z czatu.';
+      }
+      document.getElementById('webChatUniversalInput')?.focus();
       showToast?.(en ? '📋 Web Chat packet copied!' : '📋 Pakiet dla czatu AI skopiowany!');
     }
     if (openTargetKey) {
@@ -2019,6 +2080,9 @@ export function createPromptDirectorController(deps) {
       return;
     }
     const isRef = wcTaskType === 'refine_3d';
+    const promptNote = isRef
+      ? (document.getElementById('webChatRefineInput')?.value.trim() || document.getElementById('aiPromptInput')?.value.trim() || '')
+      : (document.getElementById('aiPromptInput')?.value.trim() || '');
     showLoading(en ? 'Building 3D model from Web Chat reply...' : 'Budowanie modelu 3D z odpowiedzi Czatu AI...');
     try {
       const resp = await apiFetch('/api/import_subscription_json', {
@@ -2029,7 +2093,7 @@ export function createPromptDirectorController(deps) {
           stop_at_stage: 4,
           provider_label: isRef ? 'Web Chat (Refinement)' : 'Web Chat (JSON)',
           as_refinement: isRef,
-          prompt_note: document.getElementById('aiPromptInput')?.value.trim() || '',
+          prompt_note: promptNote,
           strict: true,
         }),
       });
@@ -2044,7 +2108,7 @@ export function createPromptDirectorController(deps) {
                 stop_at_stage: 4,
                 provider_label: isRef ? 'Web Chat (Refinement)' : 'Web Chat (JSON)',
                 as_refinement: isRef,
-                prompt_note: document.getElementById('aiPromptInput')?.value.trim() || '',
+                prompt_note: promptNote,
                 strict: false,
               },
               refitCamera: !isRef,
@@ -2071,6 +2135,12 @@ export function createPromptDirectorController(deps) {
       }
       applyStateToUI(data, !isRef);
       document.getElementById('webChatUniversalInput').value = '';
+      if (isRef) {
+        const wcRefInp = document.getElementById('webChatRefineInput');
+        if (wcRefInp) wcRefInp.value = '';
+      }
+      const flowHint = document.getElementById('webChatFlowHint');
+      if (flowHint) flowHint.style.display = 'none';
     } catch (err) {
       alert(err.message || 'JSON import error');
     } finally {

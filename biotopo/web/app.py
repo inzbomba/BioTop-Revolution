@@ -1,6 +1,7 @@
 """FastAPI backend for BioTop Studio with 4-Stage Engineering Pipeline & Bed Splitting."""
 
 from __future__ import annotations
+import asyncio
 import base64
 import contextvars
 from datetime import datetime, timezone
@@ -53,6 +54,7 @@ from biotopo.ai.param_assistant import (
     submit_grok_turn,
 )
 from biotopo.ai.auto_director import (
+    _DIRECT_AUTO_KEYS,
     CHAT_IMAGE_STYLES,
     INSPIRATION_SEEDS,
     STRATEGY_CATALOG,
@@ -68,11 +70,24 @@ from biotopo.ai.router import AIRouter, apply_design_preferences
 from biotopo.ai.validator import format_validation_feedback, validate_bionic_spec
 from biotopo.bridges.blender_bridge import BlenderBridge
 from biotopo.bridges.freecad_bridge import FreeCADBridge
+from biotopo.engine.arch_statics import generate_arch_support_spec
+from biotopo.engine.bionic_advanced import (
+    FenestrationPanel,
+    beso_fenestration,
+    render_plate_stress_map_local,
+    render_plate_stress_map_top,
+)
 from biotopo.engine.bionic_sdf import generate_bionic_mesh
 from biotopo.engine.formwork import export_organ_recipe_bundle
 from biotopo.engine.genetic import breed_variants, run_genetic_topology_evolution
+from biotopo.engine.geometry_audit import audit_geometry
 from biotopo.formwork_materials import FILL_MATERIALS, REINFORCEMENTS, describe_effective_fem_material
-from biotopo.engine.preview_renderer import render_multiview_sheet, render_stage1_blueprint
+from biotopo.engine.preview_renderer import render_multiview_sheet, render_single_highres_view, render_stage1_blueprint
+from biotopo.engine.shell_formfinding import arch_opening, solve_shell_form
+from biotopo.engine.tree_statics import (
+    generate_equilibrium_tree_support_spec,
+    generate_multilevel_tree_support_spec,
+)
 from biotopo.engine.topo_solver import (
     apply_effective_load_direction,
     build_fem_metrics,
@@ -102,7 +117,14 @@ from biotopo.print3d.reality_bridge import (
     generate_calibration_coupons_mesh,
 )
 from biotopo.print3d.splitter import analyze_bed_fit, split_mesh_for_bed
-from biotopo.release_info import bootstrap_runtime_env
+from biotopo.release_info import (
+    ALLOWED_UI_ENV_KEYS,
+    bootstrap_runtime_env,
+    get_env_file_path,
+    get_runtime_version_info,
+    mask_secret_value,
+    save_env_keys,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 bootstrap_runtime_env(REPO_ROOT)
@@ -129,7 +151,34 @@ freecad_bridge = FreeCADBridge(WORKSPACE_DIR)
 blender_bridge = BlenderBridge(WORKSPACE_DIR)
 STATE_LOCK = threading.RLock()
 PIPELINE_LOCK = threading.RLock()
+PIPELINE_CANCEL_EVENT = threading.Event()
+PIPELINE_JOB_LOCK = threading.Lock()
+PIPELINE_ACTIVE_JOB_ID: Optional[str] = None
 JOBS_LOCK = threading.RLock()
+
+
+class PipelineCancelledError(RuntimeError):
+    """Raised when an active /api/pipeline/run job is cancelled via /api/pipeline/cancel."""
+
+
+def _check_pipeline_cancel() -> None:
+    if PIPELINE_CANCEL_EVENT.is_set():
+        raise PipelineCancelledError("Przebieg /api/pipeline/run został anulowany.")
+
+
+def _compute_result_flag(
+    invalid_spec: bool,
+    solver_meta: Optional[Dict[str, Any]],
+    spec: Optional[BionicSpec],
+) -> str:
+    if invalid_spec:
+        return "invalid_spec"
+    sm = solver_meta or {}
+    comps = sm.get("connected_components")
+    allow_disc = bool(getattr(getattr(spec, "bionic", None), "allow_disconnected", False))
+    if comps is not None and int(comps) > 1 and not allow_disc:
+        return "disconnected"
+    return "ok"
 VARIANTS_LOCK = threading.RLock()
 AI_JOBS: Dict[str, Dict[str, Any]] = {}
 VARIANT_BATCHES: Dict[str, Dict[str, Any]] = {}
@@ -248,6 +297,7 @@ def _record_activity(
     state: str = "info",
     source: str = "studio",
     set_active: Optional[bool] = None,
+    message_en: Optional[str] = None,
 ) -> None:
     """Thread-safe live activity logger exposed to UI via /api/version, /api/activity & /api/state."""
     req_client = _REQUEST_CLIENT.get()
@@ -255,6 +305,8 @@ def _record_activity(
         source = "antigravity_mcp"
         if "antigravity" not in msg.lower():
             msg = f"🤖 Antigravity: {msg}"
+        if message_en and "antigravity" not in message_en.lower():
+            message_en = f"🤖 Antigravity: {message_en}"
     elif req_client and source == "studio":
         source = req_client
     ts = time.strftime("%H:%M:%S")
@@ -263,14 +315,23 @@ def _record_activity(
         STATE["activity_version"] = next_ver
         log: List[Dict[str, Any]] = list(STATE.get("activity_log") or [])
         if log and log[0].get("msg") == msg and log[0].get("state") == state:
-            log[0] = {**log[0], "ts": ts, "id": next_ver}
+            updated = {**log[0], "ts": ts, "id": next_ver}
+            if message_en:
+                updated["message_en"] = message_en
+            log[0] = updated
         else:
-            log.insert(0, {"id": next_ver, "ts": ts, "msg": msg, "state": state, "source": source})
+            entry: Dict[str, Any] = {"id": next_ver, "ts": ts, "msg": msg, "state": state, "source": source}
+            if message_en:
+                entry["message_en"] = message_en
+            log.insert(0, entry)
             if len(log) > 40:
                 log = log[:40]
         STATE["activity_log"] = log
         if set_active is True or (set_active is None and state == "running"):
-            STATE["active_operation"] = {"source": source, "msg": msg, "started_at": ts}
+            op_obj: Dict[str, Any] = {"source": source, "msg": msg, "started_at": ts}
+            if message_en:
+                op_obj["message_en"] = message_en
+            STATE["active_operation"] = op_obj
         elif set_active is False or (set_active is None and state in ("ready", "error", "cancelled")):
             STATE["active_operation"] = None
 
@@ -718,13 +779,43 @@ def _apply_sf_source(spec: BionicSpec, solver_meta: Dict[str, Any], fc: Dict[str
         solver_meta["strength_target_met"] = False
 
 
-def _run_final_check_locked(spec: BionicSpec, mesh: Any, h_mm: Optional[float] = None) -> Dict[str, Any]:
+def _run_final_check_locked(
+    spec: BionicSpec,
+    mesh: Any,
+    h_mm: Optional[float] = None,
+    *,
+    temperature_uniform_k: Optional[float] = None,
+    alpha_per_k: Optional[float] = None,
+    load_cases: Optional[List[Any]] = None,
+    modal: Optional[Any] = None,
+    real_scale: Optional[bool] = None,
+    self_weight: Optional[bool] = None,
+    e_mode: str = "short",
+    climate_loads: Optional[bool] = None,
+) -> Dict[str, Any]:
     """Run the final-body FEM check on `mesh` and store it in STATE (caller holds PIPELINE_LOCK)."""
     from biotopo.engine.final_check import run_final_check
 
-    _record_activity("🧪 Sprawdzanie gotowej bryły (MES na wokselach)...", state="running", source="fem")
+    _record_activity(
+        "🧪 Sprawdzanie gotowej bryły (MES na wokselach)...",
+        state="running",
+        source="fem",
+        message_en="🧪 Checking finished solid body (voxel FEM)...",
+    )
     try:
-        fc = run_final_check(spec, mesh, h_mm=h_mm)
+        fc = run_final_check(
+            spec,
+            mesh,
+            h_mm=h_mm,
+            temperature_uniform_k=temperature_uniform_k,
+            alpha_per_k=alpha_per_k,
+            load_cases=load_cases,
+            modal=modal,
+            real_scale=real_scale,
+            self_weight=self_weight,
+            e_mode=e_mode,
+            climate_loads=climate_loads,
+        )
     except MemoryError:
         fc = {"error": "Za mało pamięci na sprawdzenie gotowej bryły — podaj większe h_mm."}
     except Exception as exc:  # report, never leave the activity panel in 'running'
@@ -742,7 +833,18 @@ def _run_final_check_locked(spec: BionicSpec, mesh: Any, h_mm: Optional[float] =
         if not fc.get("error")
         else f"⚠️ Sprawdzenie gotowej bryły: {fc['error']}"
     )
-    _record_activity(msg, state="ready" if not fc.get("error") else "error", source="fem")
+    msg_en = (
+        f"✅ Finished solid body: safety factor {fc.get('sf_p98')} (coarse {fc.get('safety_factor_coarse')}), "
+        f"worst point {fc.get('sf_max_excl')}, {fc.get('time_s')} s"
+        if not fc.get("error")
+        else f"⚠️ Finished solid body check: {fc['error']}"
+    )
+    _record_activity(
+        msg,
+        state="ready" if not fc.get("error") else "error",
+        source="fem",
+        message_en=msg_en,
+    )
     return fc
 
 
@@ -753,6 +855,10 @@ def _run_stage4_print_prep(
     split_style: str = "bio_wave_2d",
     seam_clearance_mm: float = 0.20,
     stress_guided: bool = True,
+    custom_cut_axis: Optional[str] = None,
+    custom_cut_offset_mm: Optional[float] = None,
+    custom_cut_points: Optional[List[Tuple[float, float, float]]] = None,
+    auto_lay_flat: bool = True,
 ) -> Dict[str, Any]:
     """Etap 4: DfAM Analysis, Printer Bed Fit Check & Optional Multi-Part Splitting."""
     with PIPELINE_LOCK:
@@ -779,7 +885,7 @@ def _run_stage4_print_prep(
         print_report["bed_fit"] = bed_fit
 
         split_report = None
-        if split_for_bed:
+        if split_for_bed or custom_cut_axis is not None or custom_cut_points is not None:
             split_report = split_mesh_for_bed(
                 mesh,
                 OUTPUT_DIR,
@@ -790,6 +896,10 @@ def _run_stage4_print_prep(
                 seam_clearance_mm=seam_clearance_mm,
                 stress_guided=stress_guided,
                 stress_mesh_path=(OUTPUT_DIR / "latest_stress.ply"),
+                custom_cut_axis=custom_cut_axis,
+                custom_cut_offset_mm=custom_cut_offset_mm,
+                custom_cut_points=custom_cut_points,
+                auto_lay_flat=auto_lay_flat,
             )
 
         with STATE_LOCK:
@@ -891,7 +1001,29 @@ def _apply_spec_patch_dict(cur_dict: Dict[str, Any], patch: Dict[str, Any]) -> B
         raise HTTPException(status_code=400, detail=f"Niepoprawny patch BionicSpec: {exc}") from exc
 
 
-def _ensure_preview_render(include_zones: bool = True, tag: str = "latest") -> Dict[str, Any]:
+_PREVIEW_VIEWS = ("sheet", "iso", "top", "front", "side", "bottom", "custom")
+
+
+def _ensure_preview_render(
+    include_zones: bool = True,
+    tag: str = "latest",
+    *,
+    view: str = "sheet",
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+    azimuth_deg: Optional[float] = None,
+    elevation_deg: Optional[float] = None,
+    show_stress: bool = True,
+    transparent_bg: bool = False,
+    show_axes: bool = True,
+    show_title: bool = False,
+) -> Dict[str, Any]:
+    view_norm = str(view or "sheet").strip().lower()
+    if view_norm not in _PREVIEW_VIEWS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Nieznany tryb widoku preview_render={view!r}; dozwolone: {', '.join(_PREVIEW_VIEWS)}.",
+        )
     with PIPELINE_LOCK:
         with STATE_LOCK:
             spec: BionicSpec = STATE["current_spec"].model_copy(deep=True)
@@ -901,12 +1033,34 @@ def _ensure_preview_render(include_zones: bool = True, tag: str = "latest") -> D
             print_report = dict(STATE.get("print_report") or {})
             stage = int(STATE.get("active_stage") or 1)
             state_ver = int(STATE.get("state_version") or 0)
-            out_name = f"preview_{tag}.png"
+            out_name = f"preview_{tag}.png" if view_norm == "sheet" else f"preview_{tag}_{view_norm}.png"
             out_path = RENDERS_DIR / out_name
             is_blueprint = False
 
         spec_eff = apply_effective_load_direction(spec)
-        if stage >= 3 and mesh_ready and mesh is not None and len(getattr(mesh, "faces", [])) > 0:
+        has_mesh = stage >= 3 and mesh_ready and mesh is not None and len(getattr(mesh, "faces", [])) > 0
+        eff_w: Optional[int] = None
+        eff_h: Optional[int] = None
+        if view_norm != "sheet":
+            eff_w = max(320, min(4096, int(width if width is not None else 1920)))
+            eff_h = max(320, min(4096, int(height if height is not None else 1080)))
+            is_blueprint = not has_mesh
+            render_single_highres_view(
+                mesh if has_mesh else None,
+                out_path,
+                view=view_norm,
+                width=eff_w,
+                height=eff_h,
+                azimuth_deg=azimuth_deg,
+                elevation_deg=elevation_deg,
+                show_stress=show_stress,
+                transparent_bg=transparent_bg,
+                show_axes=show_axes,
+                show_title=show_title,
+                spec=spec,
+                include_zones=include_zones,
+            )
+        elif has_mesh:
             render_multiview_sheet(
                 mesh,
                 out_path,
@@ -924,13 +1078,22 @@ def _ensure_preview_render(include_zones: bool = True, tag: str = "latest") -> D
         with STATE_LOCK:
             STATE["preview_render_path"] = resolved_path
             STATE["preview_render_url"] = url
-        return {
+        result: Dict[str, Any] = {
             "preview_path": resolved_path,
             "preview_url": url,
             "is_blueprint": is_blueprint,
             "active_stage": stage,
             "project_name": spec.project_name,
+            "view": view_norm,
         }
+        if view_norm != "sheet":
+            result["width"] = eff_w
+            result["height"] = eff_h
+            try:
+                result["preview_png_base64"] = base64.b64encode(out_path.read_bytes()).decode("ascii")
+            except Exception:
+                pass
+        return result
 
 
 def _ffmpeg_install_hint() -> str:
@@ -958,6 +1121,10 @@ def _state_response() -> Dict[str, Any]:
         spec: BionicSpec = STATE["current_spec"]
         last_val = STATE.get("last_validation")
         invalid_spec = isinstance(last_val, dict) and not bool(last_val.get("ok", True))
+        sm_out = dict(STATE["solver_meta"] or {})
+        res_flag = _compute_result_flag(invalid_spec, sm_out, spec)
+        if res_flag == "disconnected":
+            sm_out["strength_target_met"] = False
         return {
             "spec": spec.model_dump(),
             "state_version": STATE["state_version"],
@@ -965,8 +1132,8 @@ def _state_response() -> Dict[str, Any]:
             "stage_status": dict(STATE["stage_status"]),
             "stage_timings": dict(STATE["stage_timings"]),
             "validation": last_val,
-            "result_flag": "invalid_spec" if invalid_spec else "ok",
-            "solver_meta": STATE["solver_meta"],
+            "result_flag": res_flag,
+            "solver_meta": sm_out,
             "print_report": STATE["print_report"],
             "bed_fit": STATE["bed_fit"],
             "split_report": STATE["split_report"],
@@ -1373,6 +1540,10 @@ class PrintPrepRequest(BaseModel):
     split_style: Literal["flat", "bio_wave_2d", "cranial_suture", "organic_dovetail", "scarf_wave"] = "bio_wave_2d"
     seam_clearance_mm: float = Field(default=0.20, ge=0.0, le=0.6)
     stress_guided: bool = True
+    custom_cut_axis: Optional[Literal["x", "y", "z"]] = None
+    custom_cut_offset_mm: Optional[float] = None
+    custom_cut_points: Optional[List[Tuple[float, float, float]]] = None
+    auto_lay_flat: bool = True
 
 
 class VariantsGenerateRequest(BaseModel):
@@ -1778,6 +1949,7 @@ def get_health() -> Dict[str, Any]:
             "status": "ok",
             "app": "BIOTOP",
             "version": __version__,
+            "version_info": get_runtime_version_info(REPO_ROOT),
             "state_version": STATE["state_version"],
             "active_stage": STATE["active_stage"],
             "stage_status": dict(STATE["stage_status"]),
@@ -2006,7 +2178,12 @@ def clear_project_model() -> Dict[str, Any]:
             _cleanup_stale_tensegrity_zip()
         with VARIANTS_LOCK:
             VARIANT_BATCHES.clear()
-    _record_activity("🧹 Wyczyszczono pole modelu — gotowe pod nowy projekt / szybki draft", state="ready", source="ui")
+    _record_activity(
+        "🧹 Wyczyszczono pole modelu — gotowe pod nowy projekt / szybki draft",
+        state="ready",
+        source="ui",
+        message_en="🧹 Cleared model workspace — ready for a new project / quick draft",
+    )
     return _state_response()
 
 
@@ -2016,17 +2193,32 @@ def load_preset(preset_id: str, stop_at_stage: int = 4) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail="Nieznany preset")
     spec = PRESETS[preset_id].model_copy(deep=True)
     stage = max(1, min(4, stop_at_stage))
-    _record_activity(f"📦 Ładowanie wzorca '{preset_id}' (do Etapu {stage})...", state="running", source="preset")
+    _record_activity(
+        f"📦 Ładowanie wzorca '{preset_id}' (do Etapu {stage})...",
+        state="running",
+        source="preset",
+        message_en=f"📦 Loading preset '{preset_id}' (to Stage {stage})...",
+    )
     try:
         with STATE_LOCK:
             STATE["active_project_id"] = None
             STATE["active_project_name"] = None
             STATE["last_auto_plan"] = None
         res = _run_to_stage(spec, target_stage=stage, provider_label=f"preset:{preset_id}", force_reset=True)
-        _record_activity(f"✅ Załadowano wzorzec '{spec.project_name}' (Etap {stage})", state="ready", source="preset")
+        _record_activity(
+            f"✅ Załadowano wzorzec '{spec.project_name}' (Etap {stage})",
+            state="ready",
+            source="preset",
+            message_en=f"✅ Loaded preset '{spec.project_name}' (Stage {stage})",
+        )
         return res
     except Exception as exc:
-        _record_activity(f"❌ Błąd ładowania wzorca '{preset_id}': {exc}", state="error", source="preset")
+        _record_activity(
+            f"❌ Błąd ładowania wzorca '{preset_id}': {exc}",
+            state="error",
+            source="preset",
+            message_en=f"❌ Preset loading error '{preset_id}': {exc}",
+        )
         raise
 
 
@@ -2133,25 +2325,55 @@ def api_stage_layout(req: LayoutStageRequest) -> Dict[str, Any]:
             uniform_factor=req.uniform_scale,
             preserve_bolt_holes=req.preserve_bolt_holes,
         )
-    _record_activity("📐 Etap 1: aktualizacja układu i wymiarów...", state="running", source="pipeline")
+    _record_activity(
+        "📐 Etap 1: aktualizacja układu i wymiarów...",
+        state="running",
+        source="pipeline",
+        message_en="📐 Stage 1: updating layout and dimensions...",
+    )
     try:
         res = _run_stage1_layout(spec, force_reset=False)
-        _record_activity(f"✅ Etap 1 ukończony — {spec.project_name}", state="ready", source="pipeline")
+        _record_activity(
+            f"✅ Etap 1 ukończony — {spec.project_name}",
+            state="ready",
+            source="pipeline",
+            message_en=f"✅ Stage 1 completed — {spec.project_name}",
+        )
         return res
     except Exception as exc:
-        _record_activity(f"❌ Błąd Etapu 1: {exc}", state="error", source="pipeline")
+        _record_activity(
+            f"❌ Błąd Etapu 1: {exc}",
+            state="error",
+            source="pipeline",
+            message_en=f"❌ Stage 1 error: {exc}",
+        )
         raise
 
 
 @app.post("/api/stage/fem", tags=["Rurociąg 4-Etapowy"])
 def api_stage_fem(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
-    _record_activity("🔬 Etap 2: obliczenia MES 3D i topologii...", state="running", source="pipeline")
+    _record_activity(
+        "🔬 Etap 2: obliczenia MES 3D i topologii...",
+        state="running",
+        source="pipeline",
+        message_en="🔬 Stage 2: 3D FEM and topology optimization...",
+    )
     try:
         res = _run_stage2_fem(spec)
-        _record_activity("✅ Etap 2 (MES 3D) ukończony", state="ready", source="pipeline")
+        _record_activity(
+            "✅ Etap 2 (MES 3D) ukończony",
+            state="ready",
+            source="pipeline",
+            message_en="✅ Stage 2 (3D FEM) completed",
+        )
         return res
     except Exception as exc:
-        _record_activity(f"❌ Błąd Etapu 2 (MES): {exc}", state="error", source="pipeline")
+        _record_activity(
+            f"❌ Błąd Etapu 2 (MES): {exc}",
+            state="error",
+            source="pipeline",
+            message_en=f"❌ Stage 2 (FEM) error: {exc}",
+        )
         raise
 
 
@@ -2245,19 +2467,39 @@ def api_evolve(req: GeneticEvolveRequest) -> Dict[str, Any]:
 
 @app.post("/api/stage/mesh", tags=["Rurociąg 4-Etapowy"])
 def api_stage_mesh(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
-    _record_activity("🕸️ Etap 3: generowanie siatki HD bionicznej...", state="running", source="pipeline")
+    _record_activity(
+        "🕸️ Etap 3: generowanie siatki HD bionicznej...",
+        state="running",
+        source="pipeline",
+        message_en="🕸️ Stage 3: generating HD bionic mesh...",
+    )
     try:
         res = _run_stage3_mesh(spec)
-        _record_activity("✅ Etap 3 (Siatka HD) ukończony", state="ready", source="pipeline")
+        _record_activity(
+            "✅ Etap 3 (Siatka HD) ukończony",
+            state="ready",
+            source="pipeline",
+            message_en="✅ Stage 3 (HD Mesh) completed",
+        )
         return res
     except Exception as exc:
-        _record_activity(f"❌ Błąd Etapu 3 (Siatka): {exc}", state="error", source="pipeline")
+        _record_activity(
+            f"❌ Błąd Etapu 3 (Siatka): {exc}",
+            state="error",
+            source="pipeline",
+            message_en=f"❌ Stage 3 (Mesh) error: {exc}",
+        )
         raise
 
 
 @app.post("/api/stage/print_prep", tags=["Rurociąg 4-Etapowy"])
 def api_stage_print_prep(req: PrintPrepRequest) -> Dict[str, Any]:
     _validate_scale_and_printer(None, None, req.printer_profile)
+    if req.custom_cut_points is not None and len(req.custom_cut_points) != 3:
+        raise HTTPException(
+            status_code=400,
+            detail="Parametr custom_cut_points musi zawierać dokładnie 3 punkty 3D (x, y, z).",
+        )
     spec = req.spec
     if req.printer_profile:
         prof = get_printer_profile(req.printer_profile, WORKSPACE_DIR / "workspace")
@@ -2267,7 +2509,12 @@ def api_stage_print_prep(req: PrintPrepRequest) -> Dict[str, Any]:
         if prof is not None:
             target_spec.bionic.printer_bed_mm = tuple(prof["bed_mm"])  # type: ignore[assignment]
         spec = target_spec
-    _record_activity("🖨️ Etap 4: analiza druku 3D (DfAM)...", state="running", source="pipeline")
+    _record_activity(
+        "🖨️ Etap 4: analiza druku 3D (DfAM)...",
+        state="running",
+        source="pipeline",
+        message_en="🖨️ Stage 4: 3D printing analysis (DfAM)...",
+    )
     try:
         res = _run_stage4_print_prep(
             spec=spec,
@@ -2276,17 +2523,68 @@ def api_stage_print_prep(req: PrintPrepRequest) -> Dict[str, Any]:
             split_style=req.split_style,
             seam_clearance_mm=req.seam_clearance_mm,
             stress_guided=req.stress_guided,
+            custom_cut_axis=req.custom_cut_axis,
+            custom_cut_offset_mm=req.custom_cut_offset_mm,
+            custom_cut_points=req.custom_cut_points,
+            auto_lay_flat=req.auto_lay_flat,
         )
-        _record_activity("✅ Etap 4 (Druk 3D / DfAM) ukończony", state="ready", source="pipeline")
+        _record_activity(
+            "✅ Etap 4 (Druk 3D / DfAM) ukończony",
+            state="ready",
+            source="pipeline",
+            message_en="✅ Stage 4 (3D Print / DfAM) completed",
+        )
         return res
+    except ValueError as exc:
+        _record_activity(
+            f"❌ Błąd Etapu 4 (DfAM): {exc}",
+            state="error",
+            source="pipeline",
+            message_en=f"❌ Stage 4 (DfAM) error: {exc}",
+        )
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        _record_activity(f"❌ Błąd Etapu 4 (DfAM): {exc}", state="error", source="pipeline")
+        _record_activity(
+            f"❌ Błąd Etapu 4 (DfAM): {exc}",
+            state="error",
+            source="pipeline",
+            message_en=f"❌ Stage 4 (DfAM) error: {exc}",
+        )
         raise
 
 
 class FinalCheckRequest(BaseModel):
     h_mm: Optional[float] = Field(
         default=None, ge=0.3, le=10.0, description="Voxel size [mm]; omit for automatic (thinnest member / 3, 0.5-3 mm)."
+    )
+    temperature_uniform_k: Optional[float] = Field(
+        default=None, description="Optional uniform ΔT [K] for thermal pre-strain (overrides spec.loads.temperature_uniform_k)."
+    )
+    alpha_per_k: Optional[float] = Field(
+        default=None, ge=0.0, description="Optional thermal expansion coefficient [1/K] overriding material default."
+    )
+    load_cases: Optional[List[Any]] = Field(
+        default=None, description="Optional list of load cases ('full', 'half_x-', 'half_x+', 'side_y+', 'point', 'thermal' or dicts)."
+    )
+    modal: Optional[Any] = Field(
+        default=None,
+        description="Optional modal analysis request: integer n modes or dict {n, e_factor, method, load_mass_factor}.",
+    )
+    real_scale: Optional[bool] = Field(
+        default=None,
+        description="Optional override for real-scale object FEM when model_scale > 1 (None = auto, False = scale model).",
+    )
+    self_weight: Optional[bool] = Field(
+        default=None,
+        description="Optional override for gravity self-weight in final_check (None = auto with real_scale + include_self_weight).",
+    )
+    e_mode: Literal["short", "dyn", "long"] = Field(
+        default="short",
+        description="Elastic modulus mode for static analysis: 'short' (E_mpa), 'dyn' (E_dyn_mpa), or 'long' (E_long_mpa).",
+    )
+    climate_loads: Optional[bool] = Field(
+        default=None,
+        description="Enable/disable snow and wind surface loads (None = auto when > 0, False = legacy skip).",
     )
 
 
@@ -2326,150 +2624,207 @@ def api_final_check(req: Optional[FinalCheckRequest] = None) -> Dict[str, Any]:
             raise HTTPException(status_code=409, detail="Brak gotowej siatki — uruchom Etap 3.")
         with STATE_LOCK:
             fresh = (STATE.get("solver_meta") or {}).get("final_check") if need_mesh else None
-        if fresh and req.h_mm is None and not fresh.get("error"):
+        has_extra_opts = (
+            req.temperature_uniform_k is not None
+            or req.alpha_per_k is not None
+            or req.load_cases is not None
+            or req.modal is not None
+            or req.real_scale is not None
+            or req.self_weight is not None
+            or req.e_mode != "short"
+            or req.climate_loads is not None
+        )
+        if fresh and req.h_mm is None and not has_extra_opts and not fresh.get("error"):
             fc = fresh  # Stage 3 just ran the check (option B/C) — do not compute it twice
         else:
-            fc = _run_final_check_locked(spec, mesh, h_mm=req.h_mm)
+            fc = _run_final_check_locked(
+                spec,
+                mesh,
+                h_mm=req.h_mm,
+                temperature_uniform_k=req.temperature_uniform_k,
+                alpha_per_k=req.alpha_per_k,
+                load_cases=req.load_cases,
+                modal=req.modal,
+                real_scale=req.real_scale,
+                self_weight=req.self_weight,
+                e_mode=req.e_mode,
+                climate_loads=req.climate_loads,
+            )
     return {"status": "ok" if not fc.get("error") else "error", "final_check": fc, "state": _state_response()}
 
 
+@app.post("/api/pipeline/cancel", tags=["Automatyzacja & Batch"])
+def api_pipeline_cancel() -> Dict[str, Any]:
+    """Zgłasza anulowanie aktywnego przebiegu `/api/pipeline/run`."""
+    PIPELINE_CANCEL_EVENT.set()
+    with PIPELINE_JOB_LOCK:
+        active_id = PIPELINE_ACTIVE_JOB_ID
+    _record_activity("⛔ Zgłoszono anulowanie przebiegu pipeline/run", state="cancelled", source="pipeline")
+    return {"status": "cancel_requested", "job_id": active_id}
+
+
 @app.post("/api/pipeline/run", tags=["Automatyzacja & Batch"])
-def api_pipeline_run(req: PipelineRunRequest) -> Dict[str, Any]:
+def api_pipeline_run(req: PipelineRunRequest) -> Any:
     """Jednoetapowe uruchomienie pełnego lub częściowego potoku BIOTOP dla programów zewnętrznych."""
+    global PIPELINE_ACTIVE_JOB_ID
     _validate_scale_and_printer(req.target_size_mm, req.uniform_scale, req.printer_profile)
+    job_id = uuid.uuid4().hex[:12]
     with PIPELINE_LOCK:
-        ai_warn: Optional[str] = None
-        if req.spec is not None:
-            base_spec = req.spec.model_copy(deep=True)
-            resolved_label = req.provider_label or "External API (BionicSpec)"
-            reset_needed = True
-        elif req.preset_id is not None:
-            if req.preset_id not in PRESETS:
-                raise HTTPException(status_code=404, detail=f"Nieznany preset: {req.preset_id}")
-            base_spec = PRESETS[req.preset_id].model_copy(deep=True)
-            resolved_label = req.provider_label or f"preset:{req.preset_id}"
-            reset_needed = True
-        elif req.prompt is not None and req.prompt.strip():
-            with STATE_LOCK:
-                cur_spec = STATE["current_spec"] if req.refine else None
-            ref_paths = _resolve_refs_http(req.reference_ids)
-            base_spec, used_provider, ai_warn = ai_router.generate_spec(
-                req.prompt,
-                provider=req.provider,
-                current_spec=cur_spec,
-                model_name=req.model_name,
-                refine=req.refine,
-                effort=req.effort,
-                image_paths=ref_paths,
-                design_preferences=req.design_preferences,
-            )
-            resolved_label = req.provider_label or used_provider
-            reset_needed = not req.refine
-        else:
-            with STATE_LOCK:
-                base_spec = STATE["current_spec"].model_copy(deep=True)
-            resolved_label = req.provider_label
-            reset_needed = False
+        PIPELINE_CANCEL_EVENT.clear()
+        with PIPELINE_JOB_LOCK:
+            PIPELINE_ACTIVE_JOB_ID = job_id
+        try:
+            ai_warn: Optional[str] = None
+            if req.spec is not None:
+                base_spec = req.spec.model_copy(deep=True)
+                resolved_label = req.provider_label or "External API (BionicSpec)"
+                reset_needed = True
+            elif req.preset_id is not None:
+                if req.preset_id not in PRESETS:
+                    raise HTTPException(status_code=404, detail=f"Nieznany preset: {req.preset_id}")
+                base_spec = PRESETS[req.preset_id].model_copy(deep=True)
+                resolved_label = req.provider_label or f"preset:{req.preset_id}"
+                reset_needed = True
+            elif req.prompt is not None and req.prompt.strip():
+                with STATE_LOCK:
+                    cur_spec = STATE["current_spec"] if req.refine else None
+                ref_paths = _resolve_refs_http(req.reference_ids)
+                base_spec, used_provider, ai_warn = ai_router.generate_spec(
+                    req.prompt,
+                    provider=req.provider,
+                    current_spec=cur_spec,
+                    model_name=req.model_name,
+                    refine=req.refine,
+                    effort=req.effort,
+                    image_paths=ref_paths,
+                    design_preferences=req.design_preferences,
+                )
+                resolved_label = req.provider_label or used_provider
+                reset_needed = not req.refine
+            else:
+                with STATE_LOCK:
+                    base_spec = STATE["current_spec"].model_copy(deep=True)
+                resolved_label = req.provider_label
+                reset_needed = False
 
-        if req.patch is not None:
-            base_spec = _apply_spec_patch_dict(base_spec.model_dump(), req.patch)
+            _check_pipeline_cancel()
+            if req.patch is not None:
+                base_spec = _apply_spec_patch_dict(base_spec.model_dump(), req.patch)
 
-        if req.target_size_mm is not None or req.uniform_scale is not None:
-            base_spec = rescale_spec_geometry(
-                base_spec,
-                target_size_mm=req.target_size_mm,
-                uniform_factor=req.uniform_scale,
-                preserve_bolt_holes=req.preserve_bolt_holes,
-            )
+            if req.target_size_mm is not None or req.uniform_scale is not None:
+                base_spec = rescale_spec_geometry(
+                    base_spec,
+                    target_size_mm=req.target_size_mm,
+                    uniform_factor=req.uniform_scale,
+                    preserve_bolt_holes=req.preserve_bolt_holes,
+                )
 
-        if req.printer_profile:
-            prof = get_printer_profile(req.printer_profile, WORKSPACE_DIR / "workspace")
-            base_spec.bionic.printer_profile = req.printer_profile
-            if prof is not None:
-                base_spec.bionic.printer_bed_mm = tuple(prof["bed_mm"])  # type: ignore[assignment]
+            if req.printer_profile:
+                prof = get_printer_profile(req.printer_profile, WORKSPACE_DIR / "workspace")
+                base_spec.bionic.printer_profile = req.printer_profile
+                if prof is not None:
+                    base_spec.bionic.printer_bed_mm = tuple(prof["bed_mm"])  # type: ignore[assignment]
 
-        val = validate_bionic_spec(base_spec)
-        val["formatted"] = format_validation_feedback(val)
-        invalid_spec = not bool(val.get("ok", True))
-        if invalid_spec and req.strict:
-            raise HTTPException(status_code=422, detail={"message": "Specyfikacja nie przeszła walidacji (strict).", "validation": val})
-        if invalid_spec:
-            first_err = "; ".join(str(e) for e in (val.get("errors") or [])[:2])
-            ai_warn = (
-                f"⚠️ Wynik ze specyfikacji z błędami walidacji — nie traktuj liczb jako wiarygodnych. {first_err}"
-                + (f" | {ai_warn}" if ai_warn else "")
-            )
+            val = validate_bionic_spec(base_spec)
+            val["formatted"] = format_validation_feedback(val)
+            invalid_spec = not bool(val.get("ok", True))
+            if invalid_spec and req.strict:
+                raise HTTPException(status_code=422, detail={"message": "Specyfikacja nie przeszła walidacji (strict).", "validation": val})
+            if invalid_spec:
+                first_err = "; ".join(str(e) for e in (val.get("errors") or [])[:2])
+                ai_warn = (
+                    f"⚠️ Wynik ze specyfikacji z błędami walidacji — nie traktuj liczb jako wiarygodnych. {first_err}"
+                    + (f" | {ai_warn}" if ai_warn else "")
+                )
 
-        stage = max(1, min(4, int(req.stop_at_stage)))
-        _run_stage1_layout(base_spec, provider_label=resolved_label, ai_warning=ai_warn, force_reset=reset_needed)
-        if stage >= 2:
-            _run_stage2_fem()
-        if stage >= 3:
-            _run_stage3_mesh()
-        if stage >= 4:
-            _run_stage4_print_prep(
-                split_for_bed=req.split_for_bed,
-                add_dowel_pins=req.add_dowel_pins,
-                split_style=req.split_style,
-                seam_clearance_mm=req.seam_clearance_mm,
-                stress_guided=req.stress_guided,
-            )
-
-        preview_info: Optional[Dict[str, Any]] = None
-        if req.render_preview:
-            preview_info = _ensure_preview_render(include_zones=req.include_zones, tag="latest")
-
-        exports: Dict[str, Any] = {}
-        if req.export_freecad or req.export_blender:
-            with STATE_LOCK:
-                need_mesh, stl_path = _mesh_needs_rebuild_locked()
-            if need_mesh:
+            _check_pipeline_cancel()
+            stage = max(1, min(4, int(req.stop_at_stage)))
+            _run_stage1_layout(base_spec, provider_label=resolved_label, ai_warning=ai_warn, force_reset=reset_needed)
+            _check_pipeline_cancel()
+            if stage >= 2:
+                _run_stage2_fem()
+                _check_pipeline_cancel()
+            if stage >= 3:
                 _run_stage3_mesh()
-            with STATE_LOCK:
-                cur_spec_for_cad = STATE["current_spec"].model_copy(deep=True)
-                stl_path = Path(STATE["solver_meta"]["stl_path"])
-            if req.export_freecad:
-                exports["freecad"] = freecad_bridge.build_cad_project(cur_spec_for_cad, stl_path, OUTPUT_DIR)
-            if req.export_blender:
-                exports["blender"] = blender_bridge.build_blender_scene(cur_spec_for_cad, stl_path, OUTPUT_DIR)
+                _check_pipeline_cancel()
+            if stage >= 4:
+                _run_stage4_print_prep(
+                    split_for_bed=req.split_for_bed,
+                    add_dowel_pins=req.add_dowel_pins,
+                    split_style=req.split_style,
+                    seam_clearance_mm=req.seam_clearance_mm,
+                    stress_guided=req.stress_guided,
+                )
+                _check_pipeline_cancel()
 
-        with STATE_LOCK:
-            cur_spec_dl: BionicSpec = STATE["current_spec"].model_copy(deep=True)
-        state = _state_response()
-        out: Dict[str, Any] = {
-            "status": "ok",
-            "project_name": state["spec"]["project_name"],
-            "state_version": state["state_version"],
-            "active_stage": state["active_stage"],
-            "stage_status": state["stage_status"],
-            "stage_timings": state["stage_timings"],
-            "validation": val,
-            "result_flag": "invalid_spec" if invalid_spec else "ok",
-            "solver_meta": state["solver_meta"],
-            "print_report": state["print_report"],
-            "bed_fit": state["bed_fit"],
-            "split_report": state["split_report"],
-            "preview": preview_info,
-            "exports": exports,
-            "downloads": {
-                "stl": "/api/download/stl",
-                "obj": "/api/download/obj",
-                "ply": "/api/download/ply",
-                "step": "/api/download/step",
-                "step_body": "/api/download/step_body",
-                "blend": "/api/download/blend",
-                "field_npz": "/api/download/field_npz",
-                "wolff_json": "/api/download/wolff_json",
-                "organ_recipe_zip": "/api/download/organ_recipe_zip",
-                "calibration_coupons_stl": "/api/download/calibration_coupons_stl",
-                "split_zip": "/api/download/split_zip" if state["split_report"] else None,
-                "formwork_zip": _formwork_zip_download_url(cur_spec_dl, state["solver_meta"]),
-            },
-            "spec": state["spec"],
-        }
-        if req.include_full_state:
-            out["state"] = state
-        return out
+            preview_info: Optional[Dict[str, Any]] = None
+            if req.render_preview:
+                preview_info = _ensure_preview_render(include_zones=req.include_zones, tag="latest")
+                _check_pipeline_cancel()
+
+            exports: Dict[str, Any] = {}
+            if req.export_freecad or req.export_blender:
+                with STATE_LOCK:
+                    need_mesh, stl_path = _mesh_needs_rebuild_locked()
+                if need_mesh:
+                    _run_stage3_mesh()
+                    _check_pipeline_cancel()
+                with STATE_LOCK:
+                    cur_spec_for_cad = STATE["current_spec"].model_copy(deep=True)
+                    stl_path = Path(STATE["solver_meta"]["stl_path"])
+                if req.export_freecad:
+                    exports["freecad"] = freecad_bridge.build_cad_project(cur_spec_for_cad, stl_path, OUTPUT_DIR)
+                if req.export_blender:
+                    exports["blender"] = blender_bridge.build_blender_scene(cur_spec_for_cad, stl_path, OUTPUT_DIR)
+                _check_pipeline_cancel()
+
+            with STATE_LOCK:
+                cur_spec_dl: BionicSpec = STATE["current_spec"].model_copy(deep=True)
+            state = _state_response()
+            res_flag = _compute_result_flag(invalid_spec, state.get("solver_meta"), cur_spec_dl)
+            out: Dict[str, Any] = {
+                "status": "ok",
+                "job_id": job_id,
+                "project_name": state["spec"]["project_name"],
+                "state_version": state["state_version"],
+                "active_stage": state["active_stage"],
+                "stage_status": state["stage_status"],
+                "stage_timings": state["stage_timings"],
+                "validation": val,
+                "result_flag": res_flag,
+                "solver_meta": state["solver_meta"],
+                "print_report": state["print_report"],
+                "bed_fit": state["bed_fit"],
+                "split_report": state["split_report"],
+                "preview": preview_info,
+                "exports": exports,
+                "downloads": {
+                    "stl": "/api/download/stl",
+                    "obj": "/api/download/obj",
+                    "ply": "/api/download/ply",
+                    "step": "/api/download/step",
+                    "step_body": "/api/download/step_body",
+                    "blend": "/api/download/blend",
+                    "field_npz": "/api/download/field_npz",
+                    "wolff_json": "/api/download/wolff_json",
+                    "organ_recipe_zip": "/api/download/organ_recipe_zip",
+                    "calibration_coupons_stl": "/api/download/calibration_coupons_stl",
+                    "split_zip": "/api/download/split_zip" if state["split_report"] else None,
+                    "formwork_zip": _formwork_zip_download_url(cur_spec_dl, state["solver_meta"]),
+                },
+                "spec": state["spec"],
+            }
+            if req.include_full_state:
+                out["state"] = state
+            return out
+        except PipelineCancelledError:
+            _record_activity("⛔ Przerwano przebieg pipeline/run", state="cancelled", source="pipeline")
+            return JSONResponse(status_code=499, content={"status": "cancelled", "job_id": job_id})
+        finally:
+            with PIPELINE_JOB_LOCK:
+                if PIPELINE_ACTIVE_JOB_ID == job_id:
+                    PIPELINE_ACTIVE_JOB_ID = None
+            PIPELINE_CANCEL_EVENT.clear()
 
 
 @app.post("/api/subscription_packet", tags=["AI & Media"])
@@ -2523,8 +2878,10 @@ def api_list_references() -> Dict[str, Any]:
 
 _ALLOWED_ASSISTANT_PROVIDERS = {
     "claude_cli",
+    "codex_cli",
     "grok_bridge",
     "ollama_local",
+    "grok_api",
     "gemini_api",
     "claude_api",
     "openai_api",
@@ -2754,19 +3111,247 @@ def api_assistant_poll(request_id: str, lang: str = "pl") -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _build_ai_settings_payload() -> Dict[str, Any]:
+    """Build sanitized snapshot of subscription CLIs, bridges, and masked .env API keys."""
+    ai_router.refresh_binaries()
+    status = ai_router.get_status()
+    by_id = {p["id"]: p for p in status.get("providers", []) if isinstance(p, dict) and p.get("id")}
+
+    sub_defs = [
+        (
+            "antigravity_mcp",
+            "Antigravity IDE / MCP",
+            "agy login",
+            "Wbudowana skrzynka MCP i subagenty IDE bez opłat za tokeny API.",
+            "Built-in MCP inbox and IDE subagents with no per-token API fees.",
+        ),
+        (
+            "claude_cli",
+            "Claude Code CLI (Abonament Claude)",
+            "claude login",
+            "Logowanie kontem Claude Pro/Max przez CLI (`claude -p`).",
+            "Uses your Claude Pro/Max subscription via CLI (`claude -p`).",
+        ),
+        (
+            "codex_cli",
+            "OpenAI Codex CLI (Abonament ChatGPT)",
+            "npm i -g @openai/codex && codex login",
+            "Logowanie kontem ChatGPT Plus/Pro przez `codex exec` bez klucza API.",
+            "Uses your ChatGPT Plus/Pro subscription via `codex exec` without an API key.",
+        ),
+        (
+            "grok_bridge",
+            "Grok Bot — SuperGrok (Most hipernaped)",
+            "hipernaped bridge status",
+            "Most plikowy SuperGrok (wymaga CLI `hipernaped` oraz katalogu mostu, domyślnie ~/bridge).",
+            "SuperGrok file bridge (requires `hipernaped` CLI and bridge directory, default ~/bridge).",
+        ),
+        (
+            "ollama_local",
+            "Lokalny Ollama (0 zł / Offline)",
+            "ollama serve",
+            "Lokalne modele GPU/CPU bez internetu i bez kosztów.",
+            "Local GPU/CPU models offline with zero cost.",
+        ),
+    ]
+
+    subscription_engines = []
+    for pid, title, login_cmd, hint_pl, hint_en in sub_defs:
+        p = by_id.get(pid) or {}
+        subscription_engines.append({
+            "id": pid,
+            "title": title,
+            "available": bool(p.get("available")),
+            "badge": p.get("execution_badge") or ("Aktywne" if p.get("available") else "Niedostępne"),
+            "binary": p.get("binary") or "",
+            "login_cmd": login_cmd,
+            "hint_pl": p.get("notes") or hint_pl,
+            "hint_en": hint_en,
+        })
+
+    api_keys: Dict[str, Dict[str, Any]] = {}
+    for key in ALLOWED_UI_ENV_KEYS:
+        raw_val = os.getenv(key, "").strip()
+        is_secret = key.endswith("_KEY")
+        api_keys[key] = {
+            "configured": bool(raw_val),
+            "masked": mask_secret_value(raw_val) if is_secret else raw_val,
+            "secret": is_secret,
+        }
+
+    return {
+        "ok": True,
+        "subscription_engines": subscription_engines,
+        "api_keys": api_keys,
+        "env_file_path": str(get_env_file_path(REPO_ROOT)),
+        "api_integration": {
+            "docs_url": "/docs",
+            "llms_txt_url": "/llms.txt",
+            "auth_enabled": bool(os.getenv("BIOTOPO_API_KEY", "").strip()),
+        },
+        "ai_status": status,
+        "assistant_providers": list_assistant_providers(ai_router),
+    }
+
+
+@app.get("/api/ai/settings", tags=["AI & Media"])
+def api_get_ai_settings() -> Dict[str, Any]:
+    """Return status of subscription CLIs, file bridges, masked API keys, and REST API endpoints."""
+    return _build_ai_settings_payload()
+
+
+@app.post("/api/ai/settings", tags=["AI & Media"])
+def api_save_ai_settings(payload: Dict[str, Any] = Body(default_factory=dict)) -> Dict[str, Any]:
+    """Save whitelisted API keys / bridge dirs to .env and refresh detected engines live."""
+    raw_keys = payload.get("keys")
+    if not isinstance(raw_keys, dict):
+        raise HTTPException(status_code=400, detail="Oczekiwano obiektu `keys` w treści żądania.")
+
+    updates: Dict[str, Optional[str]] = {}
+    for k, v in raw_keys.items():
+        if k not in ALLOWED_UI_ENV_KEYS:
+            raise HTTPException(status_code=400, detail=f"Niedozwolony klucz konfiguracji: {k}")
+        if v is None:
+            continue
+        updates[k] = str(v)
+
+    try:
+        env_path = save_env_keys(updates, REPO_ROOT)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Nie udało się zapisać pliku .env: {exc}") from exc
+
+    res = _build_ai_settings_payload()
+    res["env_file_path"] = str(env_path)
+    return res
+
+
+def _coerce_preview_bool(val: Any, field_name: str) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)) and val in (0, 1):
+        return bool(val)
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            return True
+        if low in ("false", "0", "no", "off"):
+            return False
+    raise HTTPException(status_code=400, detail=f"Niepoprawna wartość logiczna dla pola {field_name}: {val!r}")
+
+
+_PREVIEW_ALLOWED_BODY_KEYS = frozenset(
+    {
+        "include_zones",
+        "view",
+        "width",
+        "height",
+        "azimuth_deg",
+        "elevation_deg",
+        "show_stress",
+        "transparent_bg",
+        "show_axes",
+        "show_title",
+    }
+)
+
+
 @app.get("/api/preview_render", tags=["Eksport & CAD"])
 @app.post("/api/preview_render", tags=["Eksport & CAD"])
-def api_preview_render(include_zones: bool = True) -> Dict[str, Any]:
-    _record_activity("📸 Renderowanie podglądu 4 rzutów...", state="running", source="render")
+async def api_preview_render(
+    request: Request,
+    include_zones: bool = True,
+    view: str = "sheet",
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+    azimuth_deg: Optional[float] = None,
+    elevation_deg: Optional[float] = None,
+    show_stress: bool = True,
+    transparent_bg: bool = False,
+    show_axes: bool = True,
+    show_title: bool = False,
+) -> Dict[str, Any]:
+    unknown_keys: List[str] = []
+    if request.method == "POST":
+        raw_bytes = await request.body()
+        if raw_bytes and raw_bytes.strip():
+            try:
+                body_data = json.loads(raw_bytes)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Niepoprawny JSON w body /api/preview_render: {exc}") from exc
+            if not isinstance(body_data, dict):
+                raise HTTPException(status_code=400, detail="Body /api/preview_render musi być obiektem JSON.")
+            unknown_keys = [str(k) for k in body_data.keys() if k not in _PREVIEW_ALLOWED_BODY_KEYS]
+            try:
+                if "include_zones" in body_data and body_data["include_zones"] is not None:
+                    include_zones = _coerce_preview_bool(body_data["include_zones"], "include_zones")
+                if "view" in body_data and body_data["view"] is not None:
+                    view = str(body_data["view"])
+                if "width" in body_data and body_data["width"] is not None:
+                    width = int(body_data["width"])
+                if "height" in body_data and body_data["height"] is not None:
+                    height = int(body_data["height"])
+                if "azimuth_deg" in body_data and body_data["azimuth_deg"] is not None:
+                    azimuth_deg = float(body_data["azimuth_deg"])
+                if "elevation_deg" in body_data and body_data["elevation_deg"] is not None:
+                    elevation_deg = float(body_data["elevation_deg"])
+                if "show_stress" in body_data and body_data["show_stress"] is not None:
+                    show_stress = _coerce_preview_bool(body_data["show_stress"], "show_stress")
+                if "transparent_bg" in body_data and body_data["transparent_bg"] is not None:
+                    transparent_bg = _coerce_preview_bool(body_data["transparent_bg"], "transparent_bg")
+                if "show_axes" in body_data and body_data["show_axes"] is not None:
+                    show_axes = _coerce_preview_bool(body_data["show_axes"], "show_axes")
+                if "show_title" in body_data and body_data["show_title"] is not None:
+                    show_title = _coerce_preview_bool(body_data["show_title"], "show_title")
+            except HTTPException:
+                raise
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=f"Niepoprawne parametry /api/preview_render: {exc}") from exc
+
+    view_norm = str(view or "sheet").strip().lower()
+    if view_norm not in _PREVIEW_VIEWS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Nieznany tryb widoku preview_render={view!r}; dozwolone: {', '.join(_PREVIEW_VIEWS)}.",
+        )
+
+    msg_pl = "📸 Renderowanie podglądu 4 rzutów..." if view_norm == "sheet" else f"📸 Renderowanie podglądu HD ({view_norm})..."
+    msg_en = "📸 Rendering 4-view preview sheet..." if view_norm == "sheet" else f"📸 Rendering HD preview ({view_norm})..."
+    _record_activity(msg_pl, state="running", source="render", message_en=msg_en)
     try:
-        res = _ensure_preview_render(include_zones=include_zones, tag="latest")
+        res = await asyncio.to_thread(
+            _ensure_preview_render,
+            include_zones=include_zones,
+            tag="latest",
+            view=view_norm,
+            width=width,
+            height=height,
+            azimuth_deg=azimuth_deg,
+            elevation_deg=elevation_deg,
+            show_stress=show_stress,
+            transparent_bg=transparent_bg,
+            show_axes=show_axes,
+            show_title=show_title,
+        )
         with STATE_LOCK:
             STATE["state_version"] += 1
-        _record_activity("📸 Wyrenderowano podgląd 4 rzutów", state="ready", source="render")
+        if unknown_keys:
+            res["warnings"] = [f"Nieznane pola w body /api/preview_render: {', '.join(unknown_keys)}"]
+        done_pl = "📸 Wyrenderowano podgląd 4 rzutów" if view_norm == "sheet" else f"📸 Wyrenderowano podgląd HD ({view_norm})"
+        done_en = "📸 Rendered 4-view preview sheet" if view_norm == "sheet" else f"📸 Rendered HD preview ({view_norm})"
+        _record_activity(done_pl, state="ready", source="render", message_en=done_en)
         return res
+    except HTTPException:
+        raise
     except Exception as exc:
-        _record_activity(f"❌ Błąd renderu podglądu: {exc}", state="error", source="render")
-        raise HTTPException(status_code=500, detail=f"Błąd renderu podglądu 4-rzutowego: {exc}") from exc
+        _record_activity(
+            f"❌ Błąd renderu podglądu: {exc}",
+            state="error",
+            source="render",
+            message_en=f"❌ Preview render error: {exc}",
+        )
+        raise HTTPException(status_code=500, detail=f"Błąd renderu podglądu: {exc}") from exc
 
 
 @app.post("/api/ai/validate_spec", tags=["Specyfikacja & Presety"])
@@ -2846,13 +3431,28 @@ def api_patch_spec(req: PatchSpecRequest) -> Dict[str, Any]:
     new_spec = _enforce_active_inbox_preferences(new_spec, is_patch=True, provider_label=req.provider_label)
     stage = max(1, min(4, int(req.stop_at_stage)))
     src = _source_from_provider_label(req.provider_label)
-    _record_activity(f"🔧 {req.provider_label}: korekta modelu (Etap {stage})...", state="running", source=src)
+    _record_activity(
+        f"🔧 {req.provider_label}: korekta modelu (Etap {stage})...",
+        state="running",
+        source=src,
+        message_en=f"🔧 {req.provider_label}: patching model (Stage {stage})...",
+    )
     try:
         res = _run_to_stage(new_spec, target_stage=stage, provider_label=req.provider_label, force_reset=False)
-        _record_activity(f"✅ Zaktualizowano model '{new_spec.project_name}' (Etap {stage})", state="ready", source=src)
+        _record_activity(
+            f"✅ Zaktualizowano model '{new_spec.project_name}' (Etap {stage})",
+            state="ready",
+            source=src,
+            message_en=f"✅ Updated model '{new_spec.project_name}' (Stage {stage})",
+        )
         return res
     except Exception as exc:
-        _record_activity(f"❌ Błąd korekty modelu: {exc}", state="error", source=src)
+        _record_activity(
+            f"❌ Błąd korekty modelu: {exc}",
+            state="error",
+            source=src,
+            message_en=f"❌ Model patch error: {exc}",
+        )
         raise
 
 
@@ -3400,6 +4000,10 @@ def api_ai_exchange_import(req: AIExchangeImportRequest) -> Dict[str, Any]:
         include_schema_summary=False,
         include_references=False,
     )
+    ex_solver_meta = out.get("solver_meta")
+    ex_res_flag = _compute_result_flag(invalid_spec, ex_solver_meta, candidate)
+    if ex_res_flag == "disconnected" and isinstance(ex_solver_meta, dict):
+        ex_solver_meta["strength_target_met"] = False
     out.update(
         {
             "status": "ok",
@@ -3407,7 +4011,7 @@ def api_ai_exchange_import(req: AIExchangeImportRequest) -> Dict[str, Any]:
             "assistant_name": assistant,
             "task_completed": task_completed,
             "validation": val,
-            "result_flag": "invalid_spec" if invalid_spec else "ok",
+            "result_flag": ex_res_flag,
         }
     )
     return out
@@ -3865,7 +4469,7 @@ class SaveProjectRequest(BaseModel):
     name: Optional[str] = None
     spec: Optional[Dict[str, Any]] = None
     project_id: Optional[str] = None
-    overwrite: bool = True
+    overwrite: bool = False
     thumbnail_data_url: Optional[str] = None
 
 
@@ -3964,12 +4568,24 @@ def api_save_project(req: Optional[SaveProjectRequest] = Body(default=None)) -> 
         raw_name = (req.name.strip() if req and req.name else "") or spec_obj.project_name or "Projekt_BIOTOP"
         slug = "".join(ch if (ch.isalnum() or ch in ("-", "_")) else "_" for ch in raw_name).strip("_")[:48] or "projekt"
         req_pid = (req.project_id.strip() if req and req.project_id else "")
-        if req_pid and bool(getattr(req, "overwrite", True)):
-            pid = "".join(ch for ch in req_pid if ch.isalnum() or ch in ("-", "_")).strip() or f"{slug}_{int(time.time())}"
+        overwrite = bool(getattr(req, "overwrite", False)) if req else False
+        if req_pid and overwrite:
+            pid = "".join(ch for ch in req_pid if ch.isalnum() or ch in ("-", "_")).strip() or slug
+        elif overwrite:
+            existing_pid: Optional[str] = None
+            for item in _list_saved_projects():
+                if item.get("name") == raw_name or item.get("id") == slug:
+                    existing_pid = str(item["id"])
+                    break
+            pid = existing_pid or slug
         else:
-            pid = f"{slug}_{int(time.time())}"
+            ts = int(time.time())
+            pid = f"{slug}_{ts}"
+            seq = 2
+            while _project_file_path(pid).exists():
+                pid = f"{slug}_{ts}_{seq}"
+                seq += 1
         spec_dump = spec_obj.model_dump()
-        spec_dump["project_name"] = raw_name
         payload = {
             "id": pid,
             "name": raw_name,
@@ -4662,6 +5278,549 @@ def _ensure_latest_mesh_for_export() -> Tuple[BionicSpec, Any, Dict[str, Any]]:
         return spec, mesh, solver_meta
 
 
+class PlateStressMapRequest(BaseModel):
+    cut_skylights: bool = False
+    stress_threshold_mpa: Optional[float] = Field(default=None, ge=0.0)
+    max_area_pct: float = Field(default=25.0, ge=0.0, le=75.0)
+    recalculate: bool = False
+    local_frame: bool = False
+    strokes: Optional[List[str]] = None
+    z_range_mm: Optional[Tuple[float, float]] = None
+    box_mm: Optional[Tuple[Tuple[float, float, float], Tuple[float, float, float]]] = None
+    cell_m: Optional[float] = Field(default=None, gt=0.0)
+    name: str = "plate"
+
+
+class TreeSupportRequest(BaseModel):
+    project_name: str = "Hala_Podpora_Drzewiasta"
+    roof_size_xy_mm: Tuple[float, float] = (200.0, 133.0)
+    roof_thickness_mm: float = 1.6
+    roof_z_mm: float = 53.0
+    trunk_bases_xy: Optional[List[Tuple[float, float]]] = None
+    branch_targets_per_tree: Optional[List[List[Tuple[float, float]]]] = None
+    branch_split_ratio_z: float = 0.56
+    surface_pressure_kpa: float = 4.5
+    material_id: str = "reinforced_concrete"
+    model_scale: float = 150.0
+    target_safety_factor: float = 2.0
+    flat_top_roof: bool = True
+    scale_model_mode: bool = False
+    levels: Optional[List[Dict[str, Any]]] = None
+    trunk_shaft_radius_mm: float = 0.0
+    trunk_min_wall_mm: float = 0.0
+    clearance_zones: Optional[List[Dict[str, Any]]] = None
+    node_search_steps: int = Field(default=24, ge=4, le=100)
+    apply_to_state: bool = True
+    stop_at_stage: int = Field(default=1, ge=1, le=4)
+
+
+class ArchSupportRequest(BaseModel):
+    project_name: str = "Kladka_Luk_Funikularny"
+    params: Optional[Dict[str, Any]] = None
+    load_patterns: List[str] = Field(default_factory=lambda: ["full", "half_left", "half_right"])
+    material_id: str = "reinforced_concrete"
+    model_scale: float = Field(default=100.0, ge=1.0, le=500.0)
+    target_safety_factor: float = Field(default=2.0, ge=1.0, le=10.0)
+    trab_radius_m: float = Field(default=0.13, gt=0.0)
+    spacing: float = Field(default=1.45, gt=0.0)
+    d_min: float = Field(default=0.45, gt=0.0)
+    segments_per_half: int = Field(default=6, ge=2, le=32)
+    apply_to_state: bool = True
+    stop_at_stage: int = Field(default=1, ge=1, le=4)
+
+
+class ShellFormfindRequest(BaseModel):
+    outline: Optional[List[Tuple[float, float]]] = None
+    ellipse: Optional[Tuple[float, float]] = None
+    holes: List[Dict[str, Any]] = Field(default_factory=list)
+    eyes: List[Dict[str, Any]] = Field(default_factory=list)
+    spring_z: Any = 0.0
+    crown_z: Optional[float] = None
+    n0: Optional[float] = Field(default=None, gt=0.0)
+    grid_h: Optional[float] = Field(default=None, gt=0.0)
+    thickness: float = Field(default=0.20, gt=0.0)
+    gamma_concrete: float = Field(default=25.0, ge=0.0)
+    q_uniform: float = 0.0
+    soil: Optional[Dict[str, float]] = None
+    model_scale: float = Field(default=50.0, ge=1.0, le=500.0)
+
+
+class BesoFenestrationRequest(BaseModel):
+    Lu: float = Field(gt=0.0)
+    Lv: float = Field(gt=0.0)
+    h: float = Field(gt=0.0)
+    thickness: float = Field(gt=0.0)
+    E_mpa: float = Field(default=11000.0, gt=0.0)
+    nu: float = Field(default=0.2, ge=0.0, lt=0.49)
+    gamma: float = Field(default=25.0, ge=0.0)
+    physics: Literal["membrane", "plate"] = "membrane"
+    supports: List[Dict[str, Any]] = Field(default_factory=list)
+    keep_solid: List[Tuple[float, ...]] = Field(default_factory=list)
+    force_void: List[Tuple[float, ...]] = Field(default_factory=list)
+    load_cases: List[Dict[str, Any]] = Field(default_factory=list)
+    void_ratio: float = Field(default=0.35, gt=0.0, lt=0.95)
+    rmin: float = Field(default=0.28, gt=0.0)
+    er: float = Field(default=0.015, gt=0.0, le=0.2)
+    ar_max: float = Field(default=0.02, ge=0.0, le=0.5)
+    max_iter: int = Field(default=140, ge=1, le=500)
+    symmetric: bool = True
+    min_pane_m2: float = Field(default=0.12, ge=0.0)
+    min_pane_width: float = Field(default=0.35, ge=0.0)
+    penal: float = Field(default=3.0, ge=1.0, le=6.0)
+
+
+def _vertex_stress_for_mesh(spec: BionicSpec, mesh: Any, cached_fem: Optional[Dict[str, Any]]) -> np.ndarray:
+    n_verts = len(getattr(mesh, "vertices", []))
+    if n_verts == 0:
+        return np.zeros(0, dtype=np.float32)
+    if cached_fem and cached_fem.get("fem_res") is not None and cached_fem.get("dims"):
+        from scipy.ndimage import map_coordinates
+
+        fem_res = cached_fem["fem_res"]
+        dims = tuple(int(d) for d in cached_fem["dims"])
+        vm_3d = np.asarray(fem_res.vm_stress, dtype=np.float32).reshape(dims)
+        bounds_mm = (getattr(fem_res, "solver_stats", None) or {}).get("fem_bounds") or compute_fem_domain_bounds(spec)
+        verts = np.asarray(mesh.vertices, dtype=np.float32)
+        (x0, x1), (y0, y1), (z0, z1) = bounds_mm
+        nx, ny, nz = dims
+        dx = max((float(x1) - float(x0)) / max(nx - 1, 1), 1e-5)
+        dy = max((float(y1) - float(y0)) / max(ny - 1, 1), 1e-5)
+        dz = max((float(z1) - float(z0)) / max(nz - 1, 1), 1e-5)
+        vx = np.clip((verts[:, 0] - float(x0)) / dx, 0.0, max(nx - 1, 0))
+        vy = np.clip((verts[:, 1] - float(y0)) / dy, 0.0, max(ny - 1, 0))
+        vz = np.clip((verts[:, 2] - float(z0)) / dz, 0.0, max(nz - 1, 0))
+        return map_coordinates(vm_3d, np.array([vx, vy, vz]), order=1, mode="nearest").astype(np.float32)
+    return np.ones(n_verts, dtype=np.float32)
+
+
+def _handle_plate_stress_map(
+    *,
+    cut_skylights: bool = False,
+    stress_threshold_mpa: Optional[float] = None,
+    max_area_pct: float = 25.0,
+    recalculate: bool = False,
+    update_max_area: bool = False,
+    local_frame: bool = False,
+    strokes: Optional[List[str]] = None,
+    z_range_mm: Optional[Tuple[float, float]] = None,
+    box_mm: Optional[Tuple[Tuple[float, float, float], Tuple[float, float, float]]] = None,
+    cell_m: Optional[float] = None,
+    name: str = "plate",
+) -> Dict[str, Any]:
+    with PIPELINE_LOCK:
+        if local_frame:
+            with STATE_LOCK:
+                spec = STATE["current_spec"].model_copy(deep=True)
+                mesh = STATE.get("latest_mesh")
+                cached_fem = STATE.get("cached_fem")
+                state_ver = int(STATE.get("state_version") or 0)
+            if mesh is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Brak gotowej siatki 3D — uruchom Etap 3, aby wygenerować lokalną mapę naprężeń.",
+                )
+            eff_thresh = (
+                float(stress_threshold_mpa)
+                if stress_threshold_mpa is not None
+                else getattr(spec.bionic, "fenestration_stress_threshold_mpa", None)
+            )
+            v_stress = _vertex_stress_for_mesh(spec, mesh, cached_fem)
+            try:
+                local_res = render_plate_stress_map_local(
+                    spec,
+                    mesh,
+                    v_stress,
+                    OUTPUT_DIR,
+                    strokes=strokes,
+                    z_range_mm=z_range_mm,
+                    box_mm=box_mm,
+                    cell_m=cell_m,
+                    stress_threshold_mpa=eff_thresh,
+                    name=name,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if local_res is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Nie udało się wygenerować lokalnej mapy naprężeń dla wybranego filtra.",
+                )
+            ts = int(time.time() * 100)
+            png_p = Path(local_res["png_path"]) if local_res.get("png_path") else None
+            json_p = Path(local_res["grid_json_path"]) if local_res.get("grid_json_path") else None
+            return {
+                **local_res,
+                "available": True,
+                "local_frame": True,
+                "png_url": f"/outputs/{png_p.name}?v={state_ver}_{ts}" if png_p and png_p.is_file() else None,
+                "grid_json_url": f"/outputs/{json_p.name}?v={state_ver}_{ts}" if json_p and json_p.is_file() else None,
+                "png_base64": base64.b64encode(png_p.read_bytes()).decode("ascii") if png_p and png_p.is_file() else None,
+            }
+        if cut_skylights or stress_threshold_mpa is not None or recalculate or update_max_area:
+            with STATE_LOCK:
+                spec = STATE["current_spec"].model_copy(deep=True)
+                cur_stage = int(STATE.get("active_stage") or 3)
+            if cut_skylights:
+                cur_fen = float(getattr(spec.bionic, "bionic_fenestration", 0.0) or 0.0)
+                spec.bionic.bionic_fenestration = max(cur_fen, 0.6)
+            if stress_threshold_mpa is not None:
+                spec.bionic.fenestration_stress_threshold_mpa = float(stress_threshold_mpa)
+            if cut_skylights or recalculate or update_max_area:
+                spec.bionic.fenestration_max_area_pct = float(max(0.0, min(75.0, float(max_area_pct))))
+            if recalculate:
+                target_stage = 4 if cur_stage >= 4 else 3
+                _run_to_stage(spec, target_stage=target_stage, force_reset=False)
+            else:
+                with STATE_LOCK:
+                    STATE["current_spec"] = spec
+                    STATE["state_version"] += 1
+
+        with STATE_LOCK:
+            spec = STATE["current_spec"].model_copy(deep=True)
+            mesh = STATE.get("latest_mesh")
+            cached_fem = STATE.get("cached_fem")
+            state_ver = int(STATE.get("state_version") or 0)
+
+        png_path = OUTPUT_DIR / "latest_plate_stress_top.png"
+        json_path = OUTPUT_DIR / "latest_plate_stress_grid.json"
+        has_plate = any(st.kind == "plate" and len(st.points) >= 1 for st in spec.strokes)
+        if not has_plate:
+            raise HTTPException(
+                status_code=404,
+                detail="Model nie zawiera płyt (stroke kind='plate') — mapa naprężeń płyty niedostępna.",
+            )
+
+        eff_thresh = (
+            float(stress_threshold_mpa)
+            if stress_threshold_mpa is not None
+            else getattr(spec.bionic, "fenestration_stress_threshold_mpa", None)
+        )
+        if mesh is None:
+            if not (png_path.is_file() and json_path.is_file()):
+                raise HTTPException(
+                    status_code=404,
+                    detail="Brak gotowej siatki 3D — uruchom Etap 3, aby wygenerować mapę naprężeń płyty.",
+                )
+        elif not png_path.is_file() or not json_path.is_file() or stress_threshold_mpa is not None or recalculate:
+            v_stress = _vertex_stress_for_mesh(spec, mesh, cached_fem)
+            rendered = render_plate_stress_map_top(
+                spec,
+                mesh,
+                v_stress,
+                OUTPUT_DIR,
+                stress_threshold_mpa=eff_thresh,
+            )
+            if rendered is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Nie udało się wygenerować mapy naprężeń płyty dla aktywnego modelu.",
+                )
+
+        if not png_path.is_file() or not json_path.is_file():
+            raise HTTPException(status_code=404, detail="Brak plików mapy naprężeń płyty.")
+
+        grid_data = json.loads(json_path.read_text(encoding="utf-8"))
+        ts = int(time.time() * 100)
+        return {
+            "available": True,
+            "png_path": str(png_path.resolve()),
+            "png_url": f"/outputs/latest_plate_stress_top.png?v={state_ver}_{ts}",
+            "grid_json_path": str(json_path.resolve()),
+            "grid_json_url": f"/outputs/latest_plate_stress_grid.json?v={state_ver}_{ts}",
+            "png_base64": base64.b64encode(png_path.read_bytes()).decode("ascii"),
+            "grid": grid_data,
+            "low_stress_area_pct": grid_data.get("low_stress_area_pct"),
+            "threshold_mpa": grid_data.get("stress_threshold_mpa"),
+            "bounds_mm": grid_data.get("bounds_mm"),
+            "recalculated": bool(recalculate),
+            "cut_skylights": bool(cut_skylights),
+            "bionic_fenestration": float(getattr(spec.bionic, "bionic_fenestration", 0.0) or 0.0),
+            "fenestration_stress_threshold_mpa": getattr(spec.bionic, "fenestration_stress_threshold_mpa", None),
+            "fenestration_max_area_pct": float(getattr(spec.bionic, "fenestration_max_area_pct", 25.0) or 25.0),
+        }
+
+
+@app.get("/api/plate_stress_map", tags=["Morfogeneza & Pola"])
+def api_get_plate_stress_map(
+    cut_skylights: bool = False,
+    stress_threshold_mpa: Optional[float] = None,
+    max_area_pct: float = 25.0,
+    recalculate: bool = False,
+) -> Dict[str, Any]:
+    """Return top-down plate Von Mises stress PNG & JSON grid (and optionally cut skylights / recalculate)."""
+    return _handle_plate_stress_map(
+        cut_skylights=cut_skylights,
+        stress_threshold_mpa=stress_threshold_mpa,
+        max_area_pct=max_area_pct,
+        recalculate=recalculate,
+        update_max_area=(max_area_pct != 25.0),
+    )
+
+
+@app.post("/api/plate_stress_map", tags=["Morfogeneza & Pola"])
+def api_post_plate_stress_map(req: Optional[PlateStressMapRequest] = Body(default=None)) -> Dict[str, Any]:
+    """Generate/return top-down or local-frame plate/wall stress map, optionally enabling skylights & recalculating."""
+    body = req or PlateStressMapRequest()
+    return _handle_plate_stress_map(
+        cut_skylights=body.cut_skylights,
+        stress_threshold_mpa=body.stress_threshold_mpa,
+        max_area_pct=body.max_area_pct,
+        recalculate=body.recalculate,
+        update_max_area=True,
+        local_frame=body.local_frame,
+        strokes=body.strokes,
+        z_range_mm=body.z_range_mm,
+        box_mm=body.box_mm,
+        cell_m=body.cell_m,
+        name=body.name,
+    )
+
+
+class AuditGeometryRequest(BaseModel):
+    voxel_mm: Optional[float] = Field(default=None, gt=0.0)
+
+
+@app.post("/api/audit/geometry", tags=["Morfogeneza & Pola"])
+def api_audit_geometry(req: Optional[AuditGeometryRequest] = Body(default=None)) -> Dict[str, Any]:
+    """Run D4 plate continuity and merged stroke pair geometry audit on the active studio mesh."""
+    with STATE_LOCK:
+        mesh = STATE.get("latest_mesh")
+        spec = STATE["current_spec"].model_copy(deep=True)
+    if mesh is None or len(getattr(mesh, "faces", [])) == 0:
+        raise HTTPException(
+            status_code=404,
+            detail="Brak gotowej siatki 3D do audytu geometrii (uruchom najpierw Etap 3 lub 4).",
+        )
+    voxel_mm = req.voxel_mm if req is not None else None
+    return audit_geometry(mesh, spec, voxel_mm=voxel_mm)
+
+
+@app.post("/api/architectural/tree_support", tags=["Specyfikacja & Presety"])
+def api_architectural_tree_support(req: Optional[TreeSupportRequest] = Body(default=None)) -> Dict[str, Any]:
+    """Generate a 3D graphic-statics equilibrium arboreal support BionicSpec + statics audit."""
+    body = req or TreeSupportRequest()
+    _record_activity(
+        f"🌳 Generowanie drzewiastej podpory równowagi sił '{body.project_name}'...",
+        state="running",
+        source="studio",
+        message_en=f"🌳 Generating force-equilibrium tree support '{body.project_name}'...",
+    )
+    try:
+        if body.levels:
+            spec, audit = generate_multilevel_tree_support_spec(
+                levels=body.levels,
+                trunk_bases_xy=body.trunk_bases_xy,
+                project_name=body.project_name,
+                trunk_shaft_radius_mm=body.trunk_shaft_radius_mm,
+                trunk_min_wall_mm=body.trunk_min_wall_mm,
+                clearance_zones=body.clearance_zones,
+                material_id=body.material_id,
+                model_scale=body.model_scale,
+                target_safety_factor=body.target_safety_factor,
+                node_search_steps=body.node_search_steps,
+                scale_model_mode=body.scale_model_mode,
+            )
+        else:
+            spec, audit = generate_equilibrium_tree_support_spec(
+                project_name=body.project_name,
+                roof_size_xy_mm=body.roof_size_xy_mm,
+                roof_thickness_mm=body.roof_thickness_mm,
+                roof_z_mm=body.roof_z_mm,
+                trunk_bases_xy=body.trunk_bases_xy,
+                branch_targets_per_tree=body.branch_targets_per_tree,
+                branch_split_ratio_z=body.branch_split_ratio_z,
+                surface_pressure_kpa=body.surface_pressure_kpa,
+                material_id=body.material_id,
+                model_scale=body.model_scale,
+                target_safety_factor=body.target_safety_factor,
+                flat_top_roof=body.flat_top_roof,
+                scale_model_mode=body.scale_model_mode,
+            )
+    except (ValueError, KeyError) as exc:
+        _record_activity(
+            f"❌ Błąd generatora podpory drzewiastej: {exc}",
+            state="error",
+            source="studio",
+            message_en=f"❌ Tree support generator error: {exc}",
+        )
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if body.apply_to_state:
+        stage = max(1, min(4, int(body.stop_at_stage)))
+        _run_to_stage(
+            spec,
+            target_stage=stage,
+            provider_label="tree_statics:graphic_statics_3d",
+            force_reset=True,
+        )
+    _record_activity(
+        f"✅ Wygenerowano podporę drzewiastą '{spec.project_name}'",
+        state="ready",
+        source="studio",
+        message_en=f"✅ Generated equilibrium tree support '{spec.project_name}'",
+    )
+    resp: Dict[str, Any] = {
+        "spec": spec.model_dump(),
+        "audit": audit,
+        "applied_to_state": bool(body.apply_to_state),
+    }
+    if body.apply_to_state:
+        with STATE_LOCK:
+            resp["state_version"] = STATE["state_version"]
+            resp["active_stage"] = STATE["active_stage"]
+    return resp
+
+
+@app.post("/api/architectural/arch_support", tags=["Specyfikacja & Presety"])
+def api_architectural_arch_support(req: Optional[ArchSupportRequest] = Body(default=None)) -> Dict[str, Any]:
+    """Generate a funicular arch & deck bridge BionicSpec from shape-dependent self-weight + half-span envelopes."""
+    body = req or ArchSupportRequest()
+    _record_activity(
+        f"🌉 Generowanie łuku funikularnego '{body.project_name}'...",
+        state="running",
+        source="studio",
+        message_en=f"🌉 Generating funicular arch '{body.project_name}'...",
+    )
+    try:
+        spec, audit = generate_arch_support_spec(
+            params=body.params,
+            load_patterns=tuple(body.load_patterns),
+            project_name=body.project_name,
+            material_id=body.material_id,
+            model_scale=body.model_scale,
+            target_safety_factor=body.target_safety_factor,
+            trab_radius_m=body.trab_radius_m,
+            spacing=body.spacing,
+            d_min=body.d_min,
+            segments_per_half=body.segments_per_half,
+        )
+    except (ValueError, KeyError) as exc:
+        _record_activity(
+            f"❌ Błąd generatora łuku: {exc}",
+            state="error",
+            source="studio",
+            message_en=f"❌ Arch support generator error: {exc}",
+        )
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if body.apply_to_state:
+        stage = max(1, min(4, int(body.stop_at_stage)))
+        _run_to_stage(
+            spec,
+            target_stage=stage,
+            provider_label="arch_statics:funicular_2d",
+            force_reset=True,
+        )
+    _record_activity(
+        f"✅ Wygenerowano łuk funikularny '{spec.project_name}'",
+        state="ready",
+        source="studio",
+        message_en=f"✅ Generated funicular arch '{spec.project_name}'",
+    )
+    resp: Dict[str, Any] = {
+        "spec": spec.model_dump(),
+        "audit": audit,
+        "applied_to_state": bool(body.apply_to_state),
+    }
+    if body.apply_to_state:
+        with STATE_LOCK:
+            resp["state_version"] = STATE["state_version"]
+            resp["active_stage"] = STATE["active_stage"]
+    return resp
+
+
+@app.post("/api/architectural/shell_formfind", tags=["Specyfikacja & Presety"])
+def api_architectural_shell_formfind(req: ShellFormfindRequest) -> Dict[str, Any]:
+    """Solve FDM equilibrium shell form with prescribed boundary/opening edge heights."""
+    plan_geom: Any = {"ellipse": list(req.ellipse)} if req.ellipse is not None else req.outline
+    if plan_geom is None:
+        raise HTTPException(status_code=400, detail="Podaj obrys 'outline' (wielokąt w m) albo 'ellipse': [a, b].")
+    holes_list: List[Dict[str, Any]] = list(req.holes or [])
+    try:
+        for eye in req.eyes or []:
+            holes_list.append(
+                arch_opening(
+                    name=str(eye.get("name", "Eye")),
+                    center_xy=tuple(eye["center_xy"]),
+                    facing_deg=float(eye["facing_deg"]),
+                    width=float(eye["width"]),
+                    rise=float(eye["rise"]),
+                    depth=float(eye["depth"]),
+                    spring_z=float(eye.get("spring_z", 0.0)),
+                )
+            )
+        form = solve_shell_form(
+            outline=plan_geom,
+            holes=holes_list,
+            spring_z=req.spring_z,
+            crown_z=req.crown_z,
+            n0=req.n0,
+            grid_h=req.grid_h,
+            thickness=req.thickness,
+            gamma_concrete=req.gamma_concrete,
+            q_uniform=req.q_uniform,
+            soil=req.soil,
+        )
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "summary": form.summary(),
+        "primitive": form.primitive(model_scale=req.model_scale),
+    }
+
+
+@app.post("/api/fenestration/beso", tags=["Morfogeneza & Pola"])
+def api_fenestration_beso(req: BesoFenestrationRequest) -> Dict[str, Any]:
+    """Run iterative BESO fenestration for a membrane wall or Mindlin bending slab panel."""
+    try:
+        panel = FenestrationPanel(
+            Lu=req.Lu,
+            Lv=req.Lv,
+            h=req.h,
+            thickness=req.thickness,
+            E_mpa=req.E_mpa,
+            nu=req.nu,
+            gamma=req.gamma,
+            physics=req.physics,
+            supports=req.supports,
+            keep_solid=req.keep_solid,
+            force_void=req.force_void,
+            load_cases=req.load_cases,
+        )
+        res = beso_fenestration(
+            panel,
+            void_ratio=req.void_ratio,
+            rmin=req.rmin,
+            er=req.er,
+            ar_max=req.ar_max,
+            max_iter=req.max_iter,
+            symmetric=req.symmetric,
+            min_pane_m2=req.min_pane_m2,
+            min_pane_width=req.min_pane_width,
+            penal=req.penal,
+        )
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    mask_arr = res["mask"]
+    return {
+        "mask": [[int(v) for v in row] for row in mask_arr.tolist()],
+        "shape": res["shape"],
+        "h_m": res["h_m"],
+        "physics": res["physics"],
+        "openings": res["openings"],
+        "n_openings": res["n_openings"],
+        "void_ratio": res["void_ratio"],
+        "void_ratio_target": res["void_ratio_target"],
+        "compliance_full": res["compliance_full"],
+        "compliance_final": res["compliance_final"],
+        "compliance_ratio": res["compliance_ratio"],
+        "vm_max_mpa": res["vm_max_mpa"],
+        "vm_p99_mpa": res["vm_p99_mpa"],
+        "iterations": res["iterations"],
+        "warnings": res["warnings"],
+    }
+
+
 @app.get("/api/wolff_lines", tags=["Morfogeneza & Pola"])
 def api_wolff_lines() -> Dict[str, Any]:
     """Return 3D RK2 Wolff principal stress streamlines (tension vs compression) for viewport visualization."""
@@ -4897,6 +6056,40 @@ def api_download_wolff_json() -> FileResponse:
     return FileResponse(out_path, media_type="application/json", filename="biotop_wolff_paths.json")
 
 
+@app.get("/api/download/skeleton_json", tags=["Eksport & CAD"])
+def api_download_skeleton_json() -> FileResponse:
+    """Export `biotopo.skeleton.v1` JSON (`latest_skeleton.json`) with sampled curves and clustered nodes."""
+    with STATE_LOCK:
+        spec = STATE.get("current_spec")
+        mesh = STATE.get("latest_mesh")
+        solver_meta = dict(STATE.get("solver_meta") or {})
+        safe_stem = _safe_download_stem(spec.project_name) if spec is not None else "biotopo"
+
+    if spec is None or mesh is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Brak gotowej siatki 3D lub specyfikacji do wygenerowania skeleton.json (uruchom Etap 3).",
+        )
+
+    skel_path = OUTPUT_DIR / "latest_skeleton.json"
+    if not skel_path.is_file():
+        from biotopo.engine.bionic_sdf import _build_skeleton_payload, _measure_stroke_radius_audit
+
+        work_spec = apply_effective_load_direction(spec)
+        audit_mesh = (
+            mesh.metadata.get("cast_part_mesh")
+            if isinstance(getattr(mesh, "metadata", None), dict) and mesh.metadata.get("cast_part_mesh") is not None
+            else mesh
+        )
+        voxel_mm = float(solver_meta.get("voxel_size_mm") or 2.0)
+        stroke_radius_audit = _measure_stroke_radius_audit(audit_mesh, work_spec)
+        payload = _build_skeleton_payload(work_spec, voxel_mm, stroke_radius_audit)
+        skel_path.parent.mkdir(parents=True, exist_ok=True)
+        skel_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    return FileResponse(skel_path, media_type="application/json", filename=f"{safe_stem}_skeleton.json")
+
+
 @app.get("/api/download/organ_recipe_zip", tags=["Eksport & CAD"])
 def api_download_organ_recipe_zip() -> FileResponse:
     """Export multi-material Organ-Fabrication bundle ZIP (cortical_skin.stl, core_body.stl, wolff_fiber_paths.json, organ_recipe.json)."""
@@ -4927,6 +6120,8 @@ def api_download(fmt: str) -> FileResponse:
         return api_download_field_npz()
     if fmt == "wolff_json":
         return api_download_wolff_json()
+    if fmt == "skeleton_json":
+        return api_download_skeleton_json()
     if fmt == "organ_recipe_zip":
         return api_download_organ_recipe_zip()
     if fmt == "calibration_coupons_stl":
@@ -5086,6 +6281,7 @@ class RefineModelRequest(BaseModel):
     effort: str = "high"
     base_version_id: Optional[str] = None
     manual_overrides: Optional[Dict[str, Any]] = None
+    strict: bool = False
     stop_at_stage: int = 4
     mesh_quality: Optional[str] = None
     lang: str = "pl"
@@ -5319,7 +6515,7 @@ def api_ai_refine_model(req: RefineModelRequest) -> Dict[str, Any]:
             parent_vid = "v1"
         STATE["generation_stages"] = _default_generation_stages(active_idx=1, completed_up_to=0)
 
-    refined_spec, used_provider, warn = apply_targeted_refinement(
+    ref_res = apply_targeted_refinement(
         base_spec,
         req.refine_prompt,
         router=ai_router,
@@ -5327,7 +6523,45 @@ def api_ai_refine_model(req: RefineModelRequest) -> Dict[str, Any]:
         model_name=req.model_name,
         manual_overrides=req.manual_overrides,
         lang=req.lang,
+        return_details=True,
     )
+    if isinstance(ref_res, dict):
+        refined_spec = ref_res["spec"]
+        used_provider = ref_res["provider"]
+        warn = ref_res.get("warning") or ""
+        applied_manual_overrides = dict(ref_res.get("applied_manual_overrides") or {})
+        ignored_manual_overrides = list(ref_res.get("ignored_manual_overrides") or [])
+    elif isinstance(ref_res, tuple) and len(ref_res) >= 4:
+        refined_spec, used_provider, warn = ref_res[0], ref_res[1], ref_res[2]
+        extra_meta = ref_res[3] if isinstance(ref_res[3], dict) else {}
+        applied_manual_overrides = dict(extra_meta.get("applied_manual_overrides") or {})
+        ignored_manual_overrides = list(extra_meta.get("ignored_manual_overrides") or [])
+    else:
+        refined_spec, used_provider, warn = ref_res[0], ref_res[1], ref_res[2]
+        raw_overrides = dict(req.manual_overrides or {})
+        applied_manual_overrides = {str(k): v for k, v in raw_overrides.items() if k in _DIRECT_AUTO_KEYS and v is not None}
+        ignored_manual_overrides = [str(k) for k, v in raw_overrides.items() if k not in _DIRECT_AUTO_KEYS or v is None]
+
+    if ignored_manual_overrides:
+        ign_msg = (
+            f"Zignorowano nieobsługiwane klucze manual_overrides: {', '.join(ignored_manual_overrides)}"
+            if req.lang == "pl"
+            else f"Ignored unsupported manual_overrides keys: {', '.join(ignored_manual_overrides)}"
+        )
+        if "manual_overrides" not in (warn or ""):
+            warn = f"{warn}; {ign_msg}" if warn else ign_msg
+        if req.strict:
+            with STATE_LOCK:
+                STATE["generation_stages"] = _default_generation_stages()
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "message": ign_msg,
+                    "applied_manual_overrides": applied_manual_overrides,
+                    "ignored_manual_overrides": ignored_manual_overrides,
+                },
+            )
+
     if req.mesh_quality in ("draft", "standard", "high", "ultra"):
         refined_spec.bionic.mesh_quality = req.mesh_quality  # type: ignore[assignment]
 
@@ -5354,6 +6588,10 @@ def api_ai_refine_model(req: RefineModelRequest) -> Dict[str, Any]:
     resp["version_entry"] = ver_entry
     resp["diff"] = ver_entry.get("diff_from_parent")
     resp["strategy_catalog"] = STRATEGY_CATALOG
+    resp["applied_manual_overrides"] = applied_manual_overrides
+    resp["ignored_manual_overrides"] = ignored_manual_overrides
+    if warn:
+        resp["warning"] = warn
     return resp
 
 

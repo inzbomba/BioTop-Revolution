@@ -12,7 +12,7 @@
 4. [Claude Desktop / Claude Code / Cursor / Windsurf Integration](#4-claude-desktop--claude-code--cursor--windsurf-integration)
 5. [Web Chat Integration (ChatGPT / SuperGrok / Claude Web)](#5-web-chat-integration-chatgpt--supergrok--claude-web)
 6. [Shared AI Task Inbox (`workspace/ai_inbox`)](#6-shared-ai-task-inbox-workspaceai_inbox)
-7. [Conversational Parameter Assistant (`/api/ai/assistant/*` & Grok Bot Bridge)](#7-conversational-parameter-assistant-apiaiassistant--grok-bot-bridge)
+7. [MorfoPilot / Prompt Director & Conversational Parameter Assistant (`/api/ai/assistant/*` & Grok Bot Bridge)](#7-morfopilot--prompt-director--conversational-parameter-assistant-apiaiassistant--grok-bot-bridge)
 8. [AI Exchange Endpoint Reference & Security Headers](#8-ai-exchange-endpoint-reference--security-headers)
 
 ---
@@ -161,9 +161,9 @@ Thanks to `target_assistant`, `claimed_by`, and `completed_by`, the Web UI live 
 
 ---
 
-## 7. Conversational Parameter Assistant (`/api/ai/assistant/*` & Grok Bot Bridge)
+## 7. MorfoPilot / Prompt Director & Conversational Parameter Assistant (`/api/ai/assistant/*` & Grok Bot Bridge)
 
-In addition to full `BionicSpec` generation, the Web UI includes a collapsible **Parameter Assistant (AI)** chat for discussing and tuning dimensions, material, bionic pattern, construction mode, loads, safety factor `SF`, and mesh quality:
+In the Web UI, the legacy standalone Parameter Assistant card has been consolidated into **🧬 MorfoPilot AI** (accessible via the **Prompt Director / MorfoPilot Spotlight** bar, the **`🧬 MorfoPilot AI (Ctrl+K)`** header trigger, and FEM/DfAM diagnostic buttons), while the underlying `/api/ai/assistant/*` REST endpoints remain available for tuning dimensions, material, bionic pattern, construction mode, loads, safety factor `SF`, and mesh quality:
 
 - **`GET /api/ai/assistant/providers`** — returns an ordered list of providers with availability and billing tiers (`subscription` for `claude_cli` and `grok_bridge`, `local` for `ollama_local`, `paid_api` for `gemini_api`/`claude_api`/`openai_api`, `offline` for `heuristic_assistant`).
 - **`POST /api/ai/assistant/chat`** — submits conversation history (`messages`), language (`"pl"` / `"en"`), provider (`provider`, `model`, `effort`), and current slider values (`current_params`). For `grok_bridge`, it dispatches a request via the file bridge and returns `{"ok": true, "pending": true, "request_id": "..."}`. If a provider is unavailable or errors out, it automatically falls back to `heuristic_assistant`.
@@ -179,7 +179,12 @@ In addition to full `BionicSpec` generation, the Web UI includes a collapsible *
 | `GET /llms.txt` | Concise plain-text API and rule summary for AI agents (always open without `BIOTOPO_API_KEY`). |
 | `GET /api/ai/exchange/manifest` | Machine-readable JSON manifest (`protocol: "biotopo.ai_exchange.v1"`, endpoints, CLI, MCP, OpenClaw skill). |
 | `GET /api/ai/exchange/bundle` | Exports an exchange bundle. Query params: `include_spec`, `render_preview`, `include_preview_base64`, `include_schema_summary`, `include_references`. |
-| `POST /api/ai/exchange/import` | Imports `spec`, `patch`, or `raw_text` (extracts JSON even from Markdown responses). Supports `assistant_name`, `stop_at_stage` (`1..4`), `validate_only`, `render_preview`, `include_preview_base64`, `complete_pending_task`, `task_status`, `notes`, `critic_review`. |
+| `POST /api/ai/exchange/import` | Imports `spec`, `patch`, or `raw_text` (extracts JSON even from Markdown responses). Supports `assistant_name`, `stop_at_stage` (`1..4`), `validate_only`, `render_preview`, `include_preview_base64`, `complete_pending_task`, `task_status`, `notes`, `critic_review`, and `strict` (`true` by default on exchange import). |
+| `POST /api/import_subscription_json` | Parses raw or Markdown-fenced `BionicSpec` JSON (`json_text`). **Backwards-compatibility note:** defaults to `strict=false` so legacy `.biotop.json` imports still load with warnings; automated clients and bots should pass `strict=true` to reject invalid specs with `HTTP 422`. |
+| `POST /api/ai/refine_model` | Targeted refinement (`refine_prompt`, `base_version_id`, `manual_overrides`, `strict`, `stop_at_stage`). `manual_overrides` accepts flat and nested paths (e.g. `bionic.scale_model_mode`, `optimizer.symmetry`), returning `applied_manual_overrides`, `ignored_manual_overrides` (`HTTP 422` when `strict=true`), and `diff` with `stroke_changes` and `zone_changes`. |
+| `POST /api/architectural/tree_support` | Synthesizes a 3D graphic-statics equilibrium arboreal support `BionicSpec` + statics audit (`flat_top_roof`, `surface_pressure_kpa`, `scale_model_mode`). |
+| `GET/POST /api/plate_stress_map` | Generates/returns a top-down Von Mises plate stress map PNG/JSON grid and optionally punches low-stress skylights (`cut_skylights`, `stress_threshold_mpa`, `max_area_pct`, `recalculate`). |
+| `GET /api/download/skeleton_json` | Exports the `biotopo.skeleton.v1` JSON curve/node graph (`latest_skeleton.json`) with sampled curves and clustered nodes. |
 | `POST /api/ai/exchange/task` | Enqueues a task in the shared AI inbox (`target_assistant`: `"openclaw"`, `"antigravity"`, `"any"`, etc.). |
 | `GET /api/ai/exchange/task` | Reads the active task (`?claim=true&assistant=openclaw` marks it `in_progress`). |
 | `POST /api/ai/exchange/task/complete` | Marks the active inbox task complete (with optional `critic_review` and `assistant_name`). |

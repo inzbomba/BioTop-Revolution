@@ -669,6 +669,7 @@ SHELL_HDT_C: Dict[str, float] = {
     "concrete": 300.0,
     "reinforced_concrete": 300.0,
     "geopolymer": 300.0,
+    "gypsum": 120.0,
 }
 
 
@@ -762,7 +763,7 @@ def _resolve_core_fill_material_props(core_mat_id: str) -> Optional[Dict[str, An
             "id": cm.id,
             "name": cm.name,
             "E_mpa": float(cm.E_mpa),
-            "yield_mpa": float(cm.allowable_mpa),
+            "yield_mpa": float(cm.yield_mpa),
             "density_kg_m3": float(cm.density_kg_m3),
             "nu": float(cm.nu),
             "cost_per_kg_pln": float(cm.cost_per_kg_pln),
@@ -785,8 +786,20 @@ def _resolve_core_fill_material_props(core_mat_id: str) -> Optional[Dict[str, An
     return None
 
 
+def _has_no_internal_cavities(spec: "BionicSpec") -> bool:
+    """Return True when spec configures a monolithic solid without internal cavities."""
+    internal_core_mode = str(getattr(spec.bionic, "internal_core_mode", "auto") or "auto").strip().lower()
+    design_scope = getattr(spec.bionic, "design_scope", "conceptual")
+    print_structure_mode = getattr(spec.bionic, "print_structure_mode", "auto")
+    return internal_core_mode == "monolithic_solid" or (
+        design_scope == "print_3d" and print_structure_mode == "solid_slicer"
+    )
+
+
 def _compute_composite_skin_core_effective(spec: "BionicSpec", base_mat: Material) -> Optional[Material]:
     """Compute effective sandwich Material for Skin+Core composite (core_fill_material != 'same')."""
+    if _has_no_internal_cavities(spec):
+        return None
     core_mat_id = str(getattr(spec.bionic, "core_fill_material", "same") or "same").strip().lower()
     core_props = _resolve_core_fill_material_props(core_mat_id)
     if core_props is None:
@@ -808,8 +821,25 @@ def _compute_composite_skin_core_effective(spec: "BionicSpec", base_mat: Materia
     w_skin = max(0.22, min(0.55, 0.32 + 0.02 * (cortical - 1.8) - 0.12 * exp_val))
     w_core = 1.0 - w_skin
 
-    E_blend = base_mat.E_mpa * (0.82 * (1.0 - (w_core ** 2.2)) + 0.18 * w_skin) + core_E * w_core
-    yield_blend = w_skin * base_mat.allowable_mpa + w_core * core_yield
+    E_voigt = w_skin * base_mat.E_mpa + w_core * core_E
+    if abs(core_E - base_mat.E_mpa) < 1e-6:
+        E_blend = float(base_mat.E_mpa)
+    else:
+        d_hs = core_E * w_skin + base_mat.E_mpa * (1.0 + w_core)
+        E_hs = base_mat.E_mpa * (base_mat.E_mpa * w_skin + core_E * (1.0 + w_core)) / max(d_hs, 1e-6)
+        if core_E <= base_mat.E_mpa:
+            E_cand = max(E_hs, w_skin * base_mat.E_mpa + 0.85 * w_core * core_E)
+        else:
+            E_cand = E_hs
+        E_blend = min(E_cand, E_voigt)
+
+    if core_yield >= base_mat.yield_mpa:
+        yield_blend = base_mat.yield_mpa * (1.0 + 0.12 * w_core)
+    else:
+        yield_blend = max(
+            base_mat.yield_mpa * (0.72 + 0.28 * w_skin),
+            w_skin * base_mat.yield_mpa + w_core * core_yield,
+        )
     rho_blend = w_skin * base_mat.density_kg_m3 + w_core * core_rho
     nu_blend = w_skin * base_mat.nu + w_core * core_nu
     reinf_tag = f" + włókna {int(round(foam_fiber * 100))}%" if foam_fiber > 0.01 else ""
@@ -822,7 +852,8 @@ def _compute_composite_skin_core_effective(spec: "BionicSpec", base_mat: Materia
         nu=float(min(0.49, max(0.1, nu_blend))),
         density_kg_m3=max(50.0, round(rho_blend, 1)),
         yield_mpa=max(0.2, round(yield_blend, 2)),
-        z_strength_factor=min(0.95, max(base_mat.z_strength_factor, 0.85)),
+        compressive_strength_ratio=base_mat.compressive_strength_ratio,
+        z_strength_factor=base_mat.z_strength_factor,
         min_feature_mm=base_mat.min_feature_mm,
         max_overhang_deg=base_mat.max_overhang_deg,
         cost_per_kg_pln=round(w_skin * base_mat.cost_per_kg_pln + w_core * core_cost, 2),
@@ -846,7 +877,7 @@ def get_effective_structural_material(spec: "BionicSpec") -> Material:
             w_shell = 0.18
             w_core = 0.82
             E_blend = w_shell * shell_mat.E_mpa + w_core * float(comp["E_mpa"])
-            yield_blend = w_shell * shell_mat.allowable_mpa + w_core * float(comp["yield_mpa"])
+            yield_blend = w_shell * shell_mat.yield_mpa + w_core * float(comp["yield_mpa"])
             rho_blend = w_shell * shell_mat.density_kg_m3 + w_core * float(comp["density_kg_m3"])
             nu_blend = w_shell * shell_mat.nu + w_core * float(comp["nu"])
         else:
@@ -921,7 +952,7 @@ def describe_effective_fem_material(spec: "BionicSpec") -> Dict[str, Any]:
 
     core_mat_id = str(getattr(spec.bionic, "core_fill_material", "same") or "same").strip().lower()
     core_props = _resolve_core_fill_material_props(core_mat_id)
-    if core_props is not None:
+    if core_props is not None and not _has_no_internal_cavities(spec):
         foam_fiber = max(0.0, min(1.0, float(getattr(spec.bionic, "foam_fiber_reinforcement", 0.0) or 0.0)))
         reinf_label = f"Włókna CF/GF/CNT {int(round(foam_fiber * 100))}%" if foam_fiber > 0.01 else ""
         parts = [base_mat.name, str(core_props["name"])]
@@ -1002,6 +1033,25 @@ def compute_recommended_wall_mm(
     return round(float(rec_wall), 2), round(float(peak_kpa), 2)
 
 
+def resolve_flow_safe_formwork_ports(fw: Any) -> Tuple[float, float, bool, Optional[str]]:
+    """Resolve effective pour/vent diameters, widening automatically when rheology requires."""
+    from biotopo.models import resolve_effective_pour_port_mm
+
+    comp = compute_composite_fill_properties(fw.fill_material, fw.reinforcement, fw.reinforcement_pct)
+    eff_pour = float(resolve_effective_pour_port_mm(fw))
+    eff_vent = float(getattr(fw, "vent_hole_mm", 4.0))
+    flow_ok = eff_pour >= float(comp["recommended_pour_mm"]) * 0.78
+    if not flow_ok and bool(getattr(fw, "auto_adjust_ports_for_flow", True)):
+        eff_pour = max(eff_pour, float(comp["recommended_pour_mm"]))
+        eff_vent = max(eff_vent, float(comp["recommended_vent_mm"]))
+        note = (
+            f"Automatycznie powiększono wlew do Ø{eff_pour:.1f} mm "
+            f"i odpowietrzenia do Ø{eff_vent:.1f} mm dla lepkości materiału."
+        )
+        return (round(eff_pour, 1), round(eff_vent, 1), True, note)
+    return (round(eff_pour, 1), round(eff_vent, 1), flow_ok, None)
+
+
 def compute_formwork_engineering_report(
     spec: "BionicSpec",
     shell_volume_mm3: float,
@@ -1015,6 +1065,8 @@ def compute_formwork_engineering_report(
     mold_zip_available: bool = False,
     min_cavity_span_mm: Optional[float] = None,
     extra_warnings: Optional[List[str]] = None,
+    extra_report_fields: Optional[Dict[str, Any]] = None,
+    undercut_report: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build complete casting, dosing, pressure, thermal, and cost report for BioTopo UI & API."""
     fw = spec.bionic.formwork
@@ -1039,15 +1091,16 @@ def compute_formwork_engineering_report(
     reinf_cost = (reinf_mass_g / 1000.0) * reinf.cost_per_kg_pln
     total_cost = shell_cost + matrix_cost + reinf_cost
 
-    from biotopo.models import resolve_effective_pour_port_mm
-
-    eff_pour_port_mm = resolve_effective_pour_port_mm(fw)
+    eff_pour_port_mm, eff_vent_hole_mm, flowability_ok, port_adjustment_note = resolve_flow_safe_formwork_ports(fw)
+    ports_auto_adjusted = port_adjustment_note is not None
+    export_blocked_by_flowability = (not flowability_ok) and (not bool(getattr(fw, "auto_adjust_ports_for_flow", True)))
     shell_hdt_c = float(SHELL_HDT_C.get(shell_mat.id, 65.0))
     thermal_ok = fill.exotherm_c <= shell_hdt_c + 5.0
     wall_pressure_ok = float(effective_wall_mm) >= rec_wall_mm * 0.88
-    flowability_ok = float(eff_pour_port_mm) >= float(comp["recommended_pour_mm"]) * 0.78
 
     warnings_list: List[str] = list(extra_warnings or [])
+    if port_adjustment_note:
+        warnings_list.append(port_adjustment_note)
     if not comp["compatibility_ok"]:
         warnings_list.append(comp["compatibility_note"])
     if not thermal_ok:
@@ -1103,7 +1156,7 @@ def compute_formwork_engineering_report(
         )
     elif fill.family == "foam":
         steps.append(
-            f"4. Wstrzyknij szybko wymieszaną pianę PU przez port Ø{eff_pour_port_mm:.0f} mm — nadmiar wypłynie odpowietrznikami (Ø{fw.vent_hole_mm:.1f} mm)."
+            f"4. Wstrzyknij szybko wymieszaną pianę PU przez port Ø{eff_pour_port_mm:.0f} mm — nadmiar wypłynie odpowietrznikami (Ø{eff_vent_hole_mm:.1f} mm)."
         )
     else:
         steps.append(
@@ -1117,7 +1170,7 @@ def compute_formwork_engineering_report(
     else:
         steps.append(f"5. Pozostaw do pełnego utwardzenia ({fill.cure_hours:.0f} h) — skorupa tworzy zintegrowaną warstwę ochronną.")
 
-    return {
+    report: Dict[str, Any] = {
         "enabled": True,
         "mode": fw.mode,
         "fill_id": fill.id,
@@ -1148,6 +1201,10 @@ def compute_formwork_engineering_report(
         "shell_hdt_c": shell_hdt_c,
         "thermal_ok": thermal_ok,
         "flowability_ok": flowability_ok,
+        "effective_pour_port_mm": eff_pour_port_mm,
+        "effective_vent_hole_mm": eff_vent_hole_mm,
+        "ports_auto_adjusted": ports_auto_adjusted,
+        "export_blocked_by_flowability": export_blocked_by_flowability,
         "pour_ports_count": int(pour_ports_count),
         "vents_count": int(vents_count),
         "rebar_channels_count": int(rebar_channels_count),
@@ -1156,3 +1213,8 @@ def compute_formwork_engineering_report(
         "warnings": warnings_list,
         "casting_steps": steps,
     }
+    if undercut_report is not None:
+        report["undercut_report"] = undercut_report
+    if extra_report_fields:
+        report.update(extra_report_fields)
+    return report

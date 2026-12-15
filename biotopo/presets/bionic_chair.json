@@ -1,5 +1,5 @@
 {
-  "project_name": "Domino_Krzeslo_Bionik_Max",
+  "project_name": "Krzeslo_Bionik_Max",
   "description": "Krzesło bioniczne i ergonomiczne w pełnej skali: muszla siedziska z wodospadem i niecką, liść oparcia z podparciem lędźwi, cztery drzewa-podpory (pień → konary → gałęzie), tylne pnie przechodzą w łodygi oparcia o przekroju korzenia przyporowego, żyłkowanie liścia od spodu siedziska i na rewersie oparcia, ażury w strefach niskich naprężeń. Jedna bryła, bez podziału pod stół. Obciążenia (EN 1728 w uproszczeniu): 1300 N siedzisko, 560 N oparcie, bujanie, 300 N bok + 500 N.",
   "bounding_box_mm": [
     520.0,
@@ -191,7 +191,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.14,
       "flatten_y": 0.9301,
       "mode_hint": null
     },
@@ -237,7 +237,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.14,
       "flatten_y": 0.9301,
       "mode_hint": null
     },
@@ -283,7 +283,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.14,
       "flatten_y": 0.9301,
       "mode_hint": null
     },
@@ -329,7 +329,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.14,
       "flatten_y": 0.9301,
       "mode_hint": null
     },
@@ -375,7 +375,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.14,
       "flatten_y": 0.9301,
       "mode_hint": null
     },
@@ -421,7 +421,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.14,
       "flatten_y": 0.9301,
       "mode_hint": null
     },
@@ -467,7 +467,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.14,
       "flatten_y": 0.9301,
       "mode_hint": null
     },
@@ -513,7 +513,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.14,
       "flatten_y": 0.9301,
       "mode_hint": null
     },
@@ -559,7 +559,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.14,
       "flatten_y": 0.9301,
       "mode_hint": null
     },
@@ -605,7 +605,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.14,
       "flatten_y": 0.9301,
       "mode_hint": null
     },
@@ -651,7 +651,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.14,
       "flatten_y": 0.9301,
       "mode_hint": null
     },
@@ -697,7 +697,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.14,
       "flatten_y": 0.9301,
       "mode_hint": null
     },
@@ -743,7 +743,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.14,
       "flatten_y": 0.9301,
       "mode_hint": null
     },
@@ -789,7 +789,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.14,
       "flatten_y": 0.9301,
       "mode_hint": null
     },
@@ -835,7 +835,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.14,
       "flatten_y": 0.9301,
       "mode_hint": null
     },
@@ -881,7 +881,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.14,
       "flatten_y": 0.9301,
       "mode_hint": null
     },
@@ -927,7 +927,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.14,
       "flatten_y": 0.9301,
       "mode_hint": null
     },
@@ -973,7 +973,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.148,
       "flatten_y": 0.9571,
       "mode_hint": null
     },
@@ -1019,7 +1019,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.148,
       "flatten_y": 0.9571,
       "mode_hint": null
     },
@@ -1065,7 +1065,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.148,
       "flatten_y": 0.9571,
       "mode_hint": null
     },
@@ -1111,7 +1111,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.148,
       "flatten_y": 0.9571,
       "mode_hint": null
     },
@@ -1157,7 +1157,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.148,
       "flatten_y": 0.9571,
       "mode_hint": null
     },
@@ -1203,7 +1203,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.148,
       "flatten_y": 0.9571,
       "mode_hint": null
     },
@@ -1249,7 +1249,7 @@
       ],
       "radius_start": 20.0,
       "radius_end": 20.0,
-      "flatten_z": 0.125,
+      "flatten_z": 0.148,
       "flatten_y": 0.9571,
       "mode_hint": null
     },
@@ -1273,8 +1273,8 @@
           -260.0
         ]
       ],
-      "radius_start": 10.0,
-      "radius_end": 14.63,
+      "radius_start": 12.2,
+      "radius_end": 16.0,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1294,8 +1294,8 @@
           -372.37
         ]
       ],
-      "radius_start": 10.64,
-      "radius_end": 8.44,
+      "radius_start": 13.5,
+      "radius_end": 11.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1315,8 +1315,8 @@
           -372.18
         ]
       ],
-      "radius_start": 12.12,
-      "radius_end": 8.97,
+      "radius_start": 13.2,
+      "radius_end": 11.0,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1336,8 +1336,8 @@
           -193.57
         ]
       ],
-      "radius_start": 5.52,
-      "radius_end": 5.5,
+      "radius_start": 6.8,
+      "radius_end": 6.5,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1357,8 +1357,8 @@
           -196.14
         ]
       ],
-      "radius_start": 6.79,
-      "radius_end": 5.5,
+      "radius_start": 7.8,
+      "radius_end": 6.5,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1378,8 +1378,8 @@
           -194.3
         ]
       ],
-      "radius_start": 6.79,
-      "radius_end": 5.5,
+      "radius_start": 7.8,
+      "radius_end": 6.5,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1404,8 +1404,8 @@
           -125.0
         ]
       ],
-      "radius_start": 13.08,
-      "radius_end": 10.67,
+      "radius_start": 13.5,
+      "radius_end": 11.2,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1430,8 +1430,8 @@
           -24.1
         ]
       ],
-      "radius_start": 6.81,
-      "radius_end": 7.22,
+      "radius_start": 9.6,
+      "radius_end": 9.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1456,8 +1456,8 @@
           -13.05
         ]
       ],
-      "radius_start": 6.5,
-      "radius_end": 6.5,
+      "radius_start": 9.2,
+      "radius_end": 9.2,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1477,8 +1477,8 @@
           -69.34
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 8.0,
+      "radius_end": 7.5,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1503,8 +1503,8 @@
           -128.0
         ]
       ],
-      "radius_start": 9.27,
-      "radius_end": 12.22,
+      "radius_start": 11.0,
+      "radius_end": 13.5,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1529,8 +1529,8 @@
           -5.67
         ]
       ],
-      "radius_start": 11.26,
-      "radius_end": 9.34,
+      "radius_start": 12.0,
+      "radius_end": 10.2,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1555,8 +1555,8 @@
           -7.77
         ]
       ],
-      "radius_start": 7.55,
-      "radius_end": 6.5,
+      "radius_start": 10.0,
+      "radius_end": 8.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1576,8 +1576,8 @@
           -69.1
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.8,
+      "radius_end": 6.5,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1602,8 +1602,8 @@
           -134.0
         ]
       ],
-      "radius_start": 9.48,
-      "radius_end": 8.61,
+      "radius_start": 11.4,
+      "radius_end": 10.5,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1628,8 +1628,8 @@
           -16.02
         ]
       ],
-      "radius_start": 7.79,
-      "radius_end": 7.79,
+      "radius_start": 10.0,
+      "radius_end": 10.0,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1654,8 +1654,8 @@
           -17.12
         ]
       ],
-      "radius_start": 7.79,
-      "radius_end": 7.79,
+      "radius_start": 10.0,
+      "radius_end": 10.0,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1675,8 +1675,8 @@
           -83.46
         ]
       ],
-      "radius_start": 6.23,
-      "radius_end": 5.5,
+      "radius_start": 7.8,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1701,8 +1701,8 @@
           -215.0
         ]
       ],
-      "radius_start": 10.0,
-      "radius_end": 15.36,
+      "radius_start": 12.2,
+      "radius_end": 16.5,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1727,8 +1727,8 @@
           -120.0
         ]
       ],
-      "radius_start": 9.0,
-      "radius_end": 9.9,
+      "radius_start": 11.0,
+      "radius_end": 11.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1753,8 +1753,8 @@
           -8.45
         ]
       ],
-      "radius_start": 6.5,
-      "radius_end": 9.28,
+      "radius_start": 9.4,
+      "radius_end": 11.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1779,8 +1779,8 @@
           -19.26
         ]
       ],
-      "radius_start": 8.07,
-      "radius_end": 8.36,
+      "radius_start": 10.2,
+      "radius_end": 10.6,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1805,8 +1805,8 @@
           -12.66
         ]
       ],
-      "radius_start": 6.5,
-      "radius_end": 6.5,
+      "radius_start": 8.4,
+      "radius_end": 8.4,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1831,8 +1831,8 @@
           -118.0
         ]
       ],
-      "radius_start": 8.71,
-      "radius_end": 8.5,
+      "radius_start": 10.2,
+      "radius_end": 10.0,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1857,8 +1857,8 @@
           -18.37
         ]
       ],
-      "radius_start": 7.79,
-      "radius_end": 7.79,
+      "radius_start": 9.6,
+      "radius_end": 9.6,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1883,8 +1883,8 @@
           -21.82
         ]
       ],
-      "radius_start": 7.79,
-      "radius_end": 7.79,
+      "radius_start": 9.6,
+      "radius_end": 9.6,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1904,8 +1904,8 @@
           -74.93
         ]
       ],
-      "radius_start": 6.23,
-      "radius_end": 5.5,
+      "radius_start": 7.8,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1925,8 +1925,8 @@
           -159.58
         ]
       ],
-      "radius_start": 7.38,
-      "radius_end": 5.5,
+      "radius_start": 8.6,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1946,8 +1946,8 @@
           -82.77
         ]
       ],
-      "radius_start": 5.92,
-      "radius_end": 5.5,
+      "radius_start": 7.5,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1967,8 +1967,8 @@
           -150.03
         ]
       ],
-      "radius_start": 6.0,
-      "radius_end": 5.5,
+      "radius_start": 7.5,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -1993,8 +1993,8 @@
           5.44
         ]
       ],
-      "radius_start": 11.4,
-      "radius_end": 16.2,
+      "radius_start": 12.8,
+      "radius_end": 17.5,
       "flatten_z": 1.0,
       "flatten_y": 1.7,
       "mode_hint": null
@@ -2024,8 +2024,8 @@
           290.0
         ]
       ],
-      "radius_start": 14.4,
-      "radius_end": 10.0,
+      "radius_start": 16.2,
+      "radius_end": 12.0,
       "flatten_z": 1.0,
       "flatten_y": 2.5,
       "mode_hint": null
@@ -2050,8 +2050,8 @@
           382.79
         ]
       ],
-      "radius_start": 9.2,
-      "radius_end": 7.5,
+      "radius_start": 11.0,
+      "radius_end": 9.2,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2076,8 +2076,8 @@
           218.0
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 7.8,
+      "radius_end": 7.8,
       "flatten_z": 1.0,
       "flatten_y": 1.3,
       "mode_hint": null
@@ -2102,8 +2102,8 @@
           292.0
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 7.8,
+      "radius_end": 7.8,
       "flatten_z": 1.0,
       "flatten_y": 1.3,
       "mode_hint": null
@@ -2143,8 +2143,8 @@
           333.0
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 6.12,
+      "radius_start": 7.8,
+      "radius_end": 8.5,
       "flatten_z": 1.0,
       "flatten_y": 1.3,
       "mode_hint": null
@@ -2164,8 +2164,8 @@
           381.51
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2185,8 +2185,8 @@
           368.13
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2206,8 +2206,8 @@
           368.13
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2227,8 +2227,8 @@
           152.8
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2248,8 +2248,8 @@
           241.17
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2269,8 +2269,8 @@
           221.31
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2290,8 +2290,8 @@
           221.31
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2311,8 +2311,8 @@
           302.73
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2332,8 +2332,8 @@
           278.07
         ]
       ],
-      "radius_start": 6.69,
-      "radius_end": 6.69,
+      "radius_start": 8.46,
+      "radius_end": 8.46,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2353,8 +2353,8 @@
           302.73
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2374,8 +2374,8 @@
           241.17
         ]
       ],
-      "radius_start": 5.56,
-      "radius_end": 5.56,
+      "radius_start": 7.04,
+      "radius_end": 7.04,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2395,8 +2395,8 @@
           278.07
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2416,8 +2416,8 @@
           343.08
         ]
       ],
-      "radius_start": 5.55,
-      "radius_end": 5.55,
+      "radius_start": 7.02,
+      "radius_end": 7.02,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2437,8 +2437,8 @@
           281.82
         ]
       ],
-      "radius_start": 6.15,
-      "radius_end": 6.96,
+      "radius_start": 7.78,
+      "radius_end": 8.81,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2458,8 +2458,8 @@
           351.33
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2479,8 +2479,8 @@
           341.44
         ]
       ],
-      "radius_start": 6.03,
-      "radius_end": 6.24,
+      "radius_start": 7.63,
+      "radius_end": 7.89,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2500,8 +2500,8 @@
           341.44
         ]
       ],
-      "radius_start": 6.81,
-      "radius_end": 6.41,
+      "radius_start": 8.61,
+      "radius_end": 8.12,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2521,8 +2521,8 @@
           343.08
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2542,8 +2542,8 @@
           307.96
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2563,8 +2563,8 @@
           253.72
         ]
       ],
-      "radius_start": 6.38,
-      "radius_end": 7.34,
+      "radius_start": 8.07,
+      "radius_end": 9.28,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2584,8 +2584,8 @@
           351.33
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2605,8 +2605,8 @@
           341.44
         ]
       ],
-      "radius_start": 5.67,
-      "radius_end": 5.67,
+      "radius_start": 7.17,
+      "radius_end": 7.17,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2626,8 +2626,8 @@
           372.14
         ]
       ],
-      "radius_start": 5.83,
-      "radius_end": 5.97,
+      "radius_start": 7.37,
+      "radius_end": 7.55,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2647,8 +2647,8 @@
           162.59
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2668,8 +2668,8 @@
           202.96
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2689,8 +2689,8 @@
           205.27
         ]
       ],
-      "radius_start": 6.54,
-      "radius_end": 6.54,
+      "radius_start": 8.27,
+      "radius_end": 8.27,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2710,8 +2710,8 @@
           181.87
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2731,8 +2731,8 @@
           202.96
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2752,8 +2752,8 @@
           157.96
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -2793,8 +2793,8 @@
           -0.25
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.8,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -2819,8 +2819,8 @@
           -5.35
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.8,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -2845,8 +2845,8 @@
           -2.13
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.8,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -2871,8 +2871,8 @@
           -14.73
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.8,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -2897,8 +2897,8 @@
           -260.0
         ]
       ],
-      "radius_start": 10.0,
-      "radius_end": 14.63,
+      "radius_start": 12.2,
+      "radius_end": 16.0,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -2918,8 +2918,8 @@
           -372.37
         ]
       ],
-      "radius_start": 10.64,
-      "radius_end": 8.44,
+      "radius_start": 13.5,
+      "radius_end": 11.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -2939,8 +2939,8 @@
           -372.18
         ]
       ],
-      "radius_start": 12.12,
-      "radius_end": 8.97,
+      "radius_start": 13.2,
+      "radius_end": 11.0,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -2960,8 +2960,8 @@
           -193.57
         ]
       ],
-      "radius_start": 5.52,
-      "radius_end": 5.5,
+      "radius_start": 6.8,
+      "radius_end": 6.5,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -2981,8 +2981,8 @@
           -196.14
         ]
       ],
-      "radius_start": 6.79,
-      "radius_end": 5.5,
+      "radius_start": 7.8,
+      "radius_end": 6.5,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3002,8 +3002,8 @@
           -194.3
         ]
       ],
-      "radius_start": 6.79,
-      "radius_end": 5.5,
+      "radius_start": 7.8,
+      "radius_end": 6.5,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3028,8 +3028,8 @@
           -125.0
         ]
       ],
-      "radius_start": 13.08,
-      "radius_end": 10.67,
+      "radius_start": 13.5,
+      "radius_end": 11.2,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3054,8 +3054,8 @@
           -24.1
         ]
       ],
-      "radius_start": 6.81,
-      "radius_end": 7.22,
+      "radius_start": 9.6,
+      "radius_end": 9.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3080,8 +3080,8 @@
           -13.05
         ]
       ],
-      "radius_start": 6.5,
-      "radius_end": 6.5,
+      "radius_start": 9.2,
+      "radius_end": 9.2,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3101,8 +3101,8 @@
           -69.34
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 8.0,
+      "radius_end": 7.5,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3127,8 +3127,8 @@
           -128.0
         ]
       ],
-      "radius_start": 9.27,
-      "radius_end": 12.22,
+      "radius_start": 11.0,
+      "radius_end": 13.5,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3153,8 +3153,8 @@
           -5.67
         ]
       ],
-      "radius_start": 11.26,
-      "radius_end": 9.34,
+      "radius_start": 12.0,
+      "radius_end": 10.2,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3179,8 +3179,8 @@
           -7.77
         ]
       ],
-      "radius_start": 7.55,
-      "radius_end": 6.5,
+      "radius_start": 10.0,
+      "radius_end": 8.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3200,8 +3200,8 @@
           -69.1
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.8,
+      "radius_end": 6.5,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3226,8 +3226,8 @@
           -134.0
         ]
       ],
-      "radius_start": 9.48,
-      "radius_end": 8.61,
+      "radius_start": 11.4,
+      "radius_end": 10.5,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3252,8 +3252,8 @@
           -16.02
         ]
       ],
-      "radius_start": 7.79,
-      "radius_end": 7.79,
+      "radius_start": 10.0,
+      "radius_end": 10.0,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3278,8 +3278,8 @@
           -17.12
         ]
       ],
-      "radius_start": 7.79,
-      "radius_end": 7.79,
+      "radius_start": 10.0,
+      "radius_end": 10.0,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3299,8 +3299,8 @@
           -83.46
         ]
       ],
-      "radius_start": 6.23,
-      "radius_end": 5.5,
+      "radius_start": 7.8,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3325,8 +3325,8 @@
           -215.0
         ]
       ],
-      "radius_start": 10.0,
-      "radius_end": 15.36,
+      "radius_start": 12.2,
+      "radius_end": 16.5,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3351,8 +3351,8 @@
           -120.0
         ]
       ],
-      "radius_start": 9.0,
-      "radius_end": 9.9,
+      "radius_start": 11.0,
+      "radius_end": 11.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3377,8 +3377,8 @@
           -8.45
         ]
       ],
-      "radius_start": 6.5,
-      "radius_end": 9.28,
+      "radius_start": 9.4,
+      "radius_end": 11.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3403,8 +3403,8 @@
           -19.26
         ]
       ],
-      "radius_start": 8.07,
-      "radius_end": 8.36,
+      "radius_start": 10.2,
+      "radius_end": 10.6,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3429,8 +3429,8 @@
           -12.66
         ]
       ],
-      "radius_start": 6.5,
-      "radius_end": 6.5,
+      "radius_start": 8.4,
+      "radius_end": 8.4,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3455,8 +3455,8 @@
           -118.0
         ]
       ],
-      "radius_start": 8.71,
-      "radius_end": 8.5,
+      "radius_start": 10.2,
+      "radius_end": 10.0,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3481,8 +3481,8 @@
           -18.37
         ]
       ],
-      "radius_start": 7.79,
-      "radius_end": 7.79,
+      "radius_start": 9.6,
+      "radius_end": 9.6,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3507,8 +3507,8 @@
           -21.82
         ]
       ],
-      "radius_start": 7.79,
-      "radius_end": 7.79,
+      "radius_start": 9.6,
+      "radius_end": 9.6,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3528,8 +3528,8 @@
           -74.93
         ]
       ],
-      "radius_start": 6.23,
-      "radius_end": 5.5,
+      "radius_start": 7.8,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3549,8 +3549,8 @@
           -159.58
         ]
       ],
-      "radius_start": 7.38,
-      "radius_end": 5.5,
+      "radius_start": 8.6,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3570,8 +3570,8 @@
           -82.77
         ]
       ],
-      "radius_start": 5.92,
-      "radius_end": 5.5,
+      "radius_start": 7.5,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3591,8 +3591,8 @@
           -150.03
         ]
       ],
-      "radius_start": 6.0,
-      "radius_end": 5.5,
+      "radius_start": 7.5,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -3617,8 +3617,8 @@
           5.44
         ]
       ],
-      "radius_start": 11.4,
-      "radius_end": 16.2,
+      "radius_start": 12.8,
+      "radius_end": 17.5,
       "flatten_z": 1.0,
       "flatten_y": 1.7,
       "mode_hint": null
@@ -3648,8 +3648,8 @@
           290.0
         ]
       ],
-      "radius_start": 14.4,
-      "radius_end": 10.0,
+      "radius_start": 16.2,
+      "radius_end": 12.0,
       "flatten_z": 1.0,
       "flatten_y": 2.5,
       "mode_hint": null
@@ -3674,8 +3674,8 @@
           382.79
         ]
       ],
-      "radius_start": 9.2,
-      "radius_end": 7.5,
+      "radius_start": 11.0,
+      "radius_end": 9.2,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -3700,8 +3700,8 @@
           218.0
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 7.8,
+      "radius_end": 7.8,
       "flatten_z": 1.0,
       "flatten_y": 1.3,
       "mode_hint": null
@@ -3726,8 +3726,8 @@
           292.0
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 7.8,
+      "radius_end": 7.8,
       "flatten_z": 1.0,
       "flatten_y": 1.3,
       "mode_hint": null
@@ -3767,8 +3767,8 @@
           333.0
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 6.12,
+      "radius_start": 7.8,
+      "radius_end": 8.5,
       "flatten_z": 1.0,
       "flatten_y": 1.3,
       "mode_hint": null
@@ -3788,8 +3788,8 @@
           381.51
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -3809,8 +3809,8 @@
           368.13
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -3830,8 +3830,8 @@
           368.13
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -3851,8 +3851,8 @@
           152.8
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -3872,8 +3872,8 @@
           241.17
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -3893,8 +3893,8 @@
           221.31
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -3914,8 +3914,8 @@
           221.31
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -3935,8 +3935,8 @@
           302.73
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -3956,8 +3956,8 @@
           278.07
         ]
       ],
-      "radius_start": 6.69,
-      "radius_end": 6.69,
+      "radius_start": 8.46,
+      "radius_end": 8.46,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -3977,8 +3977,8 @@
           302.73
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -3998,8 +3998,8 @@
           241.17
         ]
       ],
-      "radius_start": 5.56,
-      "radius_end": 5.56,
+      "radius_start": 7.04,
+      "radius_end": 7.04,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4019,8 +4019,8 @@
           278.07
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4040,8 +4040,8 @@
           343.08
         ]
       ],
-      "radius_start": 5.55,
-      "radius_end": 5.55,
+      "radius_start": 7.02,
+      "radius_end": 7.02,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4061,8 +4061,8 @@
           281.82
         ]
       ],
-      "radius_start": 6.15,
-      "radius_end": 6.96,
+      "radius_start": 7.78,
+      "radius_end": 8.81,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4082,8 +4082,8 @@
           351.33
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4103,8 +4103,8 @@
           341.44
         ]
       ],
-      "radius_start": 6.03,
-      "radius_end": 6.24,
+      "radius_start": 7.63,
+      "radius_end": 7.89,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4124,8 +4124,8 @@
           341.44
         ]
       ],
-      "radius_start": 6.81,
-      "radius_end": 6.41,
+      "radius_start": 8.61,
+      "radius_end": 8.12,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4145,8 +4145,8 @@
           343.08
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4166,8 +4166,8 @@
           307.96
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4187,8 +4187,8 @@
           253.72
         ]
       ],
-      "radius_start": 6.38,
-      "radius_end": 7.34,
+      "radius_start": 8.07,
+      "radius_end": 9.28,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4208,8 +4208,8 @@
           351.33
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4229,8 +4229,8 @@
           341.44
         ]
       ],
-      "radius_start": 5.67,
-      "radius_end": 5.67,
+      "radius_start": 7.17,
+      "radius_end": 7.17,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4250,8 +4250,8 @@
           372.14
         ]
       ],
-      "radius_start": 5.83,
-      "radius_end": 5.97,
+      "radius_start": 7.37,
+      "radius_end": 7.55,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4271,8 +4271,8 @@
           162.59
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4292,8 +4292,8 @@
           202.96
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4313,8 +4313,8 @@
           205.27
         ]
       ],
-      "radius_start": 6.54,
-      "radius_end": 6.54,
+      "radius_start": 8.27,
+      "radius_end": 8.27,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4334,8 +4334,8 @@
           181.87
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4355,8 +4355,8 @@
           202.96
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4376,8 +4376,8 @@
           157.96
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.95,
+      "radius_end": 6.95,
       "flatten_z": 1.0,
       "flatten_y": 1.5,
       "mode_hint": null
@@ -4417,8 +4417,8 @@
           -0.25
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.8,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -4443,8 +4443,8 @@
           -5.35
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.8,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -4469,8 +4469,8 @@
           -2.13
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.8,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -4495,8 +4495,8 @@
           -14.73
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.8,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -4526,8 +4526,8 @@
           420.0
         ]
       ],
-      "radius_start": 9.8,
-      "radius_end": 5.5,
+      "radius_start": 11.5,
+      "radius_end": 7.8,
       "flatten_z": 1.0,
       "flatten_y": 1.3,
       "mode_hint": null
@@ -4562,8 +4562,8 @@
           190.84
         ]
       ],
-      "radius_start": 7.0,
-      "radius_end": 7.0,
+      "radius_start": 8.6,
+      "radius_end": 8.6,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -4598,8 +4598,8 @@
           382.79
         ]
       ],
-      "radius_start": 7.0,
-      "radius_end": 7.0,
+      "radius_start": 8.2,
+      "radius_end": 8.2,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -4639,8 +4639,8 @@
           -11.91
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 8.2,
+      "radius_end": 8.2,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -4675,8 +4675,8 @@
           -2.01
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.8,
+      "radius_end": 6.8,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -4706,8 +4706,8 @@
           114.0
         ]
       ],
-      "radius_start": 9.5,
-      "radius_end": 8.5,
+      "radius_start": 11.0,
+      "radius_end": 10.0,
       "flatten_z": 1.0,
       "flatten_y": 0.8,
       "mode_hint": null
@@ -4752,8 +4752,8 @@
           -10.72
         ]
       ],
-      "radius_start": 5.5,
-      "radius_end": 5.5,
+      "radius_start": 6.0,
+      "radius_end": 6.0,
       "flatten_z": 1.0,
       "flatten_y": 1.0,
       "mode_hint": null

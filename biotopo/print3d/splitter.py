@@ -666,6 +666,111 @@ def _split_piece_along_axis(
     return result, pins_added_total
 
 
+def _lay_part_flat_on_bed(piece_tm: trimesh.Trimesh) -> Tuple[trimesh.Trimesh, Dict[str, Any]]:
+    """Orient a split mesh piece so its largest planar facet cluster rests flat on z = 0."""
+    if piece_tm is None or len(piece_tm.faces) == 0 or len(piece_tm.vertices) == 0:
+        return piece_tm, {
+            "lay_flat_applied": False,
+            "bed_face_area_mm2": 0.0,
+            "tilt_corrected_deg": 0.0,
+        }
+
+    normals = np.asarray(piece_tm.face_normals, dtype=np.float64)
+    areas = np.asarray(piece_tm.area_faces, dtype=np.float64)
+    norms_len = np.linalg.norm(normals, axis=1)
+    valid = np.isfinite(areas) & (areas > 1e-8) & np.isfinite(norms_len) & (norms_len > 1e-6)
+    if not np.any(valid):
+        return piece_tm, {
+            "lay_flat_applied": False,
+            "bed_face_area_mm2": 0.0,
+            "tilt_corrected_deg": 0.0,
+        }
+
+    unit_normals = normals[valid] / norms_len[valid, None]
+    face_areas = areas[valid]
+
+    # Pre-group by finely quantized unit normals before ~3 deg (dot >= 0.9985) clustering
+    quant = np.round(unit_normals, 3)
+    _, inv = np.unique(quant, axis=0, return_inverse=True)
+    bin_area = np.bincount(inv, weights=face_areas)
+    bin_vec_sum = np.column_stack(
+        [np.bincount(inv, weights=unit_normals[:, d] * face_areas) for d in range(3)]
+    )
+    bin_norms = np.linalg.norm(bin_vec_sum, axis=1)
+    order = np.argsort(-bin_area)
+
+    clusters: List[Dict[str, Any]] = []
+    for idx in order:
+        if bin_norms[idx] <= 1e-8 or bin_area[idx] <= 0.0:
+            continue
+        bn = bin_vec_sum[idx] / bin_norms[idx]
+        ba = float(bin_area[idx])
+        matched = False
+        for cl in clusters:
+            if float(np.dot(bn, cl["normal"])) >= 0.9985:
+                cl["vec_sum"] = cl["vec_sum"] + bn * ba
+                vlen = float(np.linalg.norm(cl["vec_sum"]))
+                if vlen > 1e-8:
+                    cl["normal"] = cl["vec_sum"] / vlen
+                cl["area"] += ba
+                matched = True
+                break
+        if not matched:
+            clusters.append({"normal": bn.copy(), "vec_sum": bn * ba, "area": ba})
+
+    if not clusters:
+        return piece_tm, {
+            "lay_flat_applied": False,
+            "bed_face_area_mm2": 0.0,
+            "tilt_corrected_deg": 0.0,
+        }
+
+    max_area = max(cl["area"] for cl in clusters)
+    near_best = [cl for cl in clusters if cl["area"] >= max_area * 0.9999]
+    target_down = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+    best_cl = max(near_best, key=lambda cl: float(np.dot(cl["normal"], target_down)))
+
+    n_best = best_cl["normal"] / max(float(np.linalg.norm(best_cl["normal"])), 1e-12)
+    cos_theta = float(np.clip(np.dot(n_best, target_down), -1.0, 1.0))
+    tilt_deg = float(math.degrees(math.acos(cos_theta)))
+
+    rotated_tm = piece_tm.copy()
+    if tilt_deg > 0.05:
+        rot_mat = trimesh.geometry.align_vectors(n_best, target_down)
+        rotated_tm.apply_transform(rot_mat)
+
+    z_min = float(rotated_tm.bounds[0][2])
+    if abs(z_min) > 1e-6:
+        rotated_tm.apply_translation([0.0, 0.0, -z_min])
+
+    return rotated_tm, {
+        "lay_flat_applied": True,
+        "bed_face_area_mm2": round(float(best_cl["area"]), 2),
+        "tilt_corrected_deg": round(tilt_deg, 2),
+    }
+
+
+def _decompose_and_filter_slivers(
+    pieces: List[mf.Manifold],
+    source_man: mf.Manifold,
+) -> List[mf.Manifold]:
+    """Decompose disconnected islands and filter tiny clipped-strut slivers from porous/wavy cuts."""
+    total_mesh_vol = max(float(source_man.volume()), 1.0)
+    sliver_min_vol = max(25.0, min(800.0, 0.01 * total_mesh_vol))
+    final_manifolds: List[mf.Manifold] = []
+    for p in pieces:
+        valid_islands = [
+            island for island in p.decompose()
+            if not island.is_empty() and island.num_tri() >= 12 and float(island.volume()) >= 25.0
+        ]
+        kept_islands = [isl for isl in valid_islands if float(isl.volume()) >= sliver_min_vol]
+        if not kept_islands and valid_islands:
+            kept_islands = [max(valid_islands, key=lambda isl: float(isl.volume()))]
+        final_manifolds.extend(kept_islands)
+
+    return final_manifolds if final_manifolds else [source_man]
+
+
 def split_mesh_for_bed(
     mesh: trimesh.Trimesh,
     output_dir: Path,
@@ -681,15 +786,30 @@ def split_mesh_for_bed(
     stress_guided: bool = True,
     stress_mesh_path: Optional[Path] = None,
     vertex_stress: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+    custom_cut_axis: Optional[str] = None,
+    custom_cut_offset_mm: Optional[float] = None,
+    custom_cut_points: Optional[List[Tuple[float, float, float]]] = None,
+    auto_lay_flat: bool = True,
 ) -> Dict[str, Any]:
-    """Split an oversized watertight mesh into bed-compatible interlocking STL parts + ZIP bundle."""
+    """Split a watertight mesh into bed-compatible (or custom-cut) interlocking STL parts + ZIP bundle."""
     norm_style = _normalize_split_style(split_style)
     clearance = round(float(max(0.0, min(0.6, seam_clearance_mm))), 2)
     safe_proj = _safe_name(project_name)
+
+    has_custom_points = custom_cut_points is not None and len(custom_cut_points) == 3
+    custom_axis_idx: Optional[int] = None
+    if custom_cut_axis is not None:
+        axis_key = str(custom_cut_axis).strip().lower()
+        axis_map = {"x": 0, "y": 1, "z": 2}
+        if axis_key not in axis_map:
+            raise ValueError(f"Nieprawidłowa oś cięcia custom_cut_axis={custom_cut_axis!r}; dozwolone: 'x', 'y', 'z'.")
+        custom_axis_idx = axis_map[axis_key]
+    has_custom_cut = has_custom_points or (custom_axis_idx is not None)
+
     fit_info = analyze_bed_fit(mesh, bed_mm=bed_mm, margin_mm=margin_mm)
     cuts = fit_info.get("recommended_cuts", [1, 1, 1])
     total_needed = int(cuts[0]) * int(cuts[1]) * int(cuts[2])
-    if (not fit_info["fits_on_bed"]) and total_needed > max_parts:
+    if (not has_custom_cut) and (not fit_info["fits_on_bed"]) and total_needed > max_parts:
         return {
             "status": "too_many_parts",
             "error": (
@@ -726,7 +846,101 @@ def split_mesh_for_bed(
     )
     stress_guided_used = False
 
-    if fit_info["fits_on_bed"]:
+    if has_custom_points:
+        p0, p1, p2 = [np.asarray(pt, dtype=np.float64) for pt in custom_cut_points[:3]]
+        n_raw = np.cross(p1 - p0, p2 - p0)
+        n_len = float(np.linalg.norm(n_raw))
+        if n_len < 1e-8:
+            raise ValueError("Podane 3 punkty custom_cut_points są współliniowe — nie można wyznaczyć płaszczyzny cięcia.")
+        n = n_raw / n_len
+        d = float(np.dot(n, p0))
+
+        pins: List[mf.Manifold] = []
+        if add_dowel_pins:
+            try:
+                rot_align = trimesh.geometry.align_vectors(n, np.array([0.0, 0.0, 1.0]))
+                rot_inv = np.linalg.inv(rot_align)
+                man_aligned = man.transform(rot_align[:3, :])
+                aligned_pins = _find_dowel_pin_manifolds(
+                    man_aligned,
+                    axis_idx=2,
+                    cut_coord=d,
+                    pin_radius_mm=pin_radius_mm,
+                    pin_depth_mm=pin_depth_mm,
+                )
+                pins = [p.transform(rot_inv[:3, :]) for p in aligned_pins]
+            except Exception:
+                pins = []
+
+        if clearance > 0.01:
+            upper = man.trim_by_plane(n.tolist(), d + 0.5 * clearance)
+            lower = man.trim_by_plane((-n).tolist(), -(d - 0.5 * clearance))
+        else:
+            upper, lower = man.split_by_plane(n.tolist(), d)
+
+        if pins:
+            try:
+                pin_union = mf.Manifold.batch_boolean(pins, mf.OpType.Add) if len(pins) > 1 else pins[0]
+                if not lower.is_empty():
+                    lower = lower - pin_union
+                if not upper.is_empty():
+                    upper = upper - pin_union
+                actual_pins_added += len(pins)
+            except Exception:
+                pass
+
+        pieces = [p for p in (lower, upper) if not p.is_empty()]
+        if not pieces:
+            warnings_out.append("Niestandardowa płaszczyzna cięcia nie podzieliła bryły na dwie części.")
+            pieces = [man]
+
+        cut_diagnostics.append({
+            "axis": "CUSTOM_PLANE",
+            "normal": [round(float(v), 4) for v in n],
+            "offset_mm": round(float(d), 2),
+            "stress_guided_applied": False,
+            "custom_cut": True,
+        })
+        final_manifolds = _decompose_and_filter_slivers(pieces, man)
+
+    elif custom_axis_idx is not None:
+        bb = man.bounding_box()
+        c_min = float(bb[custom_axis_idx])
+        c_max = float(bb[custom_axis_idx + 3])
+        if custom_cut_offset_mm is None:
+            cut_coord = 0.5 * (c_min + c_max)
+        else:
+            cut_coord = float(custom_cut_offset_mm)
+
+        if not (c_min + 2.0 < cut_coord < c_max - 2.0):
+            warnings_out.append(
+                f"Płaszczyzna cięcia {('X', 'Y', 'Z')[custom_axis_idx]}={cut_coord:.1f} mm leży poza zakresem modelu ({c_min:.1f}..{c_max:.1f} mm)."
+            )
+
+        pieces, actual_pins_added = _split_piece_along_axis(
+            man,
+            axis_idx=custom_axis_idx,
+            n_cuts=2,
+            add_dowel_pins=add_dowel_pins,
+            pin_radius_mm=pin_radius_mm,
+            pin_depth_mm=pin_depth_mm,
+            cut_coords=[cut_coord],
+            split_style=norm_style,
+            seam_clearance_mm=clearance,
+            bed_limit_mm=float(bed_mm[custom_axis_idx]),
+            warnings_out=warnings_out,
+        )
+        cut_diagnostics.append({
+            "axis": ("X", "Y", "Z")[custom_axis_idx],
+            "nominal_mm": round(cut_coord, 2),
+            "chosen_mm": round(cut_coord, 2),
+            "shift_mm": 0.0,
+            "stress_guided_applied": False,
+            "custom_cut": True,
+        })
+        final_manifolds = _decompose_and_filter_slivers(pieces, man)
+
+    elif fit_info["fits_on_bed"]:
         rot_xyz = fit_info.get("recommended_rotation_xyz_deg")
         rot_deg = float(fit_info.get("recommended_rotation_z_deg", 0.0))
         if isinstance(rot_xyz, (list, tuple)) and len(rot_xyz) == 3 and any(abs(float(v)) > 1e-3 for v in rot_xyz):
@@ -736,7 +950,7 @@ def split_mesh_for_bed(
         final_manifolds = [man]
     else:
         global_bbox = man.bounding_box()
-        pieces: List[mf.Manifold] = [man]
+        pieces = [man]
         for axis_idx, n_cuts in enumerate(cuts):
             if n_cuts <= 1:
                 continue
@@ -787,28 +1001,22 @@ def split_mesh_for_bed(
                 actual_pins_added += n_pins
             pieces = next_pieces
 
-        # Decompose disconnected islands and filter tiny clipped-strut slivers from porous/wavy cuts
-        total_mesh_vol = max(float(man.volume()), 1.0)
-        sliver_min_vol = max(25.0, min(800.0, 0.01 * total_mesh_vol))
-        final_manifolds = []
-        for p in pieces:
-            valid_islands = [
-                island for island in p.decompose()
-                if not island.is_empty() and island.num_tri() >= 12 and float(island.volume()) >= 25.0
-            ]
-            kept_islands = [isl for isl in valid_islands if float(isl.volume()) >= sliver_min_vol]
-            if not kept_islands and valid_islands:
-                kept_islands = [max(valid_islands, key=lambda isl: float(isl.volume()))]
-            final_manifolds.extend(kept_islands)
-
-        if not final_manifolds:
-            final_manifolds = [man]
+        final_manifolds = _decompose_and_filter_slivers(pieces, man)
 
     parts_meta: List[Dict[str, Any]] = []
     exported_files: List[Path] = []
 
     for idx, pm in enumerate(final_manifolds, start=1):
         tm = manifold_to_trimesh(pm)
+        if has_custom_cut and auto_lay_flat:
+            tm, lay_info = _lay_part_flat_on_bed(tm)
+        else:
+            lay_info = {
+                "lay_flat_applied": False,
+                "bed_face_area_mm2": 0.0,
+                "tilt_corrected_deg": 0.0,
+            }
+
         fname = f"{safe_proj}_part_{idx:02d}.stl"
         fpath = split_dir / fname
         tm.export(str(fpath))
@@ -830,6 +1038,7 @@ def split_mesh_for_bed(
                 "faces": int(len(tm.faces)),
                 "is_watertight": bool(tm.is_watertight),
                 "color_hex": _PART_COLORS[(idx - 1) % len(_PART_COLORS)],
+                "lay_flat_info": lay_info,
             }
         )
 
@@ -848,6 +1057,7 @@ def split_mesh_for_bed(
         "split_style": norm_style,
         "seam_clearance_mm": clearance,
         "stress_guided_used": bool(stress_guided_used),
+        "custom_cut_applied": bool(has_custom_cut),
         "cut_diagnostics": cut_diagnostics,
         "warnings": warnings_out,
         "zip_path": str(latest_zip),

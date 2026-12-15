@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -129,6 +130,24 @@ CLAUDE_CLI_MODELS: List[Dict[str, Any]] = [
     {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5 (claude-sonnet-5-5)", "vision": True, "supports_effort": True},
     {"id": "claude-fable-5-2", "label": "Claude Fable 5.2 (claude-fable-5-2)", "vision": True, "supports_effort": True},
     {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5 (claude-haiku-5-5)", "vision": True, "supports_effort": True},
+]
+
+CODEX_CLI_MODELS: List[Dict[str, Any]] = [
+    {"id": "default", "label": "Codex CLI (domyślny model z konta ChatGPT Plus/Pro)", "vision": True, "supports_effort": False},
+    {"id": "gpt-5.3-codex", "label": "GPT-5.3 Codex (Inżynieria CAD i kod)", "vision": True, "supports_effort": False},
+    {"id": "gpt-5-codex", "label": "GPT-5 Codex (Zbalansowany)", "vision": True, "supports_effort": False},
+    {"id": "o4-mini", "label": "o4-mini (Szybki Reasoning)", "vision": True, "supports_effort": False},
+]
+
+GROK_BRIDGE_MODELS: List[Dict[str, Any]] = [
+    {"id": "grok-bot", "label": "Grok Bot — SuperGrok (Most hipernaped)", "vision": False, "supports_effort": False},
+]
+
+GROK_API_MODELS: List[Dict[str, Any]] = [
+    {"id": "grok-4", "label": "Grok 4 (SuperGrok / xAI — Frontier Vision & Reasoning)", "vision": True, "supports_effort": True},
+    {"id": "grok-4-heavy", "label": "Grok 4 Heavy (SuperGrok — Max Reasoning)", "vision": True, "supports_effort": True},
+    {"id": "grok-3", "label": "Grok 3 (xAI)", "vision": False, "supports_effort": True},
+    {"id": "grok-3-mini", "label": "Grok 3 Mini (Szybki / Niski koszt)", "vision": False, "supports_effort": True},
 ]
 
 CLAUDE_API_MODELS: List[Dict[str, Any]] = [
@@ -767,7 +786,9 @@ def recommended_timeout_sec(provider: str, model_name: Optional[str] = None, eff
     if prov == "ollama_local":
         big = any(k in model for k in ("14b", "32b", "70b"))
         return 480.0 if big else 300.0
-    if prov in ("gemini_api", "openai_api", "gemini_cli"):
+    if prov in ("gemini_api", "openai_api", "gemini_cli", "grok_api"):
+        return 300.0 if deep else 180.0
+    if prov in ("codex_cli", "grok_bridge"):
         return 300.0 if deep else 180.0
     if prov == "antigravity_mcp":
         return 300.0
@@ -796,10 +817,43 @@ class AIRouter:
         self.inbox_dir.mkdir(parents=True, exist_ok=True)
         self.active_task_path = self.inbox_dir / "active_task.json"
         self._task_lock = threading.RLock()
-        self.gemini_bin = self._find_bin("gemini", [str(Path.home() / ".npm-global" / "bin" / "gemini")])
-        self.claude_bin = self._find_bin("claude", [str(Path.home() / ".local" / "bin" / "claude")])
-        self.ollama_bin = self._find_bin("ollama", ["/usr/local/bin/ollama", "/usr/bin/ollama"])
-        self.agy_bin = self._find_bin("agy", [str(Path.home() / ".local" / "bin" / "agy")])
+        self.gemini_bin: Optional[str] = None
+        self.claude_bin: Optional[str] = None
+        self.codex_bin: Optional[str] = None
+        self.ollama_bin: Optional[str] = None
+        self.agy_bin: Optional[str] = None
+        self.refresh_binaries()
+
+    def refresh_binaries(self) -> None:
+        """Re-scan local CLI binaries across PATH and common Linux/macOS/Windows install folders."""
+        home = Path.home()
+        appdata = Path(os.getenv("APPDATA", "")) if os.getenv("APPDATA") else None
+        localappdata = Path(os.getenv("LOCALAPPDATA", "")) if os.getenv("LOCALAPPDATA") else None
+
+        gemini_extra = [str(home / ".npm-global" / "bin" / "gemini"), "/usr/local/bin/gemini"]
+        claude_extra = [str(home / ".local" / "bin" / "claude"), "/usr/local/bin/claude"]
+        codex_extra = [
+            str(home / ".npm-global" / "bin" / "codex"),
+            str(home / ".local" / "bin" / "codex"),
+            "/usr/local/bin/codex",
+        ]
+        agy_extra = [str(home / ".local" / "bin" / "agy"), "/usr/local/bin/agy"]
+        ollama_extra = ["/usr/local/bin/ollama", "/usr/bin/ollama"]
+
+        if appdata:
+            gemini_extra.append(str(appdata / "npm" / "gemini.cmd"))
+            codex_extra.append(str(appdata / "npm" / "codex.cmd"))
+            claude_extra.append(str(appdata / "npm" / "claude.cmd"))
+        if localappdata:
+            claude_extra.append(str(localappdata / "Programs" / "claude" / "claude.exe"))
+            ollama_extra.append(str(localappdata / "Programs" / "Ollama" / "ollama.exe"))
+        claude_extra.append(str(home / ".local" / "bin" / "claude.exe"))
+
+        self.gemini_bin = self._find_bin("gemini", gemini_extra)
+        self.claude_bin = self._find_bin("claude", claude_extra)
+        self.codex_bin = self._find_bin("codex", codex_extra)
+        self.ollama_bin = self._find_bin("ollama", ollama_extra)
+        self.agy_bin = self._find_bin("agy", agy_extra)
 
     @staticmethod
     def _find_bin(name: str, extra_paths: List[str]) -> Optional[str]:
@@ -830,6 +884,7 @@ class AIRouter:
 
     def get_status(self) -> Dict[str, Any]:
         """Return available AI providers with full model catalogs, vision flags, and effort options."""
+        self.refresh_binaries()
         ollama_raw: List[str] = []
         try:
             resp = httpx.get("http://127.0.0.1:11434/api/tags", timeout=1.5)
@@ -867,9 +922,20 @@ class AIRouter:
         anthropic_key = bool(os.getenv("ANTHROPIC_API_KEY"))
         gemini_key = bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_GENAI_USE_VERTEXAI"))
         openai_key = bool(os.getenv("OPENAI_API_KEY"))
+        xai_key = bool(os.getenv("XAI_API_KEY"))
         claude_cli_ready = self.claude_bin is not None
+        codex_cli_ready = self.codex_bin is not None
         gemini_cli_api_ready = self.gemini_bin is not None and self._is_gemini_api_or_vertex()
         agy_direct = (self.agy_bin is not None) or self._has_antigravity_sdk()
+
+        grok_st: Dict[str, Any] = {"available": False, "level": "unknown", "binary": None, "bridge_dir": "", "note_pl": ""}
+        try:
+            from biotopo.ai.param_assistant import grok_bridge_status
+
+            grok_st = grok_bridge_status()
+        except Exception:
+            pass
+        grok_bridge_ready = bool(grok_st.get("available"))
 
         pending_task = self.get_pending_task()
         pending_summary = None
@@ -954,6 +1020,51 @@ class AIRouter:
                 "execution_mode": "direct_cli" if claude_cli_ready else "unavailable",
                 "execution_badge": "CLI aktywne" if claude_cli_ready else "Brak CLI",
                 "api_key_env": None,
+                "notes": "Korzysta z aktywnego abonamentu Claude (logowanie: `claude login`)." if claude_cli_ready else "Zainstaluj Claude Code i uruchom `claude login`.",
+            },
+            {
+                "id": "codex_cli",
+                "name": (
+                    "OpenAI Codex CLI ('codex exec' — Abonament ChatGPT Plus/Pro)"
+                    if codex_cli_ready
+                    else "OpenAI Codex CLI (nie znaleziono 'codex' — abonament ChatGPT)"
+                ),
+                "available": codex_cli_ready,
+                "binary": self.codex_bin,
+                "models": CODEX_CLI_MODELS,
+                "default_model": "default",
+                "efforts": [],
+                "supports_vision": True,
+                "supports_custom_model": True,
+                "tier": "subscription",
+                "execution_mode": "direct_cli" if codex_cli_ready else "unavailable",
+                "execution_badge": "CLI aktywne" if codex_cli_ready else "Brak CLI",
+                "api_key_env": None,
+                "notes": (
+                    "Korzysta z abonamentu ChatGPT Plus/Pro przez `codex exec` (logowanie: `codex login`)."
+                    if codex_cli_ready
+                    else "Zainstaluj `npm i -g @openai/codex` i zaloguj się abonamentem komendą `codex login`."
+                ),
+            },
+            {
+                "id": "grok_bridge",
+                "name": (
+                    f"Grok Bot — SuperGrok (Most hipernaped, limit: {grok_st.get('level', 'ok')})"
+                    if grok_bridge_ready
+                    else "Grok Bot — SuperGrok (Most plikowy hipernaped — nieaktywny)"
+                ),
+                "available": grok_bridge_ready,
+                "binary": grok_st.get("binary"),
+                "models": GROK_BRIDGE_MODELS,
+                "default_model": "grok-bot",
+                "efforts": [],
+                "supports_vision": False,
+                "supports_custom_model": False,
+                "tier": "subscription",
+                "execution_mode": "bridge" if grok_bridge_ready else "unavailable",
+                "execution_badge": "Most aktywny" if grok_bridge_ready else "Brak mostu",
+                "api_key_env": None,
+                "notes": str(grok_st.get("note_pl") or "Wymaga katalogu mostu (GROK_BRIDGE_DIR) i CLI `hipernaped`."),
             },
             {
                 "id": "ollama_local",
@@ -968,6 +1079,20 @@ class AIRouter:
                 "execution_mode": "local_gpu" if len(ollama_models) > 0 else "unavailable",
                 "execution_badge": "Lokalny GPU" if len(ollama_models) > 0 else "Brak modeli",
                 "api_key_env": None,
+            },
+            {
+                "id": "grok_api",
+                "name": "SuperGrok / xAI API (XAI_API_KEY — Grok 4 + Vision)",
+                "available": xai_key,
+                "models": GROK_API_MODELS,
+                "default_model": os.getenv("XAI_MODEL", "grok-4"),
+                "efforts": ["low", "medium", "high", "xhigh"],
+                "supports_vision": True,
+                "supports_custom_model": True,
+                "tier": "paid_api",
+                "execution_mode": "direct_api" if xai_key else "missing_api_key",
+                "execution_badge": "Aktywne API" if xai_key else "Brak klucza API",
+                "api_key_env": "XAI_API_KEY",
             },
             {
                 "id": "gemini_api",
@@ -1050,9 +1175,17 @@ class AIRouter:
             "claude_cli"
             if claude_cli_ready
             else (
-                "ollama_local"
-                if ollama_models
-                else ("gemini_api" if gemini_key else ("claude_api" if anthropic_key else "antigravity_mcp"))
+                "codex_cli"
+                if codex_cli_ready
+                else (
+                    "grok_bridge"
+                    if grok_bridge_ready
+                    else (
+                        "ollama_local"
+                        if ollama_models
+                        else ("gemini_api" if gemini_key else ("claude_api" if anthropic_key else ("grok_api" if xai_key else "antigravity_mcp")))
+                    )
+                )
             )
         )
         return {
@@ -1065,15 +1198,25 @@ class AIRouter:
 
     @staticmethod
     def _normalize_provider(provider: str) -> str:
+        raw = (provider or "").strip()
         aliases = {
             "subscription_bridge": "antigravity_mcp",
+            "codex": "codex_cli",
+            "openai_codex": "codex_cli",
+            "grokbot": "grok_bridge",
+            "grok_bot": "grok_bridge",
+            "xai": "grok_api",
+            "xai_api": "grok_api",
+            "supergrok": "grok_api",
             "cloud_api_fallback": "gemini_api" if os.getenv("GEMINI_API_KEY") else (
                 "claude_api" if os.getenv("ANTHROPIC_API_KEY") else (
-                    "openai_api" if os.getenv("OPENAI_API_KEY") else "gemini_api"
+                    "openai_api" if os.getenv("OPENAI_API_KEY") else (
+                        "grok_api" if os.getenv("XAI_API_KEY") else "gemini_api"
+                    )
                 )
             ),
         }
-        return aliases.get(provider, provider)
+        return aliases.get(raw, raw)
 
     @staticmethod
     def _atomic_write_text(path: Path, text: str) -> None:
@@ -1297,6 +1440,8 @@ class AIRouter:
 
         if norm_prov == "claude_cli":
             if not self.claude_bin:
+                self.refresh_binaries()
+            if not self.claude_bin:
                 raise RuntimeError("Nie znaleziono binarnego pliku `claude`.")
             model = (model_name or "sonnet").strip()
             cmd = [self.claude_bin, "-p"]
@@ -1321,6 +1466,22 @@ class AIRouter:
             else:
                 prompt_with_imgs = prompt
             return self._call_cli(cmd, timeout_sec=max(90.0, timeout_sec), stdin_text=prompt_with_imgs)
+
+        if norm_prov == "codex_cli":
+            if not self.codex_bin:
+                self.refresh_binaries()
+            if not self.codex_bin:
+                raise RuntimeError(
+                    "Nie znaleziono OpenAI Codex CLI (`codex`). Zainstaluj `npm i -g @openai/codex` i zaloguj się abonamentem `codex login`."
+                )
+            return self._call_codex_cli(full_prompt, model=model_name, image_paths=imgs, timeout_sec=max(90.0, timeout_sec))
+
+        if norm_prov == "grok_bridge":
+            return self._call_grok_bridge(full_prompt, timeout_sec=max(90.0, timeout_sec))
+
+        if norm_prov == "grok_api":
+            model = model_name or os.getenv("XAI_MODEL", "grok-4")
+            return self._call_grok_api(prompt, system_prompt=system_prompt, model=model, effort=eff, image_paths=imgs, json_mode=json_mode, timeout_sec=timeout_sec)
 
         if norm_prov == "claude_api":
             model = model_name or os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
@@ -1697,6 +1858,146 @@ class AIRouter:
                 json=body,
                 timeout=timeout_sec,
             )
+        resp.raise_for_status()
+        return resp.json()["choices"][0]["message"]["content"]
+
+    def _call_codex_cli(
+        self,
+        prompt: str,
+        model: Optional[str] = None,
+        image_paths: Optional[List[str]] = None,
+        timeout_sec: float = 180.0,
+    ) -> str:
+        """Run OpenAI Codex CLI (`codex exec`) non-interactively using ChatGPT subscription auth."""
+        if not self.codex_bin:
+            raise RuntimeError("Nie znaleziono binarki `codex`.")
+        chosen_model = (model or "").strip()
+        with tempfile.NamedTemporaryFile(prefix="biotop_codex_", suffix=".txt", delete=False) as tf:
+            out_path = tf.name
+        try:
+            cmd = [self.codex_bin, "exec", "--skip-git-repo-check", "-o", out_path]
+            if chosen_model and chosen_model != "default":
+                cmd.extend(["--model", chosen_model])
+            for img in (image_paths or [])[:4]:
+                cmd.extend(["-i", img])
+            cmd.append("-")
+            stdout = self._call_cli(cmd, timeout_sec=timeout_sec, stdin_text=prompt)
+            try:
+                out_text = Path(out_path).read_text(encoding="utf-8").strip()
+                if out_text:
+                    return out_text
+            except OSError:
+                pass
+            return stdout
+        finally:
+            try:
+                Path(out_path).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _call_grok_bridge(self, prompt: str, timeout_sec: float = 180.0) -> str:
+        """Submit a task to the Grok Bot file bridge (`hipernaped bridge send`) and poll outbox/archive."""
+        from biotopo.ai.param_assistant import (
+            _bridge_dir,
+            _find_grok_result_file,
+            extract_json_object,
+            grok_bridge_status,
+        )
+
+        st = grok_bridge_status()
+        if not st.get("available") or not st.get("binary"):
+            raise RuntimeError(str(st.get("note_pl") or "Most Grok Bot jest niedostępny."))
+
+        proc = subprocess.run(
+            [
+                st["binary"],
+                "bridge",
+                "send",
+                prompt,
+                "--details",
+                json.dumps({"source": "biotopo_router"}, ensure_ascii=False),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if proc.returncode != 0:
+            err = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+            raise RuntimeError(f"hipernaped bridge send failed: {err}")
+
+        parsed = extract_json_object(proc.stdout)
+        req_id = str((parsed or {}).get("id") or "").strip()
+        if not req_id:
+            raise RuntimeError(f"Nie udało się odczytać ID zlecenia z hipernaped: {proc.stdout[:200]}")
+
+        bdir = _bridge_dir()
+        deadline = time.monotonic() + max(30.0, float(timeout_sec))
+        while time.monotonic() < deadline:
+            res_file = _find_grok_result_file(bdir, req_id)
+            if res_file is not None:
+                data = json.loads(res_file.read_text(encoding="utf-8"))
+                status = str(data.get("status") or "").lower()
+                if status in ("error", "blocked"):
+                    raise RuntimeError(str(data.get("error") or data.get("summary") or f"Grok Bot status: {status}"))
+                raw_result = data.get("result")
+                if isinstance(raw_result, dict):
+                    return json.dumps(raw_result, ensure_ascii=False)
+                if isinstance(raw_result, str) and raw_result.strip():
+                    return raw_result
+                fallback = str(data.get("summary") or data.get("note") or "").strip()
+                if fallback:
+                    return fallback
+                raise RuntimeError("Grok Bot zwrócił pustą odpowiedź.")
+            time.sleep(1.0)
+        raise RuntimeError(f"Przekroczono limit czasu oczekiwania na odpowiedź Grok Bot ({int(timeout_sec)} s).")
+
+    def _call_grok_api(
+        self,
+        prompt: str,
+        system_prompt: Optional[str] = None,
+        model: Optional[str] = None,
+        effort: str = "high",
+        image_paths: Optional[List[str]] = None,
+        json_mode: bool = False,
+        timeout_sec: float = 120.0,
+    ) -> str:
+        """Call SuperGrok / xAI OpenAI-compatible API endpoint using XAI_API_KEY."""
+        xai_key = os.getenv("XAI_API_KEY")
+        if not xai_key:
+            raise RuntimeError("Brak zmiennej środowiskowej XAI_API_KEY.")
+        chosen_model = model or os.getenv("XAI_MODEL", "grok-4")
+        base_url = os.getenv("XAI_BASE_URL", "https://api.x.ai/v1/chat/completions").strip() or "https://api.x.ai/v1/chat/completions"
+
+        user_content: Any
+        if image_paths:
+            blocks: List[Dict[str, Any]] = []
+            for p in image_paths[:4]:
+                enc = self._encode_image_b64(p)
+                if enc:
+                    mime, b64 = enc
+                    blocks.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
+            blocks.append({"type": "text", "text": prompt})
+            user_content = blocks
+        else:
+            user_content = prompt
+
+        messages: List[Dict[str, Any]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": user_content})
+
+        body: Dict[str, Any] = {"model": chosen_model, "messages": messages, "temperature": 0.2}
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        if "mini" in chosen_model or "3" in chosen_model or "4" in chosen_model:
+            if effort in ("low", "medium", "high"):
+                body["reasoning_effort"] = effort
+
+        headers = {"Authorization": f"Bearer {xai_key}", "Content-Type": "application/json"}
+        resp = httpx.post(base_url, headers=headers, json=body, timeout=timeout_sec)
+        if resp.status_code == 400 and "reasoning_effort" in body:
+            body.pop("reasoning_effort", None)
+            resp = httpx.post(base_url, headers=headers, json=body, timeout=timeout_sec)
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]["content"]
 

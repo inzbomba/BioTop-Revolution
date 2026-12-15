@@ -54,7 +54,7 @@ function Read-AppVersion {
         } catch {
         }
     }
-    return "1.1.1"
+    return "1.2.0"
 }
 
 $AppVersion = Read-AppVersion -BaseDir $SourceRoot

@@ -162,15 +162,8 @@ Interfejs składa się z **5 głównych obszarów**:
 - **Auto-dobierz metodę MES do charakteru**: automatycznie dopasowuje algorytm optymalizacji do wybranego wzorca i formy.
 - **Przebudowa Post-Factum**: przycisk **`🔄 Przebuduj Obecny Model w Tym Charakterze`** przelicza aktualną geometrię w nowo wybranym wzorcu bez pisania nowego promptu.
 
-### 💬 Asystent parametrów (AI) — konwersacyjny dobór ustawień
-Rozwijana karta **`💬 Asystent parametrów (AI)`** w zakładce **✨ AI Projektant** pozwala na interaktywny dialog z asystentem dobierającym parametry techniczne bieżącej konstrukcji (bez konieczności ręcznego szukania suwaków):
-- **Zakres dobieranych parametrów:** gabaryty `bounding_box_mm`, `material`, `bio_pattern`, `construction_mode`, `spatial_freedom`, `bionic_flair`, `optimizer_method`, `target_safety_factor`, `gravity_g`, `dynamic_factor`, `force_n`, `live_load_mass_kg`, `snow_kpa`, `wind_kpa`, `wind_dir_deg`, `primary_load_dir`, `volume_fraction`, `cortical_shell_mm`, `trabecular_porosity`, `trabecular_scale_mm`, `mesh_quality`, `nozzle_mm` oraz `flat_base_cut`.
-- **Dostępni dostawcy i model rozliczeń:**
-  - `💳 Claude Code CLI (Abonament)` (`claude_cli`, domyślny) — używa Twojego lokalnego CLI Claude Code,
-  - `🖥️ Lokalny Ollama (0 zł / Offline)` (`ollama_local`) — działa lokalnie bez kosztów API,
-  - `💲 Google Gemini API`, `💲 Claude Anthropic API`, `💲 OpenAI API` — płatne API za tokeny,
-  - `⚡ Asystent Offline (Reguły / Regex)` (`heuristic_assistant`) — deterministyczny tryb awaryjny działający natychmiastowo bez sieci i bez zewnętrznych modeli.
-- **Szybkie odpowiedzi i zatwierdzanie zmian:** Asystent może wyświetlać klikalne chipy szybkich odpowiedzi oraz proponować gotową łatkę parametrów — kliknięcie **`✅ Zastosuj parametry`** automatycznie aktualizuje kontrolki w UI Studio.
+### 🧬 MorfoPilot AI & Asystent parametrów (`/api/ai/assistant/*`)
+Rozmowa i szybki dobór parametrów konstrukcji zostały skonsolidowane w oknie **🧬 MorfoPilot AI (`Ctrl+K`)** oraz **Dyrektorze Promptów** w zakładce **✨ AI Projektant** (poprzednia osobna karta asystenta `#assistCard` została usunięta z UI). Możesz tam wydawać polecenia w języku naturalnym (dobór `bounding_box_mm`, materiału, `bio_pattern`, `construction_mode`, obciążeń, współczynnika `SF`, jakości siatki, `nozzle_mm` i `flat_base_cut`) oraz uruchamiać diagnostykę MES/DfAM. Endpointy API konwersacyjnego asystenta parametrów (`/api/ai/assistant/providers`, `/api/ai/assistant/chat`, `/api/ai/assistant/poll/{request_id}` z obsługą `claude_cli`, `grok_bridge`, `ollama_local` oraz `heuristic_assistant`) pozostają w pełni aktywne dla klientów zewnętrznych.
 
 ### Opisz co chcesz zaprojektować (Silnik AI)
 - **Silnik AI:**
@@ -239,6 +232,9 @@ Wybór materiału zmienia jednocześnie moduł Younga `E`, gęstość, granicę 
 | `ti64` | Tytan Ti6Al4V | DMLS | 110 000 | 880 | 0.5 |
 | `ss316l` | Stal 316L | DMLS | 193 000 | 470 | 0.5 |
 | `concrete_3dp` | Beton drukowany 3D | 3DCP | 30 000 | 3.0 *(rozciąganie)* | 40.0 |
+| `concrete` | Beton konstrukcyjny C30/37 | Szalunek / Odlew | 33 000 | 3.0 *(rozciąganie)* | 15.0 |
+| `reinforced_concrete` | Żelbet C35/45 + B500 | Szalunek / Prefabrykat | 36 000 | 25.0 | 35.0 |
+| `gypsum` | Gips konstrukcyjny / alfa-gips | Szalunek / Odlew | 8 500 | 4.5 *(rozciąganie)* | 6.0 |
 | `geopolymer` | Geopolimer / glina stabilizowana | 3DCP | 12 000 | 1.5 *(rozciąganie)* | 40.0 |
 | `wood_composite` | Kompozyt drzewny (WPC) | FDM-LFAM | 4 000 | 25 | 6.0 |
 
@@ -275,11 +271,18 @@ Wybór materiału zmienia jednocześnie moduł Younga `E`, gęstość, granicę 
   - `ultra` — `🔬 Ultra HD / Duże Detale (3.8M wokseli)`
 - **Profil Sprzętowy:** `Szybki Podgląd`, `Optymalny RTX 3060 / 26GB RAM`, `Stacja Robocza HD`.
 - **Dokładne wycięcia B-Rep CAD (`manifold3d`)** — ostre krawędzie otworów, gniazd i płaskich powierzchni bazowych.
-- **Płaska podstawa pod druk 3D (`Z = Zmin`)** — odcina spód pod płaskie ułożenie na stole drukarki.
+- **Dokładna grubość brył `solid_body` (`preserve_exact_thickness`) i płaska podstawa (`flat_base_cut`):** strefy `solid_body` z `preserve_exact_thickness=true` zachowują zadaną grubość bez organicznego pogrubiania i wygładzania, a `flat_base_cut` przycina podstawę dokładnie do płaszczyzny `Z = Zmin` z raportem ewentualnego przesunięcia.
+- **Symetria optymalizatora (`optimizer.symmetry`):** pozwala wymusić lustrzaną symetrię pól gęstości i wrażliwości w trakcie obliczeń MES względem wybranych osi (`["x"]`, `["y"]`, `["z"]`).
+- **Tryb makiety architektonicznej (`scale_model_mode`), płaskie dachy (`flat_top`), ciśnienie powierzchniowe i świetliki:**
+  - **`scale_model_mode`:** automatycznie pogrubia elementy cieńsze niż minimum wynikające ze średnicy dyszy drukarki, jednocześnie raportując przeliczone wymiary w skali `1:1`.
+  - **Płaskie dachy (`OrganicStroke.flat_top`):** dla krzywych `kind="plate"` odcina górną powierzchnię do idealnie płaskiej połaci bez falowania kapsuł ani wybrzuszeń od żeber.
+  - **Ciśnienie powierzchniowe i przycięcie obrysu:** obciążenie `surface_pressure_kpa` nakłada rozłożony nacisk bezpośrednio na płyty bez tworzenia wystających klocków sił (`add_solid_boss=False`), a `clip_to_bounding_box` twardo przycina wynikową geometrię do gabarytu `bounding_box_mm`.
+  - **Mapa naprężeń płyty i świetliki:** widok top-down naprężeń płyty pozwala automatycznie wycinać świetliki w strefach o niskim naprężeniu (`fenestration_max_area_pct`, `fenestration_stress_threshold_mpa`).
+  - **Podpora drzewiasta z równowagi sił (`tree_statics`):** dedykowany generator tworzy 3D rozgałęzione kolumny drzewiaste spełniające równowagę sił pod dachem o zadanym ciśnieniu.
 - **🧪 Szalunki & Odlewy (Formwork)** — przełącza model z litego wydruku na **strukturę szalunkową lub formę odlewniczą** do wypełnienia materiałami płynnymi i zbrojeniem:
-  - **Tryby (`mode`):** `stay_in_place` (szalunek tracony będący powłoką kompozytu), `peel_away` (jednorazowa skorupa z zewnętrzną bruzdą rozłamową V-groove) oraz `removable_mold` (rozbieralna forma 2-częściowa z zamkami kołkowymi i paczką `.ZIP`).
-  - **10 materiałów zalewowych (`fill_material`):** sztywna/strukturalna pianka PU (z uwzględnieniem ciśnienia rozprężania 60–120 kPa), żywice 2K (epoksydowa, poliuretanowa, poliestrowa), beton SCC / UHPC 140 MPa / geopolimer, gips polimerowy (Jesmonite) oraz silikon Shore 40A.
-  - **9 opcji zbrojenia (`reinforcement` + `reinforcement_pct`):** cięte włókno węglowe, szklane, bazaltowe, aramidowe (Kevlar), mikrowłókno stalowe oraz pręty ciągłe CFRP / GFRP / stal B500 (automatycznie wycinane przelotowe kanały wzdłuż głównych pasm nośnych).
+  - **Tryby (`mode`):** `stay_in_place` (szalunek tracony będący powłoką kompozytu), `peel_away` (jednorazowa skorupa z zewnętrzną bruzdą rozłamową V-groove), `removable_mold` (rozbieralna forma 2-częściowa z zamkami kołkowymi i paczką `.ZIP`) oraz **`open_top`** (jednoczęściowa forma otwarta od góry do prostego zalewania i wyjmowania odlewu).
+  - **Analiza rozformowania i reologia:** system oblicza raport podcięć (pole powierzchni oraz kąt utrudniający wyjęcie z formy), umieszcza odpowietrzniki we wszystkich lokalnych szczytach sufitu zamkniętych kieszeni i potrafi automatycznie poszerzyć króciec wlewowy oraz odpowietrzniki pod lepkość materiału (`auto_adjust_ports_for_flow`).
+  - **Materiały zalewowe i zbrojenie:** pełna baza **14 materiałów zalewowych** (m.in. pianki PU, żywice 2K, betony SCC/UHPC, geopolimer, gips polimerowy oraz **gips konstrukcyjny `gypsum`**; `concrete.min_feature_mm` wynosi `15.0 mm`) oraz **9 opcji zbrojenia** (`chopped_*`, pręty CFRP/GFRP/stal B500).
   - **Króćce i wzmocnienia:** automatyczny kierunek zalewania (`+Z..-Y`), kołnierz lejowy wlewu (`Pour Funnel`), odpowietrzniki w górnych kieszeniach, wewnętrzne żebra kotwiące i spinające (anti-bulge) oraz sprzężenie właściwości kompozytu z MES.
 - **Szybkie akcje na dole karty:** **`✨ Tylko Bryła (Etap 3)`** (wykorzystuje istniejące wyniki MES z cache) oraz **`🔄 Pełny MES → STL`**.
 
@@ -342,6 +345,7 @@ Obok optymalizacji gradientowej i zakłóceń SGLD, **Algorytm Genetyczny (GA)**
    - Odznaka **`SF = ...`** (zielona, gdy osiągnięto docelowy współczynnik bezpieczeństwa).
    - Kafelki: **Naprężenie Von Misesa [MPa]**, **Dopuszczalne Materiału [MPa]**, **Ugięcie Maksymalne [mm]**, **Energia Odkształcenia [mJ]**.
    - Rozdzielczość siatki MES, liczba iteracji, liczba trójkątów STL i czas obliczeń.
+   - **Dwumateriałowy MES powłoka+rdzeń i masa kompozytu:** weryfikacja końcowa `final_check` wykonuje prawdziwą dwumateriałową analizę wokselową Hex8 MES, rozróżniając zewnętrzną powłokę od zamkniętych kieszeni rdzenia z wykorzystaniem efektywnego modułu Hashina-Sztrikmana ograniczonego granicą Voigta (dla `monolithic_solid` lub przy braku kieszeni automatycznie stosowany jest tryb czystej powłoki). Masa kompozytowa w `analyzer.py` sumuje powłokę i rdzeń, a rdzenie niepianowe (np. betonowe lub żywiczne) nie są już przymusowo klasyfikowane jako `structural_foam`. Dodano też ostrzeżenie wiarygodności MES dla prętów cieńszych niż 3 elementy siatki oraz dokładne `self_weight_mass_kg` z wysokiej rozdzielczości objętości SDF.
    - Sekcja **🦶 Styk z podłożem** (widoczna dla mebli i obiektów ze strefami `ground_contact`): powierzchnia styku, nacisk maksymalny, zbalansowanie obciążenia na stopy oraz ostrzeżenie o ewentualnym oderwaniu (uplift).
 3. **Druk 3D (DfAM):**
    - Odznaka **`Manifold OK`** (`is_watertight == true` oznacza bryłę wodoszczelną gotową do slicera).
@@ -356,8 +360,8 @@ Obok optymalizacji gradientowej i zakłóceń SGLD, **Algorytm Genetyczny (GA)**
      - `prusa_xl` (`360×360×360 mm`),
      - oraz **`Własny rozmiar stołu...`** (ręczne `Stół X / Y / Z`).
    - **Wybór dyszy FDM (`nozzle_mm`):** `0.25`, `0.40`, `0.60`, `0.80 mm` — steruje twardym audytem minimalnej grubości ścianek w panelu DfAM.
-   - **Automatyczne dopasowanie i obrót na stole:** system sprawdza obrót wokół osi Z (`0°`–`90°`, np. po przekątnej **`Mieści się (obrót 45°)`**) oraz ewentualne położenie na bok (`X`/`Y`), a w widoku 3D obraca siatkę komory roboczej stołu (**`🖨️ Stół 3D`**) dokładnie pod zalecaną orientację modelu.
-   - **Bioniczny Moduł Dzielenia Druku (`manifold3d`):** jeśli model przekracza pole robocze, wybierz:
+   - **Wielo-kryterialna orientacja druku na stole:** system ocenia kandydatów orientacji według stabilności i ryzyka przewrócenia, pola styku ze stołem, preferencji układania dachem w dół (`-Z`) oraz lokalizacji śladów po podporach, a w widoku 3D obraca siatkę komory roboczej stołu (**`🖨️ Stół 3D`**) dokładnie pod zalecaną orientację modelu.
+   - **Bioniczny Moduł Dzielenia Druku (`manifold3d`) i cięcie własną płaszczyzną:** jeśli model przekracza pole robocze — albo gdy świadomie chcesz podzielić również bryłę mieszczącą się na stole za pomocą własnej osi (`custom_cut_axis`, `custom_cut_offset_mm`) lub 3 punktów (`custom_cut_points`) z automatycznym ułożeniem na płasko (`auto_lay_flat`) — wybierz:
      - **Styl szwu podziału (`split_style`) — 5 opcji:**
        - `bio_wave_2d` (**domyślny** — `🌊 Fala Bioniczna 2D`: falisty zamek 2.5D utrzymujący płaski styk ze stołem bez potrzeby podpór pod szew),
        - `organic_dovetail` (`🧩 Organiczny Jaskółczy Ogon`: zaokrąglony zamek przesuwny bez ostrych karbów),
@@ -379,10 +383,11 @@ Obok optymalizacji gradientowej i zakłóceń SGLD, **Algorytm Genetyczny (GA)**
 - **Menedżer Projektów (`📁 Projekty`):**
   - **Zapis na serwerze:** wpisz nazwę i kliknij **`💾 Zapisz obecny`** — projekt trafia do `workspace/outputs/projects/<id>.biotop.json` i pojawia się na liście zapisanych projektów do późniejszego otwarcia lub usunięcia.
   - **Eksport / Import lokalny:** pobierz plik `.biotop.json` na dysk albo wczytaj zapisany plik `.json`/`.biotop.json`.
-- **Pobieranie plików 3D z nagłówka:**
+- **Pobieranie plików 3D i renderów z nagłówka:**
   - **`⬇️ STL (Druk 3D)`** — główna siatka do slicera (Cura, OrcaSlicer, PrusaSlicer, Bambu Studio).
-  - **`⬇️ STEP (Gniazda)`** — eksport interfejsów CAD przez most FreeCAD.
+  - **`⬇️ STEP (strefy montażowe)` / `⬇️ STEP (cała bryła)`** — eksport interfejsów oraz całej bryły CAD przez most FreeCAD. Gdy FreeCAD nie jest zainstalowany w systemie, pozycje eksportu STEP i przycisk FreeCAD w menu wyświetlają wyraźny wskaźnik niedostępności.
   - **`🎨 PLY (Naprężenia)`** — siatka z kolorami wierzchołków mapy naprężeń Von Misesa.
+  - **`skeleton.json` i rendery prezentacyjne HD:** oprócz klasycznej planszy 4-rzutowej możesz pobrać strukturę krzywych i węzłów (`skeleton.json`) oraz generować jednowidokowe rendery `1920×1080+` z przezroczystym tłem (`transparent_bg`).
 - **FreeCAD 1.1 & Blender 4.2:**
   - Kliknięcie **`⚙️ FreeCAD 1.1`** generuje pliki `.FCStd` i `_interfaces.step` i otwiera je we FreeCADzie (dodatkowo instalowane jest makro `BioTopo_Studio.FCMacro` w `~/.local/share/FreeCAD/Macro/`).
   - Kliknięcie **`🎨 Blender 4.2`** buduje scenę `.blend` i otwiera ją w Blenderze (wbudowany dodatek do synchronizacji na żywo z `http://127.0.0.1:8080`).
