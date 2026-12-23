@@ -1,0 +1,874 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>BIOTOP 3D Viewer — CT Scan &amp; Wolff Lines</title>
+<style>
+  :root {
+    --bg: var(--color-background-primary, #0b0f17);
+    --bg2: var(--color-background-secondary, #121826);
+    --bg3: var(--color-background-tertiary, #1a2234);
+    --fg: var(--color-text-primary, #e6edf7);
+    --fg2: var(--color-text-secondary, #93a4bd);
+    --bd: var(--color-border-primary, rgba(148, 163, 184, 0.22));
+    --accent: #38bdf8;
+    --accent2: #22d3ee;
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --err: #f87171;
+    --font: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  }
+  [data-theme="light"] {
+    --bg: var(--color-background-primary, #f8fafc);
+    --bg2: var(--color-background-secondary, #ffffff);
+    --bg3: var(--color-background-tertiary, #eef2f7);
+    --fg: var(--color-text-primary, #0f172a);
+    --fg2: var(--color-text-secondary, #475569);
+    --bd: var(--color-border-primary, rgba(15, 23, 42, 0.14));
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    min-height: 460px; overflow: hidden;
+    background: var(--bg); color: var(--fg);
+    font-family: var(--font); font-size: 12px;
+    user-select: none;
+  }
+  .shell {
+    display: grid;
+    grid-template-rows: 40px 1fr auto;
+    width: 100%; height: 100vh; min-height: 460px;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; padding: 0 12px;
+    background: var(--bg2); border-bottom: 1px solid var(--bd);
+  }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: 0.2px; }
+  .dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--accent2); box-shadow: 0 0 8px var(--accent2);
+  }
+  .badge {
+    font-size: 10px; font-weight: 600; padding: 2px 7px;
+    border-radius: 999px; border: 1px solid var(--bd);
+    color: var(--fg2); background: var(--bg3);
+    white-space: nowrap;
+  }
+  .badge.ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.4); }
+  .badge.warn { color: var(--warn); border-color: rgba(251, 191, 36, 0.4); }
+  .toolbar-modes { display: flex; gap: 4px; align-items: center; }
+  button {
+    font: inherit; font-size: 11px; font-weight: 500;
+    color: var(--fg); background: var(--bg3);
+    border: 1px solid var(--bd); border-radius: 6px;
+    padding: 4px 8px; cursor: pointer;
+    transition: background .15s, border-color .15s, color .15s;
+  }
+  button:hover { border-color: var(--accent); }
+  button.active {
+    background: rgba(56, 189, 248, 0.18);
+    border-color: var(--accent); color: var(--accent);
+  }
+  .viewport-wrap {
+    position: relative; width: 100%; height: 100%; overflow: hidden;
+    background: radial-gradient(circle at 50% 42%, #132035 0%, #090d14 78%);
+  }
+  [data-theme="light"] .viewport-wrap {
+    background: radial-gradient(circle at 50% 42%, #e8f1fb 0%, #cbd5e1 85%);
+  }
+  canvas#gl { display: block; width: 100%; height: 100%; cursor: grab; }
+  canvas#gl:active { cursor: grabbing; }
+  svg#overlay {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    pointer-events: none;
+  }
+  .hud {
+    position: absolute; top: 10px; left: 10px;
+    display: flex; flex-direction: column; gap: 5px;
+    pointer-events: none; max-width: 240px;
+  }
+  .hud-card {
+    background: rgba(11, 15, 23, 0.68);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 8px; padding: 6px 9px;
+    color: #e6edf7; line-height: 1.4;
+  }
+  [data-theme="light"] .hud-card {
+    background: rgba(255, 255, 255, 0.78);
+    color: #0f172a; border-color: rgba(15, 23, 42, 0.16);
+  }
+  .metrics-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 2px 10px;
+    font-variant-numeric: tabular-nums; font-size: 11px;
+  }
+  .k { color: var(--fg2); }
+  .v { text-align: right; font-weight: 600; }
+  .hint {
+    position: absolute; bottom: 8px; right: 10px;
+    font-size: 10px; color: rgba(226, 232, 240, 0.62);
+    pointer-events: none;
+  }
+  [data-theme="light"] .hint { color: rgba(15, 23, 42, 0.55); }
+  footer {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    padding: 8px 12px;
+    background: var(--bg2); border-top: 1px solid var(--bd);
+  }
+  .ctrl { display: flex; align-items: center; gap: 6px; }
+  .ctrl label { color: var(--fg2); font-size: 11px; white-space: nowrap; }
+  input[type="range"] { width: 120px; accent-color: var(--accent); }
+  .spacer { flex: 1; }
+  .status-line {
+    font-size: 10px; color: var(--fg2);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px;
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <div class="brand">
+      <span class="dot"></span>
+      <span id="projectTitle">BIOTOP 3D Viewer</span>
+      <span id="sourceBadge" class="badge">Inicjalizacja…</span>
+    </div>
+    <div class="toolbar-modes">
+      <button id="btnSolid" class="active" title="Tryb PBR Solid">Solid</button>
+      <button id="btnXray" title="Tryb RTG Fresnel">RTG</button>
+      <button id="btnWire" title="Siatka szkieletowa">Wire</button>
+      <button id="btnWolff" class="active" title="Linie Wolffa i strefy">Wolff</button>
+      <button id="btnRefresh" title="Odśwież siatkę ze Studio">↻</button>
+    </div>
+  </header>
+
+  <div class="viewport-wrap">
+    <canvas id="gl"></canvas>
+    <svg id="overlay"></svg>
+    <div class="hud">
+      <div class="hud-card" id="metricsCard">
+        <div class="metrics-grid" id="metricsGrid">
+          <span class="k">SF / cel</span><span class="v" id="mSf">—</span>
+          <span class="k">Masa</span><span class="v" id="mMass">—</span>
+          <span class="k">Szczelność</span><span class="v" id="mWt">—</span>
+          <span class="k">Komponenty</span><span class="v" id="mComp">—</span>
+          <span class="k">Ścianki</span><span class="v" id="mFaces">—</span>
+          <span class="k">Backend</span><span class="v" id="mBackend">—</span>
+        </div>
+      </div>
+    </div>
+    <div class="hint">Przeciągnij: obrót · Scroll: zoom · R: reset kamery</div>
+  </div>
+
+  <footer>
+    <div class="ctrl">
+      <label for="ctAxis">CT:</label>
+      <button id="btnAxisZ" class="active">Z</button>
+      <button id="btnAxisY">Y</button>
+      <button id="btnAxisX">X</button>
+      <input id="ctSlider" type="range" min="0" max="100" value="100" />
+      <span id="ctVal" style="width:32px;font-variant-numeric:tabular-nums;">100%</span>
+      <button id="btnScan" title="Animuj skan CT">▶</button>
+    </div>
+    <div class="spacer"></div>
+    <div class="ctrl" id="chatActions" style="display:none;">
+      <button id="btnAskCritique" title="Wyślij prośbę o ocenę do czatu">Oceń w czacie</button>
+    </div>
+    <span class="status-line" id="statusLine">Gotowy</span>
+  </footer>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  // ---------------- State ----------------
+  const state = {
+    viewMode: 'solid', // solid | xray | wire
+    ctAxis: 2,         // 0=X, 1=Y, 2=Z
+    ctSlice: 1.0,      // 0..1
+    scanning: false,
+    scanDir: -1,
+    showWolff: true,
+    yaw: 0.72,
+    pitch: 0.42,
+    dist: 2.8,
+    panX: 0,
+    panY: 0,
+    center: [0, 0, 0],
+    radius: 1.0,
+    bmin: [-1, -1, -1],
+    bmax: [1, 1, 1],
+    zones: [],
+    strokes: [],
+    hotspots: [],
+    lowStress: [],
+    triCount: 0,
+    hostCaps: {},
+    isDemo: true,
+  };
+
+  // ---------------- DOM refs ----------------
+  const canvas = document.getElementById('gl');
+  const overlay = document.getElementById('overlay');
+  const projectTitle = document.getElementById('projectTitle');
+  const sourceBadge = document.getElementById('sourceBadge');
+  const statusLine = document.getElementById('statusLine');
+  const ctSlider = document.getElementById('ctSlider');
+  const ctVal = document.getElementById('ctVal');
+  const btnScan = document.getElementById('btnScan');
+  const chatActions = document.getElementById('chatActions');
+
+  function setStatus(txt) { statusLine.textContent = txt; }
+
+  // ---------------- Math helpers ----------------
+  function mat4Perspective(fovy, aspect, near, far) {
+    const f = 1.0 / Math.tan(fovy / 2);
+    const nf = 1 / (near - far);
+    return new Float32Array([
+      f / aspect, 0, 0, 0,
+      0, f, 0, 0,
+      0, 0, (far + near) * nf, -1,
+      0, 0, 2 * far * near * nf, 0,
+    ]);
+  }
+  function mat4LookAt(eye, target, up) {
+    let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+    let len = Math.hypot(zx, zy, zz) || 1;
+    zx /= len; zy /= len; zz /= len;
+    let xx = up[1] * zz - up[2] * zy;
+    let xy = up[2] * zx - up[0] * zz;
+    let xz = up[0] * zy - up[1] * zx;
+    len = Math.hypot(xx, xy, xz) || 1;
+    xx /= len; xy /= len; xz /= len;
+    const yx = zy * xz - zz * xy;
+    const yy = zz * xx - zx * xz;
+    const yz = zx * xy - zy * xx;
+    return new Float32Array([
+      xx, yx, zx, 0,
+      xy, yy, zy, 0,
+      xz, yz, zz, 0,
+      -(xx * eye[0] + xy * eye[1] + xz * eye[2]),
+      -(yx * eye[0] + yy * eye[1] + yz * eye[2]),
+      -(zx * eye[0] + zy * eye[1] + zz * eye[2]),
+      1,
+    ]);
+  }
+  function mat4Mul(a, b) {
+    const out = new Float32Array(16);
+    for (let c = 0; c < 4; c++) {
+      for (let r = 0; r < 4; r++) {
+        out[c * 4 + r] =
+          a[r] * b[c * 4] +
+          a[4 + r] * b[c * 4 + 1] +
+          a[8 + r] * b[c * 4 + 2] +
+          a[12 + r] * b[c * 4 + 3];
+      }
+    }
+    return out;
+  }
+  function projectPoint(mvp, p, w, h) {
+    const x = p[0], y = p[1], z = p[2];
+    const cx = mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12];
+    const cy = mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13];
+    const cw = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
+    if (cw <= 1e-4) return null;
+    return [(cx / cw * 0.5 + 0.5) * w, (1 - (cy / cw * 0.5 + 0.5)) * h];
+  }
+
+  // ---------------- WebGL setup ----------------
+  const gl = canvas.getContext('webgl', { antialias: true, alpha: true });
+  if (!gl) {
+    sourceBadge.textContent = 'Brak WebGL';
+    sourceBadge.className = 'badge warn';
+  }
+
+  const VS = `
+    attribute vec3 aPos;
+    attribute vec3 aNorm;
+    uniform mat4 uMvp;
+    uniform mat4 uView;
+    varying vec3 vNorm;
+    varying vec3 vWorldPos;
+    varying vec3 vViewPos;
+    void main() {
+      vWorldPos = aPos;
+      vNorm = normalize(aNorm);
+      vec4 vp = uView * vec4(aPos, 1.0);
+      vViewPos = vp.xyz;
+      gl_Position = uMvp * vec4(aPos, 1.0);
+    }
+  `;
+  const FS = `
+    precision mediump float;
+    varying vec3 vNorm;
+    varying vec3 vWorldPos;
+    varying vec3 vViewPos;
+    uniform int uMode;      // 0=solid, 1=xray, 2=wire
+    uniform int uClipAxis;  // 0=x, 1=y, 2=z
+    uniform float uClipVal; // world threshold
+    uniform float uBand;    // glow band width
+    void main() {
+      float coord = uClipAxis == 0 ? vWorldPos.x : (uClipAxis == 1 ? vWorldPos.y : vWorldPos.z);
+      if (coord > uClipVal) discard;
+      float edgeDist = uClipVal - coord;
+      vec3 N = normalize(vNorm);
+      if (!gl_FrontFacing) N = -N;
+      vec3 V = normalize(-vViewPos);
+      vec3 L1 = normalize(vec3(0.55, 0.75, 0.95));
+      vec3 L2 = normalize(vec3(-0.7, -0.3, 0.5));
+      float d1 = max(dot(N, L1), 0.0);
+      float d2 = max(dot(N, L2), 0.0);
+      float spec = pow(max(dot(reflect(-L1, N), V), 0.0), 36.0);
+      float fres = pow(1.0 - max(dot(N, V), 0.0), 2.3);
+      float rimCut = (1.0 - smoothstep(0.0, uBand, edgeDist));
+
+      if (uMode == 2) {
+        vec3 col = mix(vec3(0.22, 0.74, 0.97), vec3(0.95, 0.98, 1.0), rimCut * 0.8);
+        gl_FragColor = vec4(col, 0.92);
+        return;
+      }
+      if (uMode == 1) {
+        vec3 base = vec3(0.08, 0.55, 0.85);
+        vec3 glow = vec3(0.22, 0.92, 1.0);
+        vec3 col = base * (0.25 + 0.35 * d1) + glow * (fres * 1.15 + rimCut * 0.9);
+        float alpha = clamp(0.18 + fres * 0.72 + rimCut * 0.55, 0.12, 0.96);
+        gl_FragColor = vec4(col, alpha);
+        return;
+      }
+      // Solid bionic titanium/ceramic shading
+      vec3 baseCol = gl_FrontFacing ? vec3(0.76, 0.82, 0.89) : vec3(0.19, 0.58, 0.76);
+      vec3 hemi = mix(vec3(0.18, 0.24, 0.34), vec3(0.95, 0.98, 1.0), 0.5 + 0.5 * N.z);
+      vec3 col = baseCol * (0.28 * hemi + 0.65 * d1 + 0.24 * d2) + vec3(0.32) * spec;
+      col += vec3(0.16, 0.84, 1.0) * (rimCut * 0.85);
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `;
+
+  function compileShader(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      console.error('Shader error:', gl.getShaderInfoLog(s));
+    }
+    return s;
+  }
+
+  let prog, loc = {}, posBuf, normBuf, wireBuf;
+  let vertexCount = 0, wireVertexCount = 0;
+
+  if (gl) {
+    prog = gl.createProgram();
+    gl.attachShader(prog, compileShader(gl.VERTEX_SHADER, VS));
+    gl.attachShader(prog, compileShader(gl.FRAGMENT_SHADER, FS));
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
+    loc = {
+      aPos: gl.getAttribLocation(prog, 'aPos'),
+      aNorm: gl.getAttribLocation(prog, 'aNorm'),
+      uMvp: gl.getUniformLocation(prog, 'uMvp'),
+      uView: gl.getUniformLocation(prog, 'uView'),
+      uMode: gl.getUniformLocation(prog, 'uMode'),
+      uClipAxis: gl.getUniformLocation(prog, 'uClipAxis'),
+      uClipVal: gl.getUniformLocation(prog, 'uClipVal'),
+      uBand: gl.getUniformLocation(prog, 'uBand'),
+    };
+    posBuf = gl.createBuffer();
+    normBuf = gl.createBuffer();
+    wireBuf = gl.createBuffer();
+  }
+
+  function uploadGeometry(positions, normals) {
+    if (!gl || !positions.length) return;
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < positions.length; i += 3) {
+      const x = positions[i], y = positions[i + 1], z = positions[i + 2];
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    }
+    state.bmin = [minX, minY, minZ];
+    state.bmax = [maxX, maxY, maxZ];
+    state.center = [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5];
+    const ext = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 1e-3);
+    state.radius = ext * 0.5;
+    state.dist = ext * 1.65;
+    state.triCount = Math.floor(positions.length / 9);
+    vertexCount = Math.floor(positions.length / 3);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, normals, gl.STATIC_DRAW);
+
+    // Subsample wireframe edges if huge so rendering stays smooth
+    const maxWireTris = 18000;
+    const step = Math.max(1, Math.ceil(state.triCount / maxWireTris));
+    const wireCount = Math.ceil(state.triCount / step) * 6;
+    const wire = new Float32Array(wireCount * 3);
+    let o = 0;
+    for (let t = 0; t < state.triCount; t += step) {
+      const b = t * 9;
+      const ax = positions[b], ay = positions[b + 1], az = positions[b + 2];
+      const bx = positions[b + 3], by = positions[b + 4], bz = positions[b + 5];
+      const cx = positions[b + 6], cy = positions[b + 7], cz = positions[b + 8];
+      wire[o++] = ax; wire[o++] = ay; wire[o++] = az;
+      wire[o++] = bx; wire[o++] = by; wire[o++] = bz;
+      wire[o++] = bx; wire[o++] = by; wire[o++] = bz;
+      wire[o++] = cx; wire[o++] = cy; wire[o++] = cz;
+      wire[o++] = cx; wire[o++] = cy; wire[o++] = cz;
+      wire[o++] = ax; wire[o++] = ay; wire[o++] = az;
+    }
+    wireVertexCount = Math.floor(o / 3);
+    gl.bindBuffer(gl.ARRAY_BUFFER, wireBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, wire.subarray(0, o), gl.STATIC_DRAW);
+  }
+
+  // ---------------- STL Parser (Binary + ASCII) ----------------
+  function parseSTL(buffer) {
+    const dv = new DataView(buffer);
+    if (buffer.byteLength >= 84) {
+      const triCount = dv.getUint32(80, true);
+      if (84 + triCount * 50 === buffer.byteLength && triCount > 0) {
+        const pos = new Float32Array(triCount * 9);
+        const norm = new Float32Array(triCount * 9);
+        let off = 84;
+        for (let i = 0; i < triCount; i++) {
+          let nx = dv.getFloat32(off, true), ny = dv.getFloat32(off + 4, true), nz = dv.getFloat32(off + 8, true);
+          off += 12;
+          const b = i * 9;
+          for (let v = 0; v < 3; v++) {
+            pos[b + v * 3] = dv.getFloat32(off, true);
+            pos[b + v * 3 + 1] = dv.getFloat32(off + 4, true);
+            pos[b + v * 3 + 2] = dv.getFloat32(off + 8, true);
+            off += 12;
+          }
+          if (Math.hypot(nx, ny, nz) < 1e-5) {
+            const ux = pos[b + 3] - pos[b], uy = pos[b + 4] - pos[b + 1], uz = pos[b + 5] - pos[b + 2];
+            const vx = pos[b + 6] - pos[b], vy = pos[b + 7] - pos[b + 1], vz = pos[b + 8] - pos[b + 2];
+            nx = uy * vz - uz * vy; ny = uz * vx - ux * vz; nz = ux * vy - uy * vx;
+          }
+          for (let v = 0; v < 3; v++) {
+            norm[b + v * 3] = nx; norm[b + v * 3 + 1] = ny; norm[b + v * 3 + 2] = nz;
+          }
+          off += 2;
+        }
+        return { positions: pos, normals: norm };
+      }
+    }
+    // ASCII fallback
+    const text = new TextDecoder().decode(buffer);
+    const re = /vertex\s+([+-]?\d*\.?\d+(?:[eE][+-]?\d+)?)\s+([+-]?\d*\.?\d+(?:[eE][+-]?\d+)?)\s+([+-]?\d*\.?\d+(?:[eE][+-]?\d+)?)/g;
+    const verts = [];
+    let m;
+    while ((m = re.exec(text)) !== null) verts.push(parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3]));
+    const pos = new Float32Array(verts);
+    const norm = new Float32Array(verts.length);
+    for (let i = 0; i < pos.length; i += 9) {
+      const ux = pos[i + 3] - pos[i], uy = pos[i + 4] - pos[i + 1], uz = pos[i + 5] - pos[i + 2];
+      const vx = pos[i + 6] - pos[i], vy = pos[i + 7] - pos[i + 1], vz = pos[i + 8] - pos[i + 2];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const l = Math.hypot(nx, ny, nz) || 1;
+      nx /= l; ny /= l; nz /= l;
+      for (let v = 0; v < 3; v++) { norm[i + v * 3] = nx; norm[i + v * 3 + 1] = ny; norm[i + v * 3 + 2] = nz; }
+    }
+    return { positions: pos, normals: norm };
+  }
+
+  function base64ToArrayBuffer(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+  }
+
+  // ---------------- Demo organic arch geometry (fallback when no STL yet) ----------------
+  function buildDemoArch() {
+    const pos = [], norm = [];
+    const segU = 64, segV = 28, R = 68, r0 = 20;
+    function pt(u, v) {
+      const ang = (u / segU) * Math.PI * 1.15 - Math.PI * 0.075;
+      const phi = (v / segV) * Math.PI * 2;
+      const rib = 1 + 0.14 * Math.sin(ang * 14) * Math.cos(phi * 3);
+      const r = r0 * (0.72 + 0.38 * Math.sin(ang)) * rib;
+      const x = Math.cos(ang) * R + Math.cos(ang) * Math.cos(phi) * r;
+      const z = Math.sin(ang) * R * 0.85 + Math.sin(ang) * Math.cos(phi) * r;
+      const y = Math.sin(phi) * r * (0.85 + 0.15 * Math.cos(ang * 2));
+      return [x, y, z];
+    }
+    function pushTri(a, b, c) {
+      const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+      const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const l = Math.hypot(nx, ny, nz) || 1;
+      nx /= l; ny /= l; nz /= l;
+      pos.push(...a, ...b, ...c);
+      norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+    }
+    for (let u = 0; u < segU; u++) {
+      for (let v = 0; v < segV; v++) {
+        const a = pt(u, v), b = pt(u + 1, v), c = pt(u + 1, v + 1), d = pt(u, v + 1);
+        pushTri(a, b, c);
+        pushTri(a, c, d);
+      }
+    }
+    state.zones = [
+      { name: 'A1', role: 'ground_contact', center_mm: [-66, 0, -14] },
+      { name: 'A2', role: 'ground_contact', center_mm: [66, 0, -14] },
+      { name: 'L1', role: 'load', center_mm: [0, 0, 58] },
+    ];
+    state.hotspots = [[0, 0, 48], [-34, 0, 38], [34, 0, 38]];
+    state.isDemo = true;
+    uploadGeometry(new Float32Array(pos), new Float32Array(norm));
+  }
+
+  // ---------------- Render loop ----------------
+  function drawOverlay(mvp, w, h) {
+    if (!state.showWolff) { overlay.innerHTML = ''; return; }
+    const parts = [];
+    const anchors = state.zones.filter(z => z.role === 'anchor' || z.role === 'ground_contact');
+    const loads = state.zones.filter(z => z.role === 'load');
+
+    // Wolff principal stress trajectories between loads & anchors via hotspots
+    const pairs = [];
+    for (const l of loads) {
+      for (const a of anchors) {
+        if (Array.isArray(l.center_mm) && Array.isArray(a.center_mm)) {
+          pairs.push([l.center_mm, a.center_mm]);
+        }
+      }
+    }
+    for (const [p1, p2] of pairs) {
+      const s1 = projectPoint(mvp, p1, w, h);
+      const s2 = projectPoint(mvp, p2, w, h);
+      if (!s1 || !s2) continue;
+      const midWorld = [
+        (p1[0] + p2[0]) * 0.5,
+        (p1[1] + p2[1]) * 0.5,
+        Math.max(p1[2], p2[2]) * 0.85,
+      ];
+      const sm = projectPoint(mvp, midWorld, w, h) || [(s1[0] + s2[0]) * 0.5, (s1[1] + s2[1]) * 0.5];
+      parts.push(`<path d="M ${s1[0].toFixed(1)} ${s1[1].toFixed(1)} Q ${sm[0].toFixed(1)} ${sm[1].toFixed(1)} ${s2[0].toFixed(1)} ${s2[1].toFixed(1)}" fill="none" stroke="rgba(56,189,248,0.85)" stroke-width="1.8" stroke-dasharray="5 3" />`);
+    }
+
+    // Strokes / organic spine lines if available
+    for (const st of state.strokes.slice(0, 12)) {
+      const pts = st.points_mm || [];
+      if (pts.length < 2) continue;
+      const d = [];
+      for (const p of pts) {
+        const sp = projectPoint(mvp, p, w, h);
+        if (sp) d.push(`${d.length ? 'L' : 'M'} ${sp[0].toFixed(1)} ${sp[1].toFixed(1)}`);
+      }
+      if (d.length >= 2) {
+        parts.push(`<path d="${d.join(' ')}" fill="none" stroke="rgba(34,211,238,0.45)" stroke-width="1.2" />`);
+      }
+    }
+
+    // Zones markers
+    for (const z of state.zones.slice(0, 16)) {
+      const c = z.center_mm;
+      if (!Array.isArray(c) || c.length < 3) continue;
+      const sp = projectPoint(mvp, c, w, h);
+      if (!sp) continue;
+      const col = z.role === 'load' ? '#f87171' : (z.role === 'keep_out' ? '#60a5fa' : '#34d399');
+      const lbl = String(z.name || z.role || '').slice(0, 10);
+      parts.push(`<circle cx="${sp[0].toFixed(1)}" cy="${sp[1].toFixed(1)}" r="4.5" fill="${col}" fill-opacity="0.85" stroke="#0b0f17" stroke-width="1" />`);
+      parts.push(`<text x="${(sp[0] + 7).toFixed(1)}" y="${(sp[1] + 3).toFixed(1)}" font-size="10" font-weight="600" fill="${col}" stroke="rgba(0,0,0,0.6)" stroke-width="2" paint-order="stroke">${lbl}</text>`);
+    }
+
+    // Von Mises hotspots
+    state.hotspots.slice(0, 5).forEach((hs, idx) => {
+      const pt = Array.isArray(hs) ? hs : hs.pos_mm;
+      if (!Array.isArray(pt) || pt.length < 3) return;
+      const sp = projectPoint(mvp, pt, w, h);
+      if (!sp) return;
+      parts.push(`<circle cx="${sp[0].toFixed(1)}" cy="${sp[1].toFixed(1)}" r="6" fill="none" stroke="#fbbf24" stroke-width="1.6" />`);
+      parts.push(`<text x="${(sp[0] + 8).toFixed(1)}" y="${(sp[1] - 4).toFixed(1)}" font-size="9.5" font-weight="700" fill="#fbbf24" stroke="rgba(0,0,0,0.6)" stroke-width="2" paint-order="stroke">HS${idx + 1}</text>`);
+    });
+
+    overlay.innerHTML = parts.join('');
+  }
+
+  function render() {
+    if (state.scanning) {
+      state.ctSlice += state.scanDir * 0.008;
+      if (state.ctSlice <= 0.06) { state.ctSlice = 0.06; state.scanDir = 1; }
+      if (state.ctSlice >= 1.0) { state.ctSlice = 1.0; state.scanDir = -1; }
+      ctSlider.value = Math.round(state.ctSlice * 100);
+      ctVal.textContent = `${Math.round(state.ctSlice * 100)}%`;
+    }
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(1, Math.floor(rect.width * dpr));
+    const h = Math.max(1, Math.floor(rect.height * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w; canvas.height = h;
+    }
+    if (gl && vertexCount > 0) {
+      gl.viewport(0, 0, w, h);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.enable(gl.DEPTH_TEST);
+      if (state.viewMode === 'xray') {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+      } else {
+        gl.disable(gl.BLEND);
+        gl.depthMask(true);
+      }
+
+      const cx = state.center[0] + state.panX;
+      const cy = state.center[1] + state.panY;
+      const cz = state.center[2];
+      const eye = [
+        cx + state.dist * Math.cos(state.pitch) * Math.cos(state.yaw),
+        cy + state.dist * Math.cos(state.pitch) * Math.sin(state.yaw),
+        cz + state.dist * Math.sin(state.pitch),
+      ];
+      const view = mat4LookAt(eye, [cx, cy, cz], [0, 0, 1]);
+      const proj = mat4Perspective(0.76, w / h, state.radius * 0.02, state.radius * 30);
+      const mvp = mat4Mul(proj, view);
+
+      const minC = state.bmin[state.ctAxis], maxC = state.bmax[state.ctAxis];
+      const clipVal = minC + (maxC - minC) * state.ctSlice + 1e-3;
+      const band = Math.max((maxC - minC) * 0.022, 0.5);
+
+      gl.useProgram(prog);
+      gl.uniformMatrix4fv(loc.uMvp, false, mvp);
+      gl.uniformMatrix4fv(loc.uView, false, view);
+      gl.uniform1i(loc.uMode, state.viewMode === 'xray' ? 1 : (state.viewMode === 'wire' ? 2 : 0));
+      gl.uniform1i(loc.uClipAxis, state.ctAxis);
+      gl.uniform1f(loc.uClipVal, clipVal);
+      gl.uniform1f(loc.uBand, band);
+
+      gl.enableVertexAttribArray(loc.aPos);
+      gl.enableVertexAttribArray(loc.aNorm);
+      gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
+      gl.vertexAttribPointer(loc.aNorm, 3, gl.FLOAT, false, 0, 0);
+
+      if (state.viewMode === 'wire') {
+        gl.bindBuffer(gl.ARRAY_BUFFER, wireBuf);
+        gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, 0, 0);
+        gl.drawArrays(gl.LINES, 0, wireVertexCount);
+      } else {
+        gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+        gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, 0, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
+      }
+      drawOverlay(mvp, rect.width, rect.height);
+    }
+    requestAnimationFrame(render);
+  }
+
+  // ---------------- Pointer controls ----------------
+  let dragging = false, lastX = 0, lastY = 0;
+  canvas.addEventListener('pointerdown', e => {
+    dragging = true; lastX = e.clientX; lastY = e.clientY;
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    const dx = e.clientX - lastX, dy = e.clientY - lastY;
+    lastX = e.clientX; lastY = e.clientY;
+    state.yaw -= dx * 0.008;
+    state.pitch = Math.max(-1.45, Math.min(1.45, state.pitch + dy * 0.008));
+  });
+  canvas.addEventListener('pointerup', () => { dragging = false; });
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    state.dist = Math.max(state.radius * 0.4, Math.min(state.radius * 12, state.dist * (e.deltaY > 0 ? 1.1 : 0.9)));
+  }, { passive: false });
+  window.addEventListener('keydown', e => {
+    if (e.key === 'r' || e.key === 'R') {
+      state.yaw = 0.72; state.pitch = 0.42; state.dist = state.radius * 3.3;
+    }
+  });
+
+  // ---------------- UI buttons ----------------
+  function setViewMode(m) {
+    state.viewMode = m;
+    document.getElementById('btnSolid').classList.toggle('active', m === 'solid');
+    document.getElementById('btnXray').classList.toggle('active', m === 'xray');
+    document.getElementById('btnWire').classList.toggle('active', m === 'wire');
+  }
+  function setAxis(a) {
+    state.ctAxis = a;
+    document.getElementById('btnAxisX').classList.toggle('active', a === 0);
+    document.getElementById('btnAxisY').classList.toggle('active', a === 1);
+    document.getElementById('btnAxisZ').classList.toggle('active', a === 2);
+  }
+  document.getElementById('btnSolid').onclick = () => setViewMode('solid');
+  document.getElementById('btnXray').onclick = () => setViewMode('xray');
+  document.getElementById('btnWire').onclick = () => setViewMode('wire');
+  document.getElementById('btnWolff').onclick = (e) => {
+    state.showWolff = !state.showWolff;
+    e.currentTarget.classList.toggle('active', state.showWolff);
+  };
+  document.getElementById('btnAxisX').onclick = () => setAxis(0);
+  document.getElementById('btnAxisY').onclick = () => setAxis(1);
+  document.getElementById('btnAxisZ').onclick = () => setAxis(2);
+  ctSlider.oninput = () => {
+    state.ctSlice = Number(ctSlider.value) / 100;
+    ctVal.textContent = `${ctSlider.value}%`;
+  };
+  btnScan.onclick = () => {
+    state.scanning = !state.scanning;
+    btnScan.textContent = state.scanning ? '⏸' : '▶';
+    btnScan.classList.toggle('active', state.scanning);
+  };
+  document.getElementById('btnRefresh').onclick = () => requestLiveMesh();
+
+  document.getElementById('btnAskCritique').onclick = () => {
+    sendRpc('ui/message', {
+      role: 'user',
+      content: [{ type: 'text', text: 'Oceń aktualny model 3D z podglądu (SF, hotspoty naprężeń, szczelność, przekrój CT) i zaproponuj poprawki przez biotopo_patch_spec.' }],
+    });
+  };
+
+  // ---------------- HUD update ----------------
+  function applyMetrics(sc) {
+    if (!sc || typeof sc !== 'object') return;
+    if (sc.project_name) projectTitle.textContent = sc.project_name;
+    const sm = sc.solver_meta || {};
+    const pr = sc.print_report || {};
+    const sf = sm.safety_factor != null ? Number(sm.safety_factor).toFixed(2) : '—';
+    const tgt = sm.target_safety_factor != null ? Number(sm.target_safety_factor).toFixed(2) : '—';
+    document.getElementById('mSf').textContent = `${sf} / ${tgt}`;
+    document.getElementById('mMass').textContent = pr.selected_mass_g != null ? `${Math.round(pr.selected_mass_g)} g` : '—';
+    document.getElementById('mWt').textContent = pr.is_watertight === true ? 'TAK' : (pr.is_watertight === false ? 'NIE' : '—');
+    document.getElementById('mComp').textContent = sm.connected_components != null ? String(sm.connected_components) : '—';
+    document.getElementById('mFaces').textContent = sm.faces != null ? Number(sm.faces).toLocaleString('pl-PL') : (state.triCount ? state.triCount.toLocaleString('pl-PL') : '—');
+    document.getElementById('mBackend').textContent = sm.sdf_accel_backend || 'numpy';
+
+    if (Array.isArray(sc.zones)) state.zones = sc.zones;
+    if (Array.isArray(sc.strokes)) state.strokes = sc.strokes;
+    if (Array.isArray(sm.stress_hotspots_mm)) state.hotspots = sm.stress_hotspots_mm;
+    if (sc.view_mode) setViewMode(sc.view_mode);
+    if (sc.ct_axis === 'x') setAxis(0);
+    if (sc.ct_axis === 'y') setAxis(1);
+    if (sc.ct_axis === 'z') setAxis(2);
+    if (typeof sc.ct_slice === 'number') {
+      state.ctSlice = Math.max(0.05, Math.min(1.0, sc.ct_slice));
+      ctSlider.value = Math.round(state.ctSlice * 100);
+      ctVal.textContent = `${Math.round(state.ctSlice * 100)}%`;
+    }
+    if (typeof sc.show_wolff === 'boolean') {
+      state.showWolff = sc.show_wolff;
+      document.getElementById('btnWolff').classList.toggle('active', state.showWolff);
+    }
+  }
+
+  // ---------------- SEP-1865 MCP Apps JSON-RPC Bridge ----------------
+  let rpcId = 1;
+  const pending = new Map();
+
+  function sendRpc(method, params) {
+    const id = rpcId++;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      window.parent.postMessage({ jsonrpc: '2.0', id, method, params: params || {} }, '*');
+      setTimeout(() => {
+        if (pending.has(id)) {
+          pending.delete(id);
+          reject(new Error(`Timeout waiting for ${method}`));
+        }
+      }, 20000);
+    });
+  }
+  function sendNotify(method, params) {
+    window.parent.postMessage({ jsonrpc: '2.0', method, params: params || {} }, '*');
+  }
+
+  function applyHostContext(ctx) {
+    if (!ctx) return;
+    if (ctx.theme) document.documentElement.setAttribute('data-theme', ctx.theme);
+    const vars = ctx.styles && ctx.styles.variables;
+    if (vars && typeof vars === 'object') {
+      for (const [k, v] of Object.entries(vars)) {
+        document.documentElement.style.setProperty(k, String(v));
+      }
+    }
+  }
+
+  async function requestLiveMesh() {
+    setStatus('Ładowanie siatki…');
+    try {
+      const res = await sendRpc('tools/call', { name: 'biotopo_viewer_get_mesh', arguments: {} });
+      const sc = res && res.structuredContent;
+      if (!sc) { setStatus('Brak danych siatki'); return; }
+      applyMetrics(sc);
+      if (sc.stl_base64) {
+        const buf = base64ToArrayBuffer(sc.stl_base64);
+        const parsed = parseSTL(buf);
+        if (parsed.positions.length > 0) {
+          state.isDemo = false;
+          uploadGeometry(parsed.positions, parsed.normals);
+          sourceBadge.textContent = sc.is_truncated ? 'Podgląd Live (STL)' : 'Live STL';
+          sourceBadge.className = 'badge ok';
+          setStatus(`Załadowano ${state.triCount.toLocaleString('pl-PL')} trójkątów`);
+          return;
+        }
+      }
+      sourceBadge.textContent = 'Demo (brak STL)';
+      sourceBadge.className = 'badge warn';
+      setStatus(sc.message || 'Brak wygenerowanego STL w Studio');
+    } catch (err) {
+      setStatus('Tryb lokalny / Demo');
+      sourceBadge.textContent = 'Demo preview';
+      sourceBadge.className = 'badge';
+    }
+  }
+
+  window.addEventListener('message', (ev) => {
+    const msg = ev.data;
+    if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+    if (msg.id != null && pending.has(msg.id)) {
+      const p = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) p.reject(new Error(msg.error.message || 'RPC error'));
+      else p.resolve(msg.result);
+      return;
+    }
+    if (msg.method === 'ui/notifications/host-context-changed') {
+      applyHostContext(msg.params);
+    } else if (msg.method === 'ui/notifications/tool-result') {
+      const sc = msg.params && msg.params.structuredContent;
+      if (sc) applyMetrics(sc);
+      requestLiveMesh();
+    } else if (msg.method === 'ui/notifications/tool-input') {
+      setStatus('Odbieranie parametrów…');
+    }
+  });
+
+  async function initMcpApp() {
+    buildDemoArch();
+    requestAnimationFrame(render);
+    try {
+      const initRes = await sendRpc('ui/initialize', {
+        protocolVersion: '2025-11-21',
+        appInfo: { name: 'biotopo-3d-viewer', version: '1.3.1' },
+        appCapabilities: {},
+      });
+      if (initRes && initRes.hostContext) applyHostContext(initRes.hostContext);
+      state.hostCaps = (initRes && initRes.hostCapabilities) || {};
+      if (state.hostCaps.message) chatActions.style.display = 'flex';
+      sendNotify('ui/notifications/initialized', {});
+      sendNotify('ui/notifications/size-changed', { height: 520 });
+      await requestLiveMesh();
+    } catch {
+      sourceBadge.textContent = 'Demo preview';
+      setStatus('Podgląd offline (demo łuk bioniczny)');
+    }
+  }
+
+  initMcpApp();
+})();
+</script>
+</body>
+</html>

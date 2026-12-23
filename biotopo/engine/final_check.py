@@ -19,19 +19,19 @@ Result fields (all MPa / mm / s):
   loose_parts   voxel components not connected to the main body
   h_mm, elements, time_s, solver
 
-Opt-in extensions (Domino D2; absent options = unchanged behaviour and output):
-  temperature   uniform temperature change dT [K] as initial strain eps0 = alpha*dT (pkt 88); alpha from
+Opt-in extensions (absent options = unchanged behaviour and output):
+  temperature   uniform temperature change dT [K] as initial strain eps0 = alpha*dT; alpha from
                 `alpha_per_k` argument > `Material.alpha_per_k` > table `THERMAL_ALPHA_PER_K` > process heuristics
-  load_cases    list of load arrangements of the zone/plate loads (pkt 89): `full`, `half_x-`, `half_x+`,
+  load_cases    list of load arrangements of the zone/plate loads: `full`, `half_x-`, `half_x+`,
                 `half_y-`, `side_y+`, `point(x,y,P)` [mm, mm, N downward], `thermal` (temperature only);
                 `wind+` / `wind-` = zone loads + snow + wind in / against `loads.wind_dir_deg` (D6, `wind_factor`).
                 each case: {name, pattern, factor=1, temperature_factor=1 if dT else 0, split_mm, radius_mm}.
                 Report: `load_cases` (per case) + `envelope` (max stress/displacement, min SF, governing cases).
-  modal         first n natural frequencies (pkt 90) with the static supports: lumped mass from the voxels,
+  modal         first n natural frequencies with the static supports: lumped mass from the voxels,
                 shift-invert Lanczos (small) or LOBPCG + AMG (large); per mode f [Hz], effective modal mass
                 ratios x/y/z (`mass_participation`) and kinetic-energy direction shares (`direction_share`).
 
-Real scale and self weight (Domino D5, pkt 88-90):
+Real scale and self weight:
   real_scale    `loads.model_scale` = s > 1 (model 1:s) -> the voxel model is analysed as the real object: physical
                 element edge h_real = h * s (stiffness ~ h, thermal force ~ h^2, mass ~ h^3), zone/point forces are real
                 newtons (as in the optimiser), plate pressures act on the real area (x s^2). Stresses MPa and
@@ -45,6 +45,45 @@ Real scale and self weight (Domino D5, pkt 88-90):
                 e.g. 0.1-0.2 of a crowd; point loads from `load_cases` are not turned into mass).
   note          zone forces are taken as given x dynamic_factor (as before D5); the optimiser additionally scales live
                 loads by gravity_g (`gravity_scales_live_load`) - with gravity_g != 1 the two can differ.
+
+Opt-in (both off = identical result and keys):
+  coating       {material_id | E_mpa, nu, allowable_mpa, ...; t_nom_mm; thickness_ratio_vertex | _face; embed_depth}:
+                the coating is an embedded membrane (plane stress in the tangent plane, stiffness through the Hex8
+                shape functions of the element containing each surface sample, `coated_skeleton.coating_fem_setup`);
+                its mass joins self weight and modal mass. Report key `coating`: sf_coating (allowable / p99.9 of the
+                coating von Mises), tau_interface_max_mpa + delamination_ok, wrinkling_sf (Allen); `meets_target`
+                then also needs sf_coating >= 1, delamination_ok and wrinkling_sf >= 1 (if any point is compressed).
+  export_deformation_field
+                `deformation_field` = {u_static_mm (governing case), mode1_disp_norm (1st mode, max nodal norm 1,
+                largest component positive)} as float32 (V, 3) arrays sampled at the vertices of the checked mesh.
+
+Opt-in (`biotopo.engine.orthotropic_mechanics`; all off = identical result and keys):
+  orthotropic_print_axis
+                'x' | 'y' | 'z' | (x, y, z) | {axis, ez_ratio, nu_z, gz_ratio, strengths{Xt..Syz}, f_star}: printed
+                layers normal to the axis (transversely isotropic D rotated by the Bond matrix replaces the isotropic
+                D in the stiffness, stresses, thermal load and modal analysis). Report key `orthotropic`: Tsai-Wu
+                (load-linear FI = 1/R) `tsai_wu_p98`, `sf_tsai_wu_p98`, `sf_tsai_wu_max_excl`, interlayer
+                `delamination_risk_pct` (FI_delam >= 1/target) ...; the strength part of `meets_target` is then
+                sf_tsai_wu_p98 >= target and sf_tsai_wu_max_excl >= 1 (instead of the von Mises sf_p98).
+  buckling_modes
+                k > 0: first k linear buckling load multipliers lambda of every static case with compression
+                (geometric stiffness K_G of the case stresses, -K_G phi = mu K phi). Report key `buckling` with
+                status ok / fails / inconclusive; `meets_target` needs a proven lambda_crit >= buckling target
+                (Sturm count of K + target K_G up to 45k DOF, converged LOBPCG above); inconclusive does not pass.
+  fatigue_cycles
+                N | {n_cycles, r_ratio=0, basquin_b=-0.12, ultimate_mpa, endurance_limit_mpa}: Goodman per voxel on the signed
+                von Mises stress (S_u = allowable unless given; S_e = endurance_limit_mpa if given, else Basquin).
+                Report key `fatigue` + top-level `fatigue_ok`, `fatigue_sf_p98`; `meets_target` needs
+                sf_goodman_p98 >= `fatigue_target_factor` (None -> target) and sf_goodman_min_excl >= 1. 0 / None
+                cycles = off (fatigue never blocks unless requested).
+  buckling_target_factor
+                required buckling multiplier; None -> max(target, 2.0), or max(target, 3.0) for a thin-walled spec
+                (internal_core_mode hollow_shell, construction_mode ribbed_monocoque / double_skin /
+                tension_membrane / geodesic_diagrid, shell strokes). Reported as buckling.target + target_source.
+  strength criterion
+                with `orthotropic_print_axis` the strength part of `meets_target` is Tsai-Wu instead of the
+                isotropic sf_p98 / sf_max_excl (kept as reference); `strength_criterion` = 'tsai_wu' | 'von_mises'
+                (key present only when a D15 option is used).
 """
 
 from __future__ import annotations
@@ -63,7 +102,7 @@ DEFAULT_MAX_ELEMENTS = 200_000  # interactive budget (small parts: seconds; furn
 MIN_H_MM = 0.5
 MAX_H_MM = 3.0
 
-# Linear thermal expansion coefficients [1/K] for materials in biotopo.materials (pkt 88). Used until
+# Linear thermal expansion coefficients [1/K] for materials in biotopo.materials. Used until
 # `Material.alpha_per_k` exists; a material attribute (if present and > 0) always wins over this table.
 THERMAL_ALPHA_PER_K: Dict[str, float] = {
     "pla": 6.8e-5, "petg": 6.8e-5, "asa": 9.0e-5, "pa_cf": 4.0e-5, "tpu": 1.5e-4,
@@ -203,7 +242,7 @@ MODAL_DIRECT_MAX_DOF = 45_000  # same switch as the static solver (sparse LU bel
 
 
 def _modal_analysis(fem, fixed_dofs, rho_elem, n: int, e_factor: float = 1.0, method: str = "auto",
-                    extra_node_mass_t: Optional[np.ndarray] = None) -> Dict[str, Any]:
+                    extra_node_mass_t: Optional[np.ndarray] = None, return_mode1: bool = False) -> Dict[str, Any]:
     """K phi = omega^2 M phi on the voxel model. Units: K [N/mm], M [t] -> omega^2 [1/s^2].
 
     `fem.h` is the physical element edge (model h x model_scale), so the mass is the real one. `extra_node_mass_t`
@@ -306,6 +345,10 @@ def _modal_analysis(fem, fixed_dofs, rho_elem, n: int, e_factor: float = 1.0, me
         res["note"] = k_cap_note
     if worst_res > 1e-3:
         res["warning"] = f"Postacie słabo zbieżne (residuum {worst_res:.1e}) — zwiększ h_mm albo zmień metodę."
+    if return_mode1 and len(vals):  # D10: full first mode vector (the caller removes the key)
+        u1 = np.zeros(fem.ndof)
+        u1[free] = vecs[:, 0]
+        res["_mode1_u"] = u1
     return res
 
 
@@ -361,8 +404,8 @@ def _voxelize(mesh, h: float, origin, shape):
     w3 = (A[:, 0] - px) * (B[:, 1] - py) - (B[:, 0] - px) * (A[:, 1] - py)
     with np.errstate(divide="ignore", invalid="ignore"):
         l1, l2, l3 = w1 / d, w2 / d, w3 / d
+        zhit = l1 * A[:, 2] + l2 * B[:, 2] + l3 * C[:, 2]
     inside = ok & (l1 >= 0) & (l2 >= 0) & (l3 >= 0)
-    zhit = l1 * A[:, 2] + l2 * B[:, 2] + l3 * C[:, 2]
     ii, jj, zhit = ii[inside], jj[inside], zhit[inside]
     valid = (ii >= 0) & (ii < nx) & (jj >= 0) & (jj < ny)
     ii, jj, zhit = ii[valid], jj[valid], zhit[valid]
@@ -384,6 +427,9 @@ def _voxelize(mesh, h: float, origin, shape):
     np.add.at(diff, (cpair[m], k1[m]), -1)
     solid = (np.cumsum(diff, axis=1, dtype=np.int16)[:, :nz] > 0).reshape(nx, ny, nz)
     return solid, int(odd.sum())
+
+
+voxelize_mesh = _voxelize
 
 
 def _voxel_fraction(mesh, h, origin, shape, ss=2):
@@ -459,6 +505,7 @@ class _VoxelFEM:
         self.ndof = 3 * self.nn
         self.frac = frac[el[:, 0], el[:, 1], el[:, 2]].astype(np.float64)
         self.edof = (3 * self.enodes[:, :, None] + np.arange(3)).reshape(-1, 24)
+        self.extra_K: Optional[Tuple[np.ndarray, np.ndarray]] = None  # D10: (element ids, (n, 24, 24)) coating blocks
 
     @property
     def nel(self) -> int:
@@ -486,6 +533,15 @@ class _VoxelFEM:
                 b2 = blocks.pop()
                 b1 = blocks.pop()
                 blocks.append(b1 + b2)
+        if self.extra_K is not None:  # D10 coating (absolute stiffness [N/mm], not scaled by E_elem / frac)
+            x_ids, x_ke = self.extra_K
+            ed = fmap[self.edof[x_ids]]
+            r = np.repeat(ed, 24, axis=1).ravel()
+            c = np.tile(ed, (1, 24)).ravel()
+            v = np.asarray(x_ke, dtype=np.float64).reshape(len(x_ids), -1).ravel()
+            ok = (r >= 0) & (c >= 0)
+            blocks.append(sp.coo_matrix((v[ok], (r[ok].astype(np.int32), c[ok].astype(np.int32))),
+                                        shape=(nf, nf)).tocsr())
         while len(blocks) > 1:
             b2 = blocks.pop()
             b1 = blocks.pop()
@@ -496,21 +552,109 @@ class _VoxelFEM:
         us, used, res = self.solve_many([f], fixed_dofs, tol=tol)
         return us[0], used, res
 
-    def solve_many(self, fs, fixed_dofs, tol=1e-8):
-        """Solve K u = f for several load cases with one assembly/factorisation (AMG hierarchy)."""
+    # D21a: floor AMG-CG tolerance above attainable accuracy of ill-conditioned voxel systems
+    # (SuperLU on BM-02 gives 2.2e-8 > 1e-8; pyamg cg recomputes true residual every 8 it. and stalls).
+    AMG_TOL_FLOOR = 1e-6
+    AMG_MAXITER = 500
+    DIRECT_FALLBACK_MAX_FREE = 250_000
+    VOXEL_MG_MIN_FREE = 45_000  # D22: below this the sparse LU path is faster and exact
+    VOXEL_MG_AUTO_THREADS_DOF = 200_000  # auto threads: 4 from ~200k free DOF, else 1
+
+    def solve_many(self, fs, fixed_dofs, tol=1e-8, *, solver="auto", threads="auto"):
+        """Solve K u = f for several load cases with one assembly/factorisation.
+
+        Independent of compute engine (`classic` / `v2`):
+          - ``solver="auto"`` (default): Voxel-MG above ~45k free DOF; direct/AMG below or on fallback.
+          - ``solver="mg"``: always try Voxel-MG first (with fallback to classic CSR on error).
+          - ``solver="amg"``: force classic pyamg AMG-CG path.
+          - ``solver="direct"``: force SuperLU direct factorization (with fallback to AMG on error).
+          - ``threads="auto"``: 4 Numba threads when ``len(free) >= 200_000``, else 1; or explicit int >= 1.
+        """
+        solver_req = str(solver or "auto").strip().lower()
+        if solver_req not in ("auto", "mg", "amg", "direct"):
+            raise ValueError(f"Nieznany final_check_solver={solver!r}; dozwolone: 'auto', 'mg', 'amg', 'direct'.")
+        if isinstance(threads, str):
+            if threads.strip().lower() != "auto":
+                raise ValueError(f"Nieznany final_check_threads={threads!r}; dozwolone: 'auto' lub liczba całkowita >= 1.")
+            n_threads_auto = True
+            n_threads_val = 1
+        else:
+            n_threads_auto = False
+            n_threads_val = max(1, int(threads))
+
+        self.solver_fallback_reason = None
+        self.v2_fallback_reason = None
         fixed = np.zeros(self.ndof, bool)
         fixed[fixed_dofs] = True
         free = np.flatnonzero(~fixed)
         if len(free) == 0:
             return [np.zeros(self.ndof) for _ in fs], "fixed", 0.0
+
+        n_threads = (4 if len(free) >= self.VOXEL_MG_AUTO_THREADS_DOF else 1) if n_threads_auto else n_threads_val
+        try_mg = solver_req == "mg" or (solver_req == "auto" and len(free) > self.VOXEL_MG_MIN_FREE)
+        if try_mg:
+            from biotopo.engine.voxel_mg_solver import VoxelMGError, solve_voxel_mg
+
+            prev_numba_threads = None
+            numba_mod = None
+            use_parallel = n_threads > 1
+            try:
+                if use_parallel:
+                    try:
+                        import numba as _numba
+
+                        numba_mod = _numba
+                        prev_numba_threads = int(_numba.get_num_threads())
+                        max_t = int(getattr(_numba, "config", None).NUMBA_NUM_THREADS)
+                        _numba.set_num_threads(max(1, min(n_threads, max_t)))
+                    except Exception:
+                        numba_mod = None
+                        prev_numba_threads = None
+                        use_parallel = False
+                us, info = solve_voxel_mg(
+                    self.el,
+                    self.frac,
+                    self.E_elem,
+                    None,
+                    self.h,
+                    fs,
+                    fixed_dofs,
+                    tol=max(float(tol), self.AMG_TOL_FLOOR),
+                    ke_unit=self.KE,
+                    extra_K=self.extra_K,
+                    fallback="none",
+                    parallel=use_parallel,
+                )
+                self.v2_info = {k: v for k, v in info.items() if k != "levels"}
+                return us, info["solver"], float(info["rel_residual"])
+            except (VoxelMGError, MemoryError) as exc:
+                reason = f"{type(exc).__name__}: {exc}"
+                self.solver_fallback_reason = reason
+                self.v2_fallback_reason = reason
+            finally:
+                if numba_mod is not None and prev_numba_threads is not None:
+                    try:
+                        numba_mod.set_num_threads(prev_numba_threads)
+                    except Exception:
+                        pass
+
         K = self._assemble(free)
         used = "direct"
-        if len(free) <= 45_000:
+        state: Dict[str, Any] = {"ml2": None, "lu": None, "fallback": None}
+        use_direct = solver_req == "direct" or (solver_req in ("auto", "mg") and len(free) <= self.VOXEL_MG_MIN_FREE)
+        if use_direct:
             from scipy.sparse.linalg import factorized
 
-            lu = factorized(K.tocsc())
-            solve_one = lambda b: lu(b)  # noqa: E731
-        else:
+            try:
+                lu = factorized(K.tocsc())
+                solve_one = lambda b: lu(b)  # noqa: E731
+            except Exception as exc:
+                if solver_req == "direct":
+                    self.solver_fallback_reason = f"{type(exc).__name__}: {exc}"
+                    use_direct = False
+                else:
+                    raise
+        if not use_direct:
             import pyamg
 
             xyz = self.nxyz - self.nxyz.mean(0)
@@ -523,19 +667,28 @@ class _VoxelFEM:
             Bn[0::3, 5], Bn[1::3, 5] = -y, x
             ml = pyamg.smoothed_aggregation_solver(K, B=Bn[free], max_coarse=500)
             used = "amg_cg"
-            state = {"ml2": None}
+            amg_tol = max(float(tol), self.AMG_TOL_FLOOR)
 
             def solve_one(b):
                 nb = float(np.linalg.norm(b)) or 1.0
-                uf = ml.solve(b, tol=tol, accel="cg", maxiter=1500)
+                uf = ml.solve(b, tol=amg_tol, accel="cg", maxiter=self.AMG_MAXITER)
                 if not np.all(np.isfinite(uf)) or float(np.linalg.norm(b - K @ uf)) / nb > 1e-5:
-                    if state["ml2"] is None:
-                        state["ml2"] = pyamg.smoothed_aggregation_solver(
-                            K, max_coarse=500,
-                            presmoother=("jacobi", {"omega": 0.5, "iterations": 2}),
-                            postsmoother=("jacobi", {"omega": 0.5, "iterations": 2}),
-                        )
-                    uf = state["ml2"].solve(b, tol=tol, accel="cg", maxiter=4000)
+                    if len(free) <= self.DIRECT_FALLBACK_MAX_FREE:
+                        if state["lu"] is None:
+                            from scipy.sparse.linalg import factorized
+
+                            state["lu"] = factorized(K.tocsc())
+                        uf = state["lu"](b)
+                        state["fallback"] = "direct"
+                    else:
+                        if state["ml2"] is None:
+                            state["ml2"] = pyamg.smoothed_aggregation_solver(
+                                K, B=Bn[free], max_coarse=500,
+                                presmoother=("jacobi", {"omega": 0.5, "iterations": 2}),
+                                postsmoother=("jacobi", {"omega": 0.5, "iterations": 2}),
+                            )
+                        uf = state["ml2"].solve(b, tol=amg_tol, accel="cg", maxiter=2000)
+                        state["fallback"] = "amg_cg_jacobi"
                 return uf
 
         us, worst = [], 0.0
@@ -550,6 +703,10 @@ class _VoxelFEM:
             u = np.zeros(self.ndof)
             u[free] = uf
             us.append(u)
+        if used == "amg_cg" and state["fallback"]:
+            used = f"amg_cg+{state['fallback']}"
+            if self.solver_fallback_reason is None:
+                self.solver_fallback_reason = f"amg_cg residual > 1e-5; fell back to {state['fallback']}"
         return us, used, worst
 
     def stresses(self, u):
@@ -733,6 +890,252 @@ def _wind_loads(fem, solid_shape, kpa: float, dir_deg: float, dyn: float):
     return out, info
 
 
+def _d15_setup_orthotropy(fem, cfg, mat_src, nu: float, is_core_elem) -> Dict[str, Any]:
+    """D15: replace the isotropic unit D / KE of `fem` by the rotated transversely isotropic layer matrix.
+
+    Returns the report header (or {'error': ...}); the resolved strengths travel in the private key `_strengths`.
+    ez_ratio / strengths: argument > material attribute (`ez_ratio`, `fdm_strengths_mpa`) > defaults from
+    yield_mpa, compressive_strength_ratio and z_strength_factor.
+    """
+    from biotopo.engine import orthotropic_mechanics as om
+
+    ez, ez_src = cfg.ez_ratio, "argument"
+    if ez is None:
+        attr = getattr(mat_src, "ez_ratio", None)
+        if attr is not None and float(attr) > 0.0:
+            ez, ez_src = float(attr), "material"
+        else:
+            ez, ez_src = om.DEFAULT_EZ_RATIO, "default"
+    try:
+        Dg = om.build_orthotropic_D_matrix(1.0, nu, ez, cfg.axis, cfg.nu_z, cfg.gz_ratio)
+    except ValueError as exc:
+        return {"error": f"orthotropic_print_axis: {exc}"}
+    fem.D = Dg
+    fem.KE = om.hex8_unit_stiffness_from_D(Dg)
+    try:
+        strengths = om.default_fdm_strengths(float(getattr(mat_src, "yield_mpa", 0.0) or 0.0) or 1.0,
+                                             float(getattr(mat_src, "compressive_strength_ratio", 1.0) or 1.0),
+                                             float(getattr(mat_src, "z_strength_factor", 1.0) or 1.0))
+    except (TypeError, ValueError) as exc:
+        return {"error": f"material: {exc}"}
+    st_src = "material (yield_mpa, compressive_strength_ratio, z_strength_factor)"
+    mat_st = getattr(mat_src, "fdm_strengths_mpa", None)
+    if isinstance(mat_st, dict) and mat_st:
+        for k, v in mat_st.items():
+            if k not in om.STRENGTH_KEYS:
+                continue
+            if isinstance(v, bool):
+                return {"error": f"material.fdm_strengths_mpa.{k} musi być skończoną liczbą > 0 (podano {v!r})"}
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                return {"error": f"material.fdm_strengths_mpa.{k}: niepoprawna wartość {v!r}"}
+            if not np.isfinite(fv) or fv <= 0.0:
+                return {"error": f"material.fdm_strengths_mpa.{k} musi być skończoną liczbą > 0 (podano {v!r})"}
+            strengths[k] = fv
+        st_src = "material (fdm_strengths_mpa)"
+    if cfg.strengths:
+        strengths.update(cfg.strengths)
+        st_src = "argument" if set(cfg.strengths) >= set(om.STRENGTH_KEYS) else st_src + " + argument"
+    nu_z = nu if cfg.nu_z is None else float(cfg.nu_z)
+    gz = (ez * (1.0 + nu) / (1.0 + nu_z)) if cfg.gz_ratio is None else float(cfg.gz_ratio)
+    info: Dict[str, Any] = {
+        "print_axis": [round(float(v), 6) for v in cfg.axis], "ez_ratio": round(float(ez), 6),
+        "ez_ratio_source": ez_src, "nu": nu, "nu_z": nu_z, "gz_ratio": round(gz, 6),
+        "strengths_mpa": {k: round(float(v), 4) for k, v in strengths.items()}, "strengths_source": st_src,
+        "f_star": cfg.f_star, "_strengths": strengths, "notes": [],
+    }
+    if nu > 0.42:
+        info["notes"].append("pełne całkowanie 2x2x2 (bez SRI) — przy nu > 0.42 możliwe blokowanie objętościowe")
+    if is_core_elem is not None:  # one KE per model: the core gets the skin's layers (split = separate task)
+        info["core_orthotropy_assumed"] = "same_as_skin"
+        info["warning"] = ("rdzeń kompozytu dostaje tę samą ortotropię co skóra (jedna macierz KE na model); "
+                           "Tsai-Wu liczony tylko w skórze — sztywność rdzenia jest przybliżona")
+    return info
+
+
+def _d15_reports(out, fem, fixed_dofs, names, us, t_factors, case_stress, cases, core, pool, allow_elem,
+                 ortho_cfg, ortho_info, n_buckling: int, fat_cfg, is_core_elem, has_coating: bool,
+                 target: float, b_target: Tuple[float, str] = (2.0, "max(target_safety_factor, 2.0)"),
+                 f_target: Optional[Tuple[float, str]] = None) -> None:
+    """D15 opt-in reports (`orthotropic`, `buckling`, `fatigue`) on the solved static cases (in place on `out`)."""
+    from biotopo.engine import orthotropic_mechanics as om
+
+    multi = len(names) > 1
+    if ortho_info is not None:
+        t1 = time.perf_counter()
+        mask, pm = core, pool
+        if is_core_elem is not None and (core & ~is_core_elem).any():
+            mask = core & ~is_core_elem
+            pm = pool & ~is_core_elem if (pool & ~is_core_elem).any() else mask
+        rows = []
+        for name, u, tf in zip(names, us, t_factors):
+            tw = om.compute_tsai_wu_index(case_stress(u, tf), ortho_cfg.axis, ortho_info["_strengths"],
+                                          f_star=ortho_cfg.f_star, mask=mask,
+                                          delamination_threshold=1.0 / max(target, 1e-9))
+            ids = np.flatnonzero(pm)
+            i_max = int(ids[int(np.argmax(tw["fi"][ids]))])
+            rows.append(dict(name=name, p98=tw["tsai_wu_p98"], max_excl=float(tw["fi"][i_max]), idx=i_max,
+                             d98=tw["delamination_fi_p98"], risk=tw["delamination_risk_pct"],
+                             gov=tw["delamination_governs_pct"]))
+        r98 = max(rows, key=lambda r: r["p98"])
+        rmx = max(rows, key=lambda r: r["max_excl"])
+        sf98_raw = 1.0 / max(r98["p98"], 1e-9)       # decisions on unrounded values, rounding only for the report
+        sfmx_raw = 1.0 / max(rmx["max_excl"], 1e-9)
+        sf98, sfmx = round(min(99.0, sf98_raw), 2), round(min(99.0, sfmx_raw), 2)
+        rep = {k: v for k, v in ortho_info.items() if not k.startswith("_")}
+        rep.update(
+            tsai_wu_p98=round(r98["p98"], 4), sf_tsai_wu_p98=sf98, tsai_wu_max_excl=round(rmx["max_excl"], 4),
+            sf_tsai_wu_max_excl=sfmx, hotspot_mm=[round(float(v), 1) for v in fem.exyz[rmx["idx"]]],
+            delamination_fi_p98=round(max(r["d98"] for r in rows), 4),
+            delamination_risk_pct=round(max(r["risk"] for r in rows), 3),
+            delamination_threshold_fi=round(1.0 / max(target, 1e-9), 4),
+            delamination_governs_pct=round(r98["gov"], 2), governing_case=r98["name"],
+            ok=bool(sf98_raw >= target and sfmx_raw >= 1.0), time_s=round(time.perf_counter() - t1, 3),
+        )
+        if multi:
+            rep["cases"] = [{"name": r["name"], "sf_tsai_wu_p98": round(min(99.0, 1.0 / max(r["p98"], 1e-9)), 2),
+                             "sf_tsai_wu_max_excl": round(min(99.0, 1.0 / max(r["max_excl"], 1e-9)), 2),
+                             "delamination_risk_pct": round(r["risk"], 3)} for r in rows]
+        rep["notes"] = list(rep["notes"]) + [
+            "FI = 1/R (liniowy w obciążeniu): FI = 1 na powierzchni Tsai-Wu; sf_tsai_wu = 1/FI względem "
+            "wytrzymałości charakterystycznych (strengths_mpa), bez z_strength_factor jako globalnej redukcji",
+            "delamination_risk_pct = % wokseli (frac >= 0.5) z FI_delam >= 1/target (otwieranie + ścinanie "
+            "międzywarstwowe); sf_p98 / vm_* powyżej liczone są na naprężeniach z modelu ortotropowego",
+        ]
+        out["orthotropic"] = rep
+    if n_buckling > 0:
+        bt, bt_src = float(b_target[0]), str(b_target[1])
+        t1 = time.perf_counter()
+        try:
+            fixed = np.zeros(fem.ndof, bool)
+            fixed[np.asarray(fixed_dofs, dtype=np.int64)] = True
+            free = np.flatnonzero(~fixed)
+            K = fem._assemble(free)
+            direct = len(free) <= om.BUCKLING_DIRECT_MAX_DOF
+            K_solve = near_null = None
+            rows = []
+            for i in range(len(names)):  # every case: compression of a slender member may sit in any of them
+                s_i = case_stress(us[i], t_factors[i])
+                comp = om.has_compression(s_i)
+                try:
+                    if comp and K_solve is None and near_null is None:
+                        if direct:
+                            import scipy.sparse.linalg as spla
+
+                            K_solve = spla.splu(K.tocsc()).solve
+                        else:
+                            near_null = om.rigid_body_modes(fem.nxyz)[free]
+                    KG = (om.assemble_geometric_stiffness(fem.enodes, s_i, fem.h, fem.nn, frac=fem.frac)[free][:, free]
+                          if comp else sp.csr_matrix((len(free), len(free))))
+                    r = om.solve_linear_buckling(K, KG, k=n_buckling, K_solve=K_solve, near_null=near_null,
+                                                 method="auto" if direct else "lobpcg", compressive=comp,
+                                                 check_shift=bt if direct else None)
+                except Exception as exc:  # one failing case makes the result inconclusive, not a pass
+                    r = {"status": "failed", "lambdas": [], "lambda_crit": None, "max_rel_residual": 0.0,
+                         "method": "error", "error": str(exc)}
+                ok_i, basis_i, why_i = om.buckling_verdict(r, bt)
+                rows.append(dict(name=names[i], ok=ok_i, basis=basis_i, reason=why_i, **r))
+            oks = [r["ok"] for r in rows]
+            ok = False if any(o is False for o in oks) else (None if any(o is None for o in oks) else True)
+            live = [r for r in rows if r["lambda_crit"] is not None]
+            g = min(live, key=lambda r: r["lambda_crit"]) if live else (
+                next((r for r in rows if r["ok"] is not True), rows[0]))
+            lam = g["lambda_crit"]
+            rep = {
+                "modes_requested": int(n_buckling),
+                "status": {True: "ok", False: "fails", None: "inconclusive"}[ok], "ok": ok, "target": bt,
+                "target_source": bt_src,
+                "case": g["name"], "lambda_crit": None if lam is None else round(float(lam), 5),
+                "lambdas": [round(float(v), 5) for v in g["lambdas"]],
+                "method": g["method"], "free_dofs": int(len(free)),
+                "max_rel_residual": float(f"{max(r['max_rel_residual'] for r in rows):.2e}"),
+                "cases_analysed": len(rows),
+                "cases": [{"name": r["name"], "status": r["status"], "ok": r["ok"], "basis": r["basis"],
+                           "reason": r["reason"],
+                           "lambda_crit": None if r["lambda_crit"] is None else round(float(r["lambda_crit"]), 5),
+                           **({"sturm_negative_count": r["sturm"]["negative_count"]} if r.get("sturm") else {}),
+                           **({"lambda_lower_bound": r["lambda_lower_bound"]} if r.get("lambda_lower_bound")
+                              is not None else {}),
+                           **({"error": r["error"]} if r.get("error") else {}),
+                           **({"note": r["note"]} if r.get("note") else {})} for r in rows],
+                "time_s": round(time.perf_counter() - t1, 3),
+                "note": ("λ = mnożnik całego stanu naprężeń przypadku (z ciężarem własnym i temperaturą, jeśli są); "
+                         "wyboczenie liniowe bez imperfekcji — dla konstrukcji wrażliwych na imperfekcje "
+                         "(cienkie powłoki) wynik jest nieostrożny; ok = True tylko przy dowiedzionym λ_crit ≥ target "
+                         "(test Sturma K + target·K_G, pełne widmo albo zbieżny solver), nierozstrzygnięte nie zalicza "
+                         "meets_target"),
+            }
+            if ok is None:
+                rep["warning"] = next(r["reason"] for r in rows if r["ok"] is None)
+            if not direct:
+                rep["note"] += "; model > 45k DOF: LOBPCG bez certyfikatu Sturma"
+            if has_coating:
+                rep["not_modelled"] = ["naprężenia membranowe powłoki (D10) w K_G"]
+            out["buckling"] = rep
+        except Exception as exc:  # the static check stays valid; an unanswered buckling request does not pass
+            out["buckling"] = {"error": f"Analiza wyboczenia nie powiodła się: {exc}", "ok": None,
+                               "status": "inconclusive", "target": bt, "target_source": bt_src}
+    if fat_cfg is not None:
+        t1 = time.perf_counter()
+        su = fat_cfg["ultimate_mpa"]
+        se_fix = fat_cfg.get("endurance_limit_mpa")
+        ft, ft_src = f_target if f_target is not None else (target, "target_safety_factor")
+        su_arr = np.broadcast_to(np.asarray(allow_elem if su is None else su, dtype=np.float64), (fem.nel,))
+        f_mask, f_pool = core, pool
+        core_masked = False
+        if is_core_elem is not None and (core & ~is_core_elem).any():
+            f_mask = core & ~is_core_elem
+            f_pool = pool & ~is_core_elem if (pool & ~is_core_elem).any() else f_mask
+            core_masked = True
+        mask_ids = np.flatnonzero(f_mask)
+        pool_in_mask = f_pool[f_mask]
+        rows = []
+        for name, u, tf in zip(names, us, t_factors):
+            gd = om.compute_goodman_safety_factor(om.signed_von_mises(case_stress(u, tf)[f_mask]), su_arr[f_mask],
+                                                  fat_cfg["n_cycles"], fat_cfg["r_ratio"], fat_cfg["basquin_b"],
+                                                  endurance_mpa=se_fix)
+            use_m = np.asarray(gd["usage"], dtype=np.float64)
+            ids_local = np.flatnonzero(pool_in_mask)
+            i_local = int(ids_local[int(np.argmax(use_m[ids_local]))])
+            i_max = int(mask_ids[i_local])
+            rows.append(dict(name=name, u98=float(np.percentile(use_m, 98)), umax=float(use_m[i_local]), idx=i_max))
+        r98 = max(rows, key=lambda r: r["u98"])
+        rmx = max(rows, key=lambda r: r["umax"])
+        sf98_raw = 1.0 / max(r98["u98"], 1e-9)
+        sfmx_raw = 1.0 / max(rmx["umax"], 1e-9)
+        sf98, sfmx = round(min(99.0, sf98_raw), 2), round(min(99.0, sfmx_raw), 2)
+        rep = {
+            "n_cycles": fat_cfg["n_cycles"], "r_ratio": fat_cfg["r_ratio"], "basquin_b": fat_cfg["basquin_b"],
+            "se_source": "endurance_limit_mpa" if se_fix is not None else "basquin S_u·N^b",
+            "ultimate_source": "argument" if su is not None else "allowable_mpa",
+            "stress_measure": "signed von Mises (znak I1)",
+            "sf_goodman_p98": sf98, "sf_goodman_min_excl": sfmx, "governing_case": r98["name"],
+            "hotspot_mm": [round(float(v), 1) for v in fem.exyz[rmx["idx"]]],
+            "ok": bool(sf98_raw >= ft and sfmx_raw >= 1.0), "target": ft, "target_source": ft_src,
+            "time_s": round(time.perf_counter() - t1, 3),
+            "note": ("cykl od σmin = R·σmax do σmax = pełny stan przypadku; S_e(N) = S_u·N^b (Basquin), Goodman bez "
+                     "premii za ściskające naprężenie średnie; b = -0.12 to wartość robocza dla FDM, nie stała "
+                     "zwalidowana"),
+        }
+        if se_fix is None:
+            rep["se_over_su"] = round(float(fat_cfg["n_cycles"] ** fat_cfg["basquin_b"]), 5)
+        else:
+            rep["endurance_limit_mpa"] = se_fix
+            rep["note"] = ("cykl od σmin = R·σmax do σmax = pełny stan przypadku; S_e = endurance_limit_mpa (podana "
+                           "wytrzymałość zmęczeniowa przy N cyklach), S_u ogranicza naprężenie średnie; Goodman bez "
+                           "premii za ściskające naprężenie średnie")
+        if core_masked:
+            rep["core_masked_out"] = True
+            rep["note"] += "; w kompozycie skóra–rdzeń zmęczenie liczone tylko dla elementów skóry (rdzeń wyłączony)"
+        if multi:
+            rep["cases"] = [{"name": r["name"], "sf_goodman_p98": round(min(99.0, 1.0 / max(r["u98"], 1e-9)), 2)}
+                            for r in rows]
+        out["fatigue"] = rep
+        out["fatigue_ok"] = rep["ok"]               # separate top-level fields (Antigravity decision 2026-12-19)
+        out["fatigue_sf_p98"] = sf98
+
+
 def run_final_check(
     spec: BionicSpec,
     mesh: Any,
@@ -746,6 +1149,18 @@ def run_final_check(
     self_weight: Optional[bool] = None,
     e_mode: str = "short",
     climate_loads: Optional[bool] = None,
+    coating: Optional[Dict[str, Any]] = None,
+    export_deformation_field: bool = False,
+    orthotropic_print_axis: Optional[Any] = None,
+    buckling_modes: int = 0,
+    fatigue_cycles: Optional[float] = None,
+    buckling_target_factor: Optional[float] = None,
+    fatigue_target_factor: Optional[float] = None,
+    engine: Optional[str] = None,
+    final_check_solver: Optional[str] = None,
+    final_check_threads: Optional[Any] = None,
+    export_stress_field: bool = False,
+    precast_joints: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Analyse the finished body `mesh` (trimesh.Trimesh or path) with BCs from `spec` zones.
 
@@ -766,6 +1181,13 @@ def run_final_check(
     `load_cases` (else `spec.loads.load_cases` if that field exists) replaces the default case set with load
     arrangements of the same zone/plate loads; the report gets per-case results and an `envelope`.
     `modal` (n or {n, e_factor, method}) adds `modal` with the first n natural frequencies (same supports).
+
+    D10 (opt-in): `coating` adds a thin coating as an embedded membrane (report key `coating`, see module docstring);
+    `export_deformation_field=True` adds `deformation_field` (u_static_mm, mode1_disp_norm as float32 (V, 3)).
+
+    D15 (opt-in): `orthotropic_print_axis` (FDM layers, Tsai-Wu, delamination -> key `orthotropic`),
+    `buckling_modes` (linear buckling with K_G -> key `buckling`), `fatigue_cycles` (Goodman/Basquin -> key
+    `fatigue`); see the module docstring. Defaults (None, 0, None) leave the check unchanged.
     """
     import trimesh
 
@@ -773,6 +1195,34 @@ def run_final_check(
     from biotopo.materials import get_material
 
     t0 = time.perf_counter()
+    raw_engine = engine if engine is not None else getattr(spec, "engine", "classic")
+    engine_requested = str(raw_engine or "classic").strip().lower()
+    if engine_requested not in ("classic", "v2"):
+        raise ValueError(f"Nieznany silnik engine={raw_engine!r}; dozwolone: 'classic', 'v2'.")
+    raw_fc_solver = (
+        final_check_solver
+        if final_check_solver is not None
+        else getattr(spec.optimizer, "final_check_solver", "auto")
+    )
+    fc_solver_req = str(raw_fc_solver or "auto").strip().lower()
+    if fc_solver_req not in ("auto", "mg", "amg", "direct"):
+        raise ValueError(
+            f"Nieznany final_check_solver={raw_fc_solver!r}; dozwolone: 'auto', 'mg', 'amg', 'direct'."
+        )
+    raw_fc_threads = (
+        final_check_threads
+        if final_check_threads is not None
+        else getattr(spec.optimizer, "final_check_threads", "auto")
+    )
+    if isinstance(raw_fc_threads, str):
+        if raw_fc_threads.strip().lower() != "auto":
+            raise ValueError(
+                f"Nieznany final_check_threads={raw_fc_threads!r}; dozwolone: 'auto' lub liczba całkowita >= 1."
+            )
+        fc_threads_req: Any = "auto"
+    else:
+        fc_threads_req = max(1, int(raw_fc_threads))
+    engine_used = "classic"  # D22: becomes "v2" when engine='v2' and solve_many used voxel multigrid
     # opt-in D2 options are validated before the (expensive) voxelisation
     lc_raw = load_cases if load_cases is not None else getattr(spec.loads, "load_cases", None)
     dT = temperature_uniform_k if temperature_uniform_k is not None else getattr(spec.loads, "temperature_uniform_k", None)
@@ -794,6 +1244,32 @@ def run_final_check(
         s_spec, opt_err = 1.0, f"loads.model_scale: niepoprawna wartość {getattr(ld, 'model_scale', None)!r}"
     if not np.isfinite(s_spec) or s_spec <= 0.0:
         opt_err = f"loads.model_scale musi być liczbą > 0 (podano {s_spec})"
+    coat_cfg: Optional[Dict[str, Any]] = None
+    if coating is not None:  # D10 opt-in, validated before the voxelisation
+        from biotopo.engine.coated_skeleton import parse_coating
+
+        try:
+            coat_cfg = parse_coating(coating)
+        except (ValueError, TypeError) as exc:
+            opt_err = str(exc)
+    ortho_cfg: Any = None
+    n_buckling = 0
+    fat_cfg: Optional[Dict[str, Any]] = None
+    b_factor: Optional[float] = None
+    f_factor: Optional[float] = None
+    if (orthotropic_print_axis is not None or buckling_modes or fatigue_cycles is not None
+            or buckling_target_factor is not None or fatigue_target_factor is not None):  # D15 opt-in
+        from biotopo.engine import orthotropic_mechanics as _om
+
+        try:
+            if orthotropic_print_axis is not None:
+                ortho_cfg = _om.parse_orthotropic_option(orthotropic_print_axis)
+            n_buckling = _om.parse_buckling_modes(buckling_modes)
+            fat_cfg = _om.parse_fatigue_option(fatigue_cycles)
+            b_factor = _om.parse_target_factor(buckling_target_factor, "buckling_target_factor")
+            f_factor = _om.parse_target_factor(fatigue_target_factor, "fatigue_target_factor")
+        except (ValueError, TypeError) as exc:
+            opt_err = str(exc)
     e_mode = str(e_mode or "short").strip().lower()
     if e_mode not in ("short", "dyn", "long"):
         opt_err = f"e_mode: nieznany tryb '{e_mode}' (short, dyn, long)"
@@ -818,7 +1294,7 @@ def run_final_check(
     if (
         fw is not None
         and bool(getattr(fw, "enabled", False))
-        and getattr(fw, "mode", None) in ("removable_mold", "open_top")
+        and getattr(fw, "mode", None) in ("removable_mold", "open_top", "modular_mold")
         and bool(getattr(fw, "use_composite_in_fem", False))
     ):
         cast_part = None
@@ -993,6 +1469,24 @@ def run_final_check(
     else:
         fem = _VoxelFEM(main, h, lo, float(mat.E_mpa) * e_ratio, float(getattr(mat, "nu", 0.35)), frac, scale=scale)
     out["elements"] = int(fem.nel)
+    ortho_info: Optional[Dict[str, Any]] = None
+    if ortho_cfg is not None:  # D15: transversely isotropic layers replace the isotropic D / KE (E = 1 units)
+        ortho_info = _d15_setup_orthotropy(fem, ortho_cfg, get_material(spec.material) if composite_active else mat,
+                                           float(nu_skin) if (composite_active and core_props is not None)
+                                           else float(getattr(mat, "nu", 0.35)), is_core_elem)
+        if "error" in ortho_info:
+            out.update(error=ortho_info["error"], time_s=round(time.perf_counter() - t0, 2))
+            return out
+    coat_setup: Optional[Dict[str, Any]] = None
+    if coat_cfg is not None:  # D10: coating stiffness blocks and mass (before any load / solve)
+        from biotopo.engine.coated_skeleton import coating_fem_setup
+
+        try:
+            coat_setup = coating_fem_setup(fem, fem_solid, lo, mesh, coat_cfg)
+        except ValueError as exc:
+            out.update(error=str(exc), time_s=round(time.perf_counter() - t0, 2))
+            return out
+        fem.extra_K = (coat_setup["eids"], coat_setup["Ke"])
     margin = max(h, 0.75)
     # Loads: zone forces x dynamic_factor (as in the optimiser). Distributed load types are not modelled here yet —
     # they are listed in `not_modelled` and then the target is never reported as met.
@@ -1167,6 +1661,11 @@ def run_final_check(
         gdir = gdir / gn if gn > 1e-9 else np.array([0.0, 0.0, -1.0])
         acc = gdir * 9.81 * g_mult * dyn * swf
         f_G, m_kg = fem.gravity_load(rho_elem, acc)
+        if coat_setup is not None:  # D10: coating mass in the self weight
+            for d in range(3):
+                if acc[d] != 0.0:
+                    f_G[d::3] += coat_setup["node_mass_kg"] * acc[d]
+            m_kg += float(coat_setup["node_mass_kg"].sum())
         out["self_weight"] = {
             "included": True, "mass_kg": round(m_kg, 3),
             "force_n": [round(float(v), 2) for v in f_G.reshape(-1, 3).sum(0)],
@@ -1174,7 +1673,7 @@ def run_final_check(
             "factors": {"gravity_g": g_mult, "dynamic_factor": dyn, "self_weight_factor": swf},
             "source": "argument self_weight" if self_weight is not None else "auto (real_scale + include_self_weight)",
         }
-    # ---- pkt 88: uniform temperature change as initial strain (opt-in)
+    # ---- uniform temperature change as initial strain (opt-in)
     f_T: Optional[np.ndarray] = None
     sig0: Optional[np.ndarray] = None
     if abs(dT) > 1e-12:
@@ -1189,7 +1688,7 @@ def run_final_check(
             tinfo.update(alpha_core_per_k=a_core, alpha_core_source=c_src)
         f_T, sig0 = fem.thermal_load(np.asarray(alpha_e, dtype=np.float64) * dT)
         out["temperature"] = tinfo
-    # ---- pkt 89: load arrangements (opt-in)
+    # ---- load arrangements (opt-in)
     lc_vecs: List[np.ndarray] = []
     lc_tf: List[float] = []
     lc_info: List[Dict[str, Any]] = []
@@ -1312,7 +1811,11 @@ def run_final_check(
         rhs = [r + f_G for r in rhs]
     if lc_list:
         rhs, names, t_factors = lc_vecs, [c["name"] for c in lc_list], lc_tf
-    us, solver_used, resid = fem.solve_many(rhs, fixed_dofs)
+    us, solver_used, resid = fem.solve_many(
+        rhs, fixed_dofs, solver=fc_solver_req, threads=fc_threads_req
+    )
+    if engine_requested == "v2" and str(solver_used).startswith("voxel_mg"):
+        engine_used = "v2"
     core = fem.frac >= 0.5
     if not core.any():
         core = np.ones(fem.nel, bool)
@@ -1402,8 +1905,23 @@ def run_final_check(
         max_displacement_mm=round(max(c["umax"] for c in cases), 4),
         voxel_mass_g=round(float((fem.frac * rho_elem).sum()) * h ** 3 * 1e-6, 1),  # model (printed part) mass
         solver=solver_used, rel_residual=float(f"{resid:.2e}"),
+        final_check_solver_used=solver_used,
+        final_check_solver_fallback_reason=getattr(fem, "solver_fallback_reason", None),
+        engine_requested=engine_requested,
+        engine_used=engine_used,
         time_s=round(time.perf_counter() - t0, 2),
     )
+    if engine_requested == "v2" and getattr(fem, "v2_fallback_reason", None):
+        out["engine_fallback_reason"] = fem.v2_fallback_reason
+    if coat_setup is not None:  # D10: coating stresses, interface shear and wrinkling over all static cases
+        from biotopo.engine.coated_skeleton import coating_fem_report
+
+        out["coating"] = coating_fem_report(coat_setup, fem, us, names, excl,
+                                            float(nu_skin) if (composite_active and core_props is not None)
+                                            else float(getattr(mat, "nu", 0.35)))
+        if abs(dT) > 1e-12:
+            out["coating"]["not_modelled"].insert(0, f"ΔT = {dT:g} K w powłoce (tylko rdzeń dostaje ε0 = αΔT)")
+        out["time_s"] = round(time.perf_counter() - t0, 2)
     if "temperature" in out:
         tc = [c for c in cases if c["vmax_all"] is not None]
         if tc:
@@ -1414,7 +1932,185 @@ def run_final_check(
                 note=("Naprężenia od skrępowanej rozszerzalności są największe przy podporach, które sf_max_excl "
                       "wycina; sf_max_incl_supports je obejmuje (z osobliwością utwierdzenia — wartość górna)."),
             )
-    # ---- pkt 90: natural frequencies (opt-in)
+    if ortho_info is not None or n_buckling > 0 or fat_cfg is not None:  # D15 opt-in reports on the static cases
+        from biotopo.engine import orthotropic_mechanics as _om2
+
+        _t_sf = float(getattr(spec.optimizer, "target_safety_factor", 2.0) or 2.0)
+        _d15_reports(out, fem, fixed_dofs, names, us, t_factors, _case_stress, cases, core, pool, allow_elem,
+                     ortho_cfg, ortho_info, n_buckling, fat_cfg, is_core_elem, coat_setup is not None,
+                     _t_sf, _om2.resolve_buckling_target(spec, _t_sf, b_factor),
+                     (f_factor, "argument fatigue_target_factor") if f_factor is not None
+                     else (_t_sf, "target_safety_factor"))
+        out["time_s"] = round(time.perf_counter() - t0, 2)
+    # ---- bionic_precast: optional dense stress field export & per-seam joint audit
+    if export_stress_field or precast_joints is not None:
+        h_real_m = float(fem.h) * 1e-3
+        exyz_m = fem.exyz * float(fem.scale if use_scale else 1.0) * 1e-3
+        s_env_list = [_case_stress(u_c, tf_c) for u_c, tf_c in zip(us, t_factors)]
+        # Compute dense stress envelope principal compression sigma3 & direction e3
+        s3_min = np.full(fem.nel, np.inf, dtype=np.float64)
+        s1_max = np.full(fem.nel, -np.inf, dtype=np.float64)
+        e3_dir = np.zeros((fem.nel, 3), dtype=np.float64)
+        e3_dir[:, 0] = 1.0
+        for s_c in s_env_list:
+            T_c = np.zeros((fem.nel, 3, 3), dtype=np.float64)
+            T_c[:, 0, 0] = s_c[:, 0]
+            T_c[:, 1, 1] = s_c[:, 1]
+            T_c[:, 2, 2] = s_c[:, 2]
+            T_c[:, 0, 1] = T_c[:, 1, 0] = s_c[:, 3]
+            T_c[:, 1, 2] = T_c[:, 2, 1] = s_c[:, 4]
+            T_c[:, 0, 2] = T_c[:, 2, 0] = s_c[:, 5]
+            ev_c, evec_c = np.linalg.eigh(T_c)
+            s3_c = ev_c[:, 0]
+            s1_c = ev_c[:, 2]
+            upd = s3_c < s3_min
+            if np.any(upd):
+                s3_min[upd] = s3_c[upd]
+                v_u = evec_c[upd, :, 0]
+                flip = v_u[:, 0] < 0.0
+                v_u[flip] *= -1.0
+                e3_dir[upd] = v_u
+            np.maximum(s1_max, s1_c, out=s1_max)
+        if export_stress_field:
+            out["stress_field"] = {
+                "exyz_mm": fem.exyz.astype(np.float32),
+                "h_real_mm": float(fem.h),
+                "scale": float(fem.scale if use_scale else 1.0),
+                "frac": fem.frac.astype(np.float32),
+                "sigma3_min_mpa": s3_min.astype(np.float32),
+                "sigma1_max_mpa": s1_max.astype(np.float32),
+                "e3_dir": e3_dir.astype(np.float32),
+            }
+        if precast_joints is not None:
+            pj_cfg = dict(precast_joints)
+            seams_x = [float(x) for x in (pj_cfg.get("seams_x_m") or pj_cfg.get("seams_m") or [])]
+            pad_t_m = float(pj_cfg.get("pad_thickness_mm", 8.0)) * 1e-3
+            pad_E = float(pj_cfg.get("pad_E_mpa", 600.0))
+            mu_p = float(pj_cfg.get("friction_mu", 0.60))
+            gamma_f = float(pj_cfg.get("gamma_friction", 1.25))
+            f_cd = float(pj_cfg.get("f_cd_mpa", 30.0))
+            p_arch = float(pj_cfg.get("arch_prestress_kn", 0.0))
+            p_deck = float(pj_cfg.get("deck_prestress_kn", 0.0))
+            tie_z_cut = pj_cfg.get("exclude_tie_z_below_m")
+            valid_bone = fem.frac >= 0.5
+            if tie_z_cut is not None:
+                valid_bone &= exyz_m[:, 2] >= float(tie_z_cut)
+            e_base_mpa = float(e_short * e_ratio)
+            t_over_h = min(pad_t_m / max(h_real_m, 1e-6), 0.95)
+            e_eq_mpa = (
+                1.0 / ((1.0 - t_over_h) / max(e_base_mpa, 1.0) + t_over_h / max(pad_E, 1.0))
+                if pad_t_m > 0.0
+                else e_base_mpa
+            )
+            pad_mask = np.zeros(fem.nel, dtype=bool)
+            pj_warnings: List[str] = []
+            seam_rows: List[Dict[str, Any]] = []
+            half_band = max(h_real_m * 0.65, 1e-3)
+            dx_slice = max(half_band * 2.0, h_real_m)
+            for s_idx, x_s in enumerate(seams_x, start=1):
+                smask = valid_bone & (np.abs(exyz_m[:, 0] - x_s) <= half_band)
+                pad_mask |= np.abs(exyz_m[:, 0] - x_s) <= h_real_m * 0.55
+                idx_s = np.flatnonzero(smask)
+                if len(idx_s) == 0:
+                    pj_warnings.append(f"Szew {s_idx} (x={x_s:+.2f} m): brak danych pola naprężeń.")
+                    seam_rows.append({
+                        "seam_id": s_idx, "x_m": round(x_s, 3), "e3_coverage_pct": 0.0,
+                        "compressed_in_sls": False, "ok": False, "warning": "no_field_data",
+                    })
+                    continue
+                dA = fem.frac[idx_s] * (h_real_m ** 3) / dx_slice
+                A_m2 = float(dA.sum())
+                zc = float(np.sum(dA * exyz_m[idx_s, 2]) / max(A_m2, 1e-12))
+                dz = exyz_m[idx_s, 2] - zc
+                I_y = float(np.sum(dA * dz ** 2))
+                y_bot = max(zc - float(exyz_m[idx_s, 2].min()), 0.05)
+                y_top = max(float(exyz_m[idx_s, 2].max()) - zc, 0.05)
+                W_bot = max(I_y / y_bot, 1e-6)
+                W_top = max(I_y / y_top, 1e-6)
+                r_core_top = W_bot / max(A_m2, 1e-9)
+                r_core_bot = W_top / max(A_m2, 1e-9)
+                # Weighted principal compression direction e3 on the section
+                valid_e3 = s3_min[idx_s] < -0.05
+                e3_cov = 100.0 * float(valid_e3.sum()) / max(len(idx_s), 1)
+                if valid_e3.any():
+                    w_e3 = np.abs(s3_min[idx_s][valid_e3])
+                    e3_avg = (e3_dir[idx_s][valid_e3] * w_e3[:, None]).sum(axis=0)
+                    e3_avg /= max(float(np.linalg.norm(e3_avg)), 1e-12)
+                    e3_ang = float(np.degrees(np.arctan2(e3_avg[2], max(abs(e3_avg[0]), 1e-9))))
+                else:
+                    e3_avg = np.array([1.0, 0.0, 0.0])
+                    e3_ang = 0.0
+                    pj_warnings.append(f"Szew {s_idx} (x={x_s:+.2f} m): brak ściskania |σ3|>0.05 MPa dla e3.")
+                N_p = p_arch + p_deck
+                max_ecc = 0.0
+                min_sig = 1e9
+                max_v_util = 0.0
+                max_b_util = 0.0
+                max_rot_mrad = 0.0
+                for s_c in s_env_list:
+                    s_sec = s_c[idx_s]
+                    sc = -s_sec[:, 0]
+                    N_kn = float(np.sum(sc * dA) * 1000.0) + N_p
+                    V_kn = float(np.sum(-s_sec[:, 5] * dA) * 1000.0)
+                    M_knm = float(np.sum(sc * dz * dA) * 1000.0)
+                    e_m = M_knm / N_kn if N_kn > 0 else 999.0
+                    ecc_r = (e_m / r_core_top) if e_m >= 0 else (abs(e_m) / r_core_bot)
+                    st_top = (N_kn * 1e-3) / max(A_m2, 1e-9) + (M_knm * 1e-3) / W_top
+                    st_bot = (N_kn * 1e-3) / max(A_m2, 1e-9) - (M_knm * 1e-3) / W_bot
+                    min_sig = min(min_sig, st_top, st_bot)
+                    max_ecc = max(max_ecc, ecc_r)
+                    v_rd = (mu_p * max(N_kn, 0.0)) / gamma_f
+                    max_v_util = max(max_v_util, abs(V_kn) / max(v_rd, 1e-6))
+                    max_b_util = max(max_b_util, max(st_top, st_bot) * 1.35 / max(f_cd, 1e-6))
+                    if pad_t_m > 0.0 and pad_E > 0.0:
+                        rot = abs(st_top - st_bot) / max(pad_E, 1.0) * pad_t_m / max(y_top + y_bot, 0.1) * 1000.0
+                        max_rot_mrad = max(max_rot_mrad, rot)
+                comp_ok = bool(min_sig >= 0.0 and max_ecc <= 1.0)
+                ok_s = bool(comp_ok and max_v_util <= 1.0 and max_b_util <= 1.0)
+                seam_rows.append({
+                    "seam_id": s_idx,
+                    "x_m": round(x_s, 3),
+                    "A_m2": round(A_m2, 3),
+                    "e3_dir": [round(float(v), 4) for v in e3_avg],
+                    "e3_angle_deg": round(e3_ang, 2),
+                    "e3_coverage_pct": round(e3_cov, 1),
+                    "max_ecc_ratio": round(max_ecc, 3),
+                    "min_edge_stress_mpa": round(min_sig, 2),
+                    "max_shear_util": round(max_v_util, 3),
+                    "max_bearing_util": round(max_b_util, 3),
+                    "max_rotation_mrad": round(max_rot_mrad, 3),
+                    "compressed_in_sls": comp_ok,
+                    "ok": ok_s,
+                })
+            # Temporarily soften pad voxels for the modal analysis below so f1 reflects joint pads
+            if bool(pad_mask.any()) and pad_t_m > 0.0:
+                _orig_E_pj = fem.E_elem.copy()
+                _new_E_pj = _orig_E_pj.copy()
+                _new_E_pj[pad_mask] = e_eq_mpa
+                fem.E_elem = _new_E_pj
+            else:
+                _orig_E_pj = None
+            pj_disclaimer = (
+                "uproszczona ocena styków (bez kontaktu, krata na płaszczyźnie szwu); nie używać do decyzji"
+            )
+            if pj_disclaimer not in pj_warnings:
+                pj_warnings.insert(0, pj_disclaimer)
+            out["precast_joints"] = {
+                "seams": seam_rows,
+                "all_compressed_sls": bool(all(r["compressed_in_sls"] for r in seam_rows)) if seam_rows else False,
+                "all_ok": bool(all(r["ok"] for r in seam_rows)) if seam_rows else False,
+                "disclaimer": pj_disclaimer,
+                "pad_thickness_mm": round(pad_t_m * 1000.0, 2),
+                "pad_E_mpa": pad_E,
+                "e_eq_pad_mpa": round(e_eq_mpa, 1),
+                "pad_voxels": int(pad_mask.sum()),
+                "warnings": pj_warnings,
+            }
+        else:
+            _orig_E_pj = None
+    else:
+        _orig_E_pj = None
+    # ---- natural frequencies (opt-in)
     try:
         mopt = _parse_modal(modal)
     except (ValueError, TypeError) as exc:
@@ -1423,12 +2119,15 @@ def run_final_check(
     if use_scale:
         out["real_mass_kg"] = round(float((fem.frac * np.broadcast_to(np.asarray(rho_elem, np.float64), (fem.nel,))).sum())
                                     * fem.h ** 3 * 1e-9, 3)
+    mode1_u: Optional[np.ndarray] = None
     if mopt["n"] > 0:
         extra_t = None
         lmf = float(mopt.get("load_mass_factor", 0.0) or 0.0)
         if lmf > 0.0:
             fz = -f[2::3] / max(dyn, 1e-9)            # static vertical (downward) live/plate load per node [N]
             extra_t = np.clip(fz, 0.0, None) * lmf / 9.81 * 1e-3  # kg -> t
+        if coat_setup is not None:  # D10: coating mass (non-structural for the voxel body)
+            extra_t = (0.0 if extra_t is None else extra_t) + coat_setup["node_mass_kg"] * 1e-3
         # frequencies: explicit modal.e_factor wins; else E_dyn_mpa of the material (if set) relative to the E used
         # in the static analysis; else the same E (result unchanged vs. pre-D6)
         e_used = e_short * e_ratio
@@ -1445,7 +2144,8 @@ def run_final_check(
             ef_modal, e_src, e_modal_mpa = 1.0, None, e_short
         try:
             out["modal"] = _modal_analysis(fem, fixed_dofs, rho_elem, mopt["n"], ef_modal, mopt["method"],
-                                           extra_node_mass_t=extra_t)
+                                           extra_node_mass_t=extra_t, return_mode1=bool(export_deformation_field))
+            mode1_u = out["modal"].pop("_mode1_u", None)
             if e_src and "error" not in out["modal"]:
                 out["modal"]["e_source"] = e_src
                 out["modal"]["E_modal_mpa"] = round(e_modal_mpa, 3)
@@ -1453,11 +2153,78 @@ def run_final_check(
                 out["modal"]["load_mass_factor"] = lmf
         except Exception as exc:  # the static check stays valid even if the eigen-solver fails
             out["modal"] = {"error": f"Analiza modalna nie powiodła się: {exc}"}
+        finally:
+            if _orig_E_pj is not None:
+                fem.E_elem = _orig_E_pj
         out["time_s"] = round(time.perf_counter() - t0, 2)
+    elif _orig_E_pj is not None:
+        fem.E_elem = _orig_E_pj
     target = float(getattr(spec.optimizer, "target_safety_factor", 2.0) or 2.0)
     out["target_safety_factor"] = target
-    out["meets_target"] = bool(out["sf_p98"] >= target and out["sf_max_excl"] >= 1.0 and out["load_path_ok"]
-                               and not out.get("not_modelled"))
+    if isinstance(out.get("orthotropic"), dict) and "ok" in out["orthotropic"]:
+        # D15 (decision 2026-12-19): with printed layers the strength criterion is Tsai-Wu (sf_tsai_wu_p98 >= target,
+        # sf_tsai_wu_max_excl >= 1); the isotropic von Mises sf_p98 stays in the report as a reference only
+        strength_ok = out["orthotropic"]["ok"] is True
+        out["strength_criterion"] = "tsai_wu"
+    else:
+        strength_ok = bool(out["sf_p98"] >= target and out["sf_max_excl"] >= 1.0)
+        if n_buckling > 0 or fat_cfg is not None:   # key only with D15 options (default report unchanged)
+            out["strength_criterion"] = "von_mises"
+    out["meets_target"] = bool(strength_ok and out["load_path_ok"] and not out.get("not_modelled"))
+    if "coating" in out:  # D10: the coating must hold too
+        cr = out["coating"]
+        out["meets_target"] = bool(out["meets_target"] and cr["sf_coating"] >= 1.0 and cr["delamination_ok"]
+                                   and (cr["wrinkling_sf"] is None or cr["wrinkling_sf"] >= 1.0))
+    for key in ("buckling", "fatigue"):  # D15: opt-in checks must hold too (fatigue only with fatigue_cycles > 0)
+        if isinstance(out.get(key), dict) and out[key].get("ok") is not True:  # inconclusive does not pass
+            out["meets_target"] = False
+    if isinstance(out.get("precast_joints"), dict) and out["precast_joints"].get("all_ok") is not True:
+        out["meets_target"] = False
+    if export_deformation_field:  # D10: displacement fields for the 3D view ("Oddychająca Konstrukcja")
+        from biotopo.engine.coated_skeleton import sample_nodal_field
+
+        t_df = time.perf_counter()
+        verts = np.asarray(mesh.vertices, dtype=np.float64)
+        df: Dict[str, Any] = {
+            "case": wmax["name"], "n_vertices": int(len(verts)),
+            "units": ("mm obiektu rzeczywistego przy real_scale (inaczej mm modelu); współrzędne wierzchołków w mm "
+                      "modelu; mode1_disp_norm bez wymiaru (max norma węzłowa = 1)"),
+            "u_static_mm": sample_nodal_field(fem, fem_solid, lo, u.reshape(-1, 3), verts).astype(np.float32),
+        }
+        m1 = mode1_u if mopt["n"] > 0 else None
+        f1 = None
+        if m1 is None:
+            e_used = e_short * e_ratio
+            if e_dyn is not None:
+                ef1 = e_dyn / e_used
+            elif abs(e_used - e_short) > 1e-9 * e_short:
+                ef1 = e_short / e_used
+            else:
+                ef1 = 1.0
+            x_t = None if coat_setup is None else coat_setup["node_mass_kg"] * 1e-3
+            try:
+                t_m = time.perf_counter()
+                md1 = _modal_analysis(fem, fixed_dofs, rho_elem, 1, ef1, "auto", extra_node_mass_t=x_t,
+                                      return_mode1=True)
+                m1 = md1.pop("_mode1_u", None)
+                f1 = md1["modes"][0]["f_hz"] if md1["modes"] else None
+                df["modal_time_s"] = round(time.perf_counter() - t_m, 3)
+            except Exception as exc:  # the static field stays valid
+                df["mode1_error"] = f"Postać 1 nie policzona: {exc}"
+        elif isinstance(out.get("modal"), dict) and out["modal"].get("modes"):
+            f1 = out["modal"]["modes"][0]["f_hz"]
+        if m1 is not None:
+            mv = m1.reshape(-1, 3)
+            nrm = np.linalg.norm(mv, axis=1)
+            mv = mv / max(float(nrm.max()), 1e-300)
+            k = int(np.argmax(np.abs(mv).ravel()))
+            if mv.ravel()[k] < 0.0:
+                mv = -mv
+            df["mode1_disp_norm"] = sample_nodal_field(fem, fem_solid, lo, mv, verts).astype(np.float32)
+        df["f1_hz"] = f1
+        df["time_s"] = round(time.perf_counter() - t_df, 3)
+        out["deformation_field"] = df
+        out["time_s"] = round(time.perf_counter() - t0, 2)
     if nodd:
         out["warning"] = f"Siatka nie jest szczelna: pominięto {nodd} kolumn wokseli (możliwe dziury w bryle)."
     return out

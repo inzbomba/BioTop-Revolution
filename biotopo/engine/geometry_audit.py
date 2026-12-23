@@ -1,14 +1,14 @@
-"""Geometry audit of a finished body against its spec (pkt 71, 75). Independent of the solver: it only reads the mesh,
+"""Geometry audit of a finished body against its spec. Independent of the solver: it only reads the mesh,
 the spec strokes/zones and (optionally) the skeleton written by the pipeline.
 
-pkt 71  `audit_plate_continuity_holes(mesh, spec, voxel_mm)`: unintended holes in plate-like strokes (`plate`, `shell`,
+`audit_plate_continuity_holes(mesh, spec, voxel_mm)`: unintended holes in plate-like strokes (`plate`, `shell`,
         `wall`). Strokes are grouped into surfaces, the built material of each surface is projected along its dominant
         axis and empty regions enclosed by that material (also gaps between strips that no stroke covers) are holes,
         as are designed-but-unbuilt bites at the outline. Holes that coincide with intended voids (keep_out / opening /
         room_cavity zones, `cutout` strokes, openings of shell/wall, fenestration windows) are listed separately.
         Why: a 3.6 m2 gap in a shell gave `bryly 1`, validation OK and a HIGHER safety factor (dom-wzgorze-v3).
 
-pkt 75  `audit_merged_stroke_pairs(mesh, spec, skeleton=None)`: which strokes merged into one body and through how
+`audit_merged_stroke_pairs(mesh, spec, skeleton=None)`: which strokes merged into one body and through how
         large a section. Every built voxel belongs to its nearest stroke; the faces between voxels of two strokes are
         their junction, measured with an orientation correction (one pass over the grid, scales to hundreds of
         strokes). Kind: `przenikanie` (designed volumes overlap), `styk` (they touch within one voxel),
@@ -174,7 +174,7 @@ def _declared_opening_hit(st, P3: np.ndarray) -> np.ndarray:
     return hit
 
 
-# ------------------------------------------------------------------------------------------- pkt 71
+# -------------------------------------------------------------------------------------------
 def _design_thickness(st, h: float) -> float:
     """Nominal thickness of a plate-like stroke from its parameters (not from the curved designed volume)."""
     if st.kind == "wall":
@@ -527,7 +527,7 @@ def audit_plate_continuity_holes(
     return out
 
 
-# ------------------------------------------------------------------------------------------- pkt 75
+# -------------------------------------------------------------------------------------------
 def audit_merged_stroke_pairs(
     mesh,
     spec,

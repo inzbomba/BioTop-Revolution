@@ -17,6 +17,7 @@ Units: mm, N, MPa, kg. Element size `h` passed to the solver is the REAL size (m
 from __future__ import annotations
 import ctypes
 import glob
+import logging
 import math
 import os
 
@@ -32,6 +33,8 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.ndimage import correlate, gaussian_filter
 from scipy.sparse.linalg import LinearOperator, cg, spsolve
+
+logger = logging.getLogger(__name__)
 
 
 def _clamp_blas_threads(n_threads: int = 1) -> None:
@@ -221,6 +224,8 @@ class FEMProblem:
     capture_growth_frames: bool = True
     symmetry: Tuple[str, ...] = ()
     fixed_dofs: Optional[np.ndarray] = None  # optional explicit constrained DOF indices (3*node + axis)
+    cancel_event: Optional[Any] = None  # optional threading.Event checked each iteration
+    engine: str = "classic"
 
     @property
     def nel(self) -> int:
@@ -303,8 +308,14 @@ class TopologyOptimizer:
         if not np.any(fixed):
             raise ValueError("Brak podpór (anchor) – konstrukcja nie jest zamocowana.")
 
-        self._build_pattern()
-        self._build_near_nullspace()
+        self.engine_requested = "v2" if str(getattr(prob, "engine", "classic")).strip().lower() == "v2" else "classic"
+        self._engine_fem_used = self.engine_requested
+        self._engine_fem_fallback_reason: Optional[str] = None
+        self._csr_ready = False
+        self.nnz = 0
+        self.rbm = None
+        if self.engine_requested == "classic":
+            self._ensure_classic_csr()
         self._build_filter(prob.rmin)
 
         # self-weight: full-density element mass [kg] and its nodal force pattern
@@ -314,6 +325,20 @@ class TopologyOptimizer:
         self.ml = None
         self._last_cg = 0
         self.cg_iters_total = 0
+
+    def _ensure_classic_csr(self) -> None:
+        if self._csr_ready:
+            return
+        self._build_pattern()
+        self._build_near_nullspace()
+        self._csr_ready = True
+
+    def _fallback_to_classic(self, reason: str) -> None:
+        logger.warning("Engine v2 FEM (MG) fallback to classic CSR: %s", reason)
+        self._engine_fem_used = "classic"
+        if self._engine_fem_fallback_reason is None:
+            self._engine_fem_fallback_reason = reason
+        self._ensure_classic_csr()
 
     # ---------------- sparse assembly with fixed pattern ----------------
     def _build_pattern(self) -> None:
@@ -539,6 +564,7 @@ class TopologyOptimizer:
         beta_every = max(2, p.max_iter // 4) if p.max_iter < 12 else max(3, p.max_iter // 4)
         beta, beta_max = 1.0, 8.0
         u_prev = [None] * len(p.load_cases)
+        u_prev_full: List[Optional[np.ndarray]] = [None] * len(p.load_cases)
         hist_c: List[float] = []
         hist_v: List[float] = []
         E0 = float(p.E) * max(0.08, float(p.E_eff_ratio))
@@ -583,6 +609,8 @@ class TopologyOptimizer:
 
         if design.sum() > 0:
             for it in range(1, p.max_iter + 1):
+                if getattr(p, "cancel_event", None) is not None and p.cancel_event.is_set():
+                    raise RuntimeError("Obliczenia MES zostały anulowane przez użytkownika.")
                 if sym_axes:
                     x = self._symmetrize(x, active_mask=design)
                     x[p.solid] = 1.0
@@ -590,11 +618,8 @@ class TopologyOptimizer:
                 xphys, dH = self.physical(x, beta)
                 f, df = self.interp(xphys, p.penal)
                 Ee = E0 * (emin + (1.0 - emin) * f) * p.h_real
-                K = self.assemble(Ee)
-                if self.ml is None or (it % 5 == 1) or getattr(self, "_last_cg", 0) > 40:
-                    self._setup_amg(K)
-
                 Fg = self.gravity_force(xphys)
+
                 c_tot = 0.0
                 dc = np.zeros(p.nel)
                 stim_wolff = np.zeros(p.nel)
@@ -606,12 +631,60 @@ class TopologyOptimizer:
                     or p.target_safety_factor > 1.05
                     or it >= 2
                 )
+
+                solved_v2 = False
+                if self._engine_fem_used == "v2":
+                    try:
+                        if self.nfree < 24:
+                            raise RuntimeError("too few free DOFs for MG")
+                        from .matrix_free_fem import Hex8Operator
+
+                        op_v2 = Hex8Operator.from_problem(
+                            p, xphys.reshape(self.shape), use_numba=True, parallel=False
+                        )
+                        u_list_v2: List[np.ndarray] = []
+                        cg_sum_v2 = 0
+                        last_cg_v2 = 0
+                        for li, Fext in enumerate(p.load_cases):
+                            F = Fext + Fg
+                            mg_res = op_v2.solve(
+                                F, rtol=2e-3, maxiter=240, x0=u_prev_full[li], preconditioner="mg"
+                            )
+                            if not np.all(np.isfinite(mg_res.u)):
+                                raise RuntimeError("non-finite displacement from MG solver")
+                            u_list_v2.append(mg_res.u)
+                            last_cg_v2 = int(mg_res.iterations)
+                            cg_sum_v2 += last_cg_v2
+                        for li, u in enumerate(u_list_v2):
+                            u_prev_full[li] = u
+                            u_prev[li] = u[self.free]
+                        self._last_cg = last_cg_v2
+                        self.cg_iters_total += cg_sum_v2
+                        u_iter_list = u_list_v2
+                        solved_v2 = True
+                    except Exception as exc:
+                        if "anulowane" in str(exc).lower():
+                            raise
+                        self._fallback_to_classic(f"MES MG: {type(exc).__name__}: {exc}")
+
+                if not solved_v2:
+                    self._ensure_classic_csr()
+                    K = self.assemble(Ee)
+                    if self.ml is None or (it % 5 == 1) or getattr(self, "_last_cg", 0) > 40:
+                        self._setup_amg(K)
+                    u_iter_list = []
+                    for li, Fext in enumerate(p.load_cases):
+                        F = Fext + Fg
+                        uf = self.solve(K, F[self.free], u_prev[li], rtol=2e-3)
+                        u_prev[li] = uf
+                        u = np.zeros(self.ndof)
+                        u[self.free] = uf
+                        u_prev_full[li] = u
+                        u_iter_list.append(u)
+
                 for li, Fext in enumerate(p.load_cases):
                     F = Fext + Fg
-                    uf = self.solve(K, F[self.free], u_prev[li], rtol=2e-3)
-                    u_prev[li] = uf
-                    u = np.zeros(self.ndof)
-                    u[self.free] = uf
+                    u = u_iter_list[li]
                     ue = u[self.edof]
                     ce = np.einsum("ij,jk,ik->i", ue, self.KE, ue)
                     c_tot += float(F @ u)
@@ -796,53 +869,113 @@ class TopologyOptimizer:
         xphys, _ = self.physical(x, beta)
         f, _ = self.interp(xphys, p.penal)
         Ee = E0 * (emin + (1.0 - emin) * f) * p.h_real
-        K = self.assemble(Ee)
-        self._setup_amg(K)
         Fg = self.gravity_force(xphys)
         solid_e = xphys > 0.5
         solid_nodes = np.unique(self.enodes[solid_e].ravel()) if solid_e.any() else np.arange(p.nnodes)
         fn = np.unique(p.fixed_nodes)
         vm_worst = np.zeros(p.nel)
-        disp = []
+        disp: List[float] = []
         reactions_per_case: List[np.ndarray] = []
         c_final = 0.0
         u_worst: Optional[np.ndarray] = None
         best_disp = -1.0
-        for li, Fext in enumerate(p.load_cases):
-            F = Fext + Fg
-            uf = self.solve(K, F[self.free], u_prev[li], rtol=1e-4, maxiter=240)
-            u = np.zeros(self.ndof)
-            u[self.free] = uf
-            c_final += float(F @ u)
-            ue = u[self.edof]
-            fe = Ee[:, None] * (ue @ self.KE)
-            F_int = np.zeros(self.ndof, dtype=float)
-            np.add.at(F_int, self.edof.ravel(), fe.ravel())
-            R_fixed_flat = np.zeros(self.ndof, dtype=float)
-            R_fixed_flat[self.fixed_mask] = (F_int - F)[self.fixed_mask]
-            reactions_per_case.append(R_fixed_flat.reshape(-1, 3))
+        K_final: Optional[sp.csr_matrix] = None
+        op_final = None
 
-            vm_cent = von_mises((ue @ self.B0.T) @ self.D.T)
-            vm_gauss_peak = np.max(
-                np.stack([von_mises((ue @ bg.T) @ self.D.T) for bg in self.B_gauss], axis=0),
-                axis=0,
-            )
-            vm = (0.75 * vm_gauss_peak + 0.25 * vm_cent) * E_stress / p.h_real  # micro-strut/fiber stress in solid material
-            vm[~solid_e] = 0.0
-            vm_worst = np.maximum(vm_worst, vm)
-            un = np.linalg.norm(u.reshape(-1, 3)[solid_nodes], axis=1)
-            case_disp = float(un.max()) if len(un) else 0.0
-            disp.append(case_disp)
-            if u_worst is None or case_disp > best_disp:
-                best_disp = case_disp
-                u_worst = u
+        final_solved_v2 = False
+        if self._engine_fem_used == "v2":
+            try:
+                if self.nfree < 24:
+                    raise RuntimeError("too few free DOFs for MG")
+                from .matrix_free_fem import Hex8Operator, reaction_forces
+
+                op_final = Hex8Operator.from_problem(
+                    p, xphys.reshape(self.shape), use_numba=True, parallel=False
+                )
+                u_final_list: List[np.ndarray] = []
+                r_final_list: List[np.ndarray] = []
+                cg_sum_final = 0
+                for li, Fext in enumerate(p.load_cases):
+                    F = Fext + Fg
+                    mg_res = op_final.solve(
+                        F, rtol=1e-4, maxiter=350, x0=u_prev_full[li], preconditioner="mg"
+                    )
+                    if not np.all(np.isfinite(mg_res.u)):
+                        raise RuntimeError("non-finite displacement from MG final solve")
+                    u_final_list.append(mg_res.u)
+                    r_final_list.append(reaction_forces(op_final, mg_res.u, F))
+                    cg_sum_final += int(mg_res.iterations)
+                self.cg_iters_total += cg_sum_final
+                for li, Fext in enumerate(p.load_cases):
+                    F = Fext + Fg
+                    u = u_final_list[li]
+                    c_final += float(F @ u)
+                    reactions_per_case.append(r_final_list[li])
+                    ue = u[self.edof]
+                    vm_cent = von_mises((ue @ self.B0.T) @ self.D.T)
+                    vm_gauss_peak = np.max(
+                        np.stack([von_mises((ue @ bg.T) @ self.D.T) for bg in self.B_gauss], axis=0),
+                        axis=0,
+                    )
+                    vm = (0.75 * vm_gauss_peak + 0.25 * vm_cent) * E_stress / p.h_real
+                    vm[~solid_e] = 0.0
+                    vm_worst = np.maximum(vm_worst, vm)
+                    un = np.linalg.norm(u.reshape(-1, 3)[solid_nodes], axis=1)
+                    case_disp = float(un.max()) if len(un) else 0.0
+                    disp.append(case_disp)
+                    if u_worst is None or case_disp > best_disp:
+                        best_disp = case_disp
+                        u_worst = u
+                final_solved_v2 = True
+            except Exception as exc:
+                op_final = None
+                vm_worst = np.zeros(p.nel)
+                disp = []
+                reactions_per_case = []
+                c_final = 0.0
+                u_worst = None
+                best_disp = -1.0
+                self._fallback_to_classic(f"MES MG (final): {type(exc).__name__}: {exc}")
+
+        if not final_solved_v2:
+            self._ensure_classic_csr()
+            K_final = self.assemble(Ee)
+            self._setup_amg(K_final)
+            for li, Fext in enumerate(p.load_cases):
+                F = Fext + Fg
+                uf = self.solve(K_final, F[self.free], u_prev[li], rtol=1e-4, maxiter=240)
+                u = np.zeros(self.ndof)
+                u[self.free] = uf
+                c_final += float(F @ u)
+                ue = u[self.edof]
+                fe = Ee[:, None] * (ue @ self.KE)
+                F_int = np.zeros(self.ndof, dtype=float)
+                np.add.at(F_int, self.edof.ravel(), fe.ravel())
+                R_fixed_flat = np.zeros(self.ndof, dtype=float)
+                R_fixed_flat[self.fixed_mask] = (F_int - F)[self.fixed_mask]
+                reactions_per_case.append(R_fixed_flat.reshape(-1, 3))
+
+                vm_cent = von_mises((ue @ self.B0.T) @ self.D.T)
+                vm_gauss_peak = np.max(
+                    np.stack([von_mises((ue @ bg.T) @ self.D.T) for bg in self.B_gauss], axis=0),
+                    axis=0,
+                )
+                vm = (0.75 * vm_gauss_peak + 0.25 * vm_cent) * E_stress / p.h_real  # micro-strut/fiber stress in solid material
+                vm[~solid_e] = 0.0
+                vm_worst = np.maximum(vm_worst, vm)
+                un = np.linalg.norm(u.reshape(-1, 3)[solid_nodes], axis=1)
+                case_disp = float(un.max()) if len(un) else 0.0
+                disp.append(case_disp)
+                if u_worst is None or case_disp > best_disp:
+                    best_disp = case_disp
+                    u_worst = u
 
         worst_case_idx = int(np.argmax(disp)) if disp else 0
         nodal_reactions = reactions_per_case[worst_case_idx] if reactions_per_case else None
 
         principal_sigmas, principal_dirs = self._compute_principal_stresses(u_worst, xphys, E_stress)
         first_eigenfreq_hz, buckling_load_factor, stability_ok = self._compute_stability_stats(
-            xphys, K, u_worst, E0, principal_sigmas
+            xphys, K_final, u_worst, E0, principal_sigmas, op_v2=op_final
         )
         non_void = ~p.void
         final_vf = float(xphys[design].mean()) if np.any(design) else (float(xphys[non_void].mean()) if np.any(non_void) else float(xphys.mean()))
@@ -879,7 +1012,10 @@ class TopologyOptimizer:
             solver_stats={
                 "setup_s": round(self.setup_time, 2),
                 "dofs": int(self.nfree),
-                "nnz": int(self.nnz),
+                "nnz": int(self.nnz) if self._csr_ready else 0,
+                "engine_requested": self.engine_requested,
+                "engine_fem_used": self._engine_fem_used,
+                "engine_fem_fallback_reason": self._engine_fem_fallback_reason,
                 "cg_iters_total": int(self.cg_iters_total),
                 "beta_final": round(float(beta), 2),
                 "adaptive_volfrac": round(active_volfrac, 3),
@@ -944,10 +1080,11 @@ class TopologyOptimizer:
     def _compute_stability_stats(
         self,
         xphys: np.ndarray,
-        K: sp.csr_matrix,
+        K: Optional[sp.csr_matrix],
         u_worst: Optional[np.ndarray],
         E0: float,
         principal_sigmas: np.ndarray,
+        op_v2: Optional[Any] = None,
     ) -> Tuple[float, float, bool]:
         """Compute first Rayleigh eigenfrequency [Hz] and linearized Euler buckling load factor."""
         p = self.p
@@ -958,8 +1095,13 @@ class TopologyOptimizer:
             np.add.at(m_node, self.enodes.ravel(), np.repeat(m_elem / 8.0, 8))
             u_sq_node = np.sum(u_worst.reshape(-1, 3) ** 2, axis=1)
             uMu = float(np.sum(m_node * u_sq_node))
-            uf_w = u_worst[self.free]
-            uKu = float(uf_w @ (K @ uf_w))
+            if op_v2 is not None and K is None:
+                uKu = float(u_worst @ op_v2.matvec(u_worst))
+            elif K is not None:
+                uf_w = u_worst[self.free]
+                uKu = float(uf_w @ (K @ uf_w))
+            else:
+                uKu = 0.0
             if uMu > 1e-24 and uKu > 0.0:
                 omega2 = 1000.0 * uKu / uMu  # K in N/mm, u in mm, M in kg -> 1000 rad^2/s^2
                 first_eigenfreq_hz = round(float(math.sqrt(omega2) / (2.0 * math.pi)), 2)

@@ -4,7 +4,7 @@
 
 > 🌐 **Język / Language:** 🇬🇧 **[English (`README.md`)](README.md)** · 🇵🇱 Polski (poniżej)
 >
-> **`v1.2.0`** | **`Python 3.10+`** | **`Hex8 MES · SGLD · Memetic GA/MAP-Elites`** | **`Wolff 3D · Murray SDF · Formwork · Reality Bridge`** | **Dual-License: [`PolyForm NC 1.0.0 / Commercial`](LICENSE)**
+> **`v1.5.1`** | **`Python 3.10+`** | **`FFT RVE + Hex8 MES · Tsai-Wu · Wyboczenie · BioTop-Bench`** | **`wgpu/Numba · 25-Tool MCP 2.0 + 3D App`** | **Dual-License: [`PolyForm NC 1.0.0 / Commercial`](LICENSE)**
 >
 > 🌐 **[QuantumIdea.pl](https://quantumidea.pl)** · **[QuantumIdea.tech](https://quantumidea.tech)** · ✨ **[Dusza Projektu](docs/DUSZA_PROJEKTU.md)** · 📋 **[Changelog](CHANGELOG.md)** · 🤝 **[Contributing](CONTRIBUTING.md)** · 🔒 **[Security](SECURITY.md)**
 
@@ -14,15 +14,15 @@
 
 ## ⬇️ Pobierz i zainstaluj (najnowsza wersja)
 
-👉 **[Pobierz najnowszą wersję (`v1.2.0`)](https://github.com/inzbomba/BioTop-Revolution/releases/latest)**
+👉 **[Pobierz najnowszą wersję (`v1.5.1`)](https://github.com/inzbomba/BioTop-Revolution/releases/latest)**
 
 > **Wskazówka — nie wiesz co pobrać?** Pomiń `Source code (zip/tar.gz)` na dole strony Releases — pobierz pojedynczy instalator dla swojego systemu z tabeli poniżej:
 
 | System | Co pobrać (z Releases) | Jak zainstalować (1 krok) | Codzienne uruchamianie |
 | :--- | :--- | :--- | :--- |
-| **Windows** | `BioTopStudio-Setup-1.2.0.exe` *(zalecany instalator 1-klik)* | Kliknij dwukrotnie `.exe` i przejdź kreator (automatycznie zainstaluje Python 3.12 + `.venv` + skrót na Pulpicie). *Z ZIP/źródeł:* uruchom `install_windows.bat` (GUI) lub `install_windows_cli.bat` (terminal). | Skrót **BioTop Studio** na Pulpicie / w Menu Start lub `start_windows.bat` |
-| **macOS** | `BioTopStudio-1.2.0-macos.dmg` | Otwórz `.dmg`, przeciągnij **BioTop Studio.app** do **Applications** i uruchom. *Ze źródeł:* `./install_mac_linux.sh`. | **BioTop Studio.app** lub `./start_mac_linux.sh` |
-| **Linux** | `biotop-studio_1.2.0_all.deb` *(Ubuntu/Debian)* lub `BioTopStudio-1.2.0-linux.tar.gz` | `.deb`: `sudo apt install ./biotop-studio_*.deb` · `.tar.gz`: rozpakuj i uruchom `./install_mac_linux.sh`. | Menu aplikacji **BioTop Studio** lub `./start_mac_linux.sh` |
+| **Windows** | `BioTopStudio-Setup-1.5.1.exe` *(zalecany instalator 1-klik)* | Kliknij dwukrotnie `.exe` i przejdź kreator (automatycznie zainstaluje Python 3.12 + `.venv` + skrót na Pulpicie). *Z ZIP/źródeł:* uruchom `install_windows.bat` (GUI) lub `install_windows_cli.bat` (terminal). | Skrót **BioTop Studio** na Pulpicie / w Menu Start lub `start_windows.bat` |
+| **macOS** | `BioTopStudio-1.5.1-macos.dmg` | Otwórz `.dmg`, przeciągnij **BioTop Studio.app** do **Applications** i uruchom. *Ze źródeł:* `./install_mac_linux.sh`. | **BioTop Studio.app** lub `./start_mac_linux.sh` |
+| **Linux** | `biotop-studio_1.5.1_all.deb` *(Ubuntu/Debian)* lub `BioTopStudio-1.5.1-linux.tar.gz` | `.deb`: `sudo apt install ./biotop-studio_*.deb` · `.tar.gz`: rozpakuj i uruchom `./install_mac_linux.sh`. | Menu aplikacji **BioTop Studio** lub `./start_mac_linux.sh` |
 
 ---
 
@@ -33,23 +33,37 @@
 | ![BIOTOP Morphogenesis Growth](docs/showcase/01_morphogenesis_growth.gif) | ![BIOTOP Wolff Streamlines Turntable](docs/showcase/02_wolff_turntable.gif) |
 | *Iteracyjna ewolucja struktury nośnej z zapisem klatek wzrostu (`growth_frames`)* | *Główne linie rozciągania (amber) i ściskania (cyan) na geometrii bionicznej* |
 
-> **🎬 3D Render Studio, Tryb Kino & Nagrywanie `.webm`:** Wbudowany viewport 3D oferuje **3D Render Studio** (proceduralne IBL Z-up, miękkie cienie `☀️ Cienie`, 15 profili PBR dla materiałów, 4 presety oświetlenia: `BioLab`, `Studio`, `Clay`, `Dramatic`, podgląd **🦴 RTG** i animowany **🔬 CT Scan**), **Tryb Kino** z telemetrią inżynierską oraz eksport **📸 Studio PNG** i automatyczne nagrywanie obrotu 360° **`biotop_showcase.webm`** (lokalne przechwytywania `*.webm` są ignorowane przez `.gitignore`, natomiast wyselekcjonowane materiały prezentacyjne znajdują się w [`docs/showcase/`](docs/showcase/)).
+> **🎬 3D Render Studio („Żywa Stwarzarka”), Tryb Kino & Story Reel `.webm`:** Wbudowany viewport 3D oferuje **3D Render Studio** (proceduralne IBL Z-up, miękkie cienie `☀️ Cienie`, 15 profili PBR dla materiałów, 4 presety oświetlenia: `BioLab`, `Studio`, `Clay`, `Dramatic`, bioluminescencyjny shader **🦴 RTG Fresnela**, animowany **🔬 Skan CT z wypełnieniem przekroju *Stencil Cap***, animację **Żywa Morfogeneza**, **Oddychającą Konstrukcję** z ugięciem statycznym i 1. postacią drgań własnych, kurtynę porównawczą **Before / After 3D**, tryb **Click-on-Mesh**, **Tryb Kino** z telemetrią inżynierską oraz eksport **📸 Studio PNG** i reżysera klipów **1-Click Story Reel `.webm`** w formatach `16:9`, `9:16` i `1:1`; wyselekcjonowane materiały prezentacyjne znajdują się w [`docs/showcase/`](docs/showcase/)).
 
 ---
 
-## 4 Filary Przełomowe (*Stwarzarka Organiczna*)
+## Dlaczego BIOTOP? (Unikalne przewagi wobec Text-to-3D i klasycznego CAD)
 
-1. **Tryb Koncepcyjny Zero-Bias, 9 Rdzeni Wewnętrznych (`internal_core_mode`) & Asymetryczny MES:**
-   - Ścisłe rozdzielenie czystej optymalizacji fizycznej (`conceptual` — bez ograniczeń stołu drukarki czy dyszy) od twardego audytu DfAM (`print_3d`), z wyborem **9 architektur struktury wewnętrznej** (rdzeń kostny/Wolff, TPMS, spinodoid/Voronoi, kość ptasia z przegrodami, pusta powłoka/rura, kratownica mikro, gradient FGM, sieć Murraya, lity monolit), metryką **Core Efficiency (Bone Index)**, alertem **Technology Gap**, inspekcją **🦴 RTG (X-Ray)** / **🔬 CT Scan** oraz obsługą asymetrii rozciąganie/ściskanie, częstości drgań własnych i wyboczenia.
+| Wymiar | Generatory Text-to-3D AI (np. Meshy / Tripo) | Klasyczny CAD / CAE | **BIOTOP — BioTop Studio (`v1.5.1`)** |
+| :--- | :--- | :--- | :--- |
+| **Fundament geometrii** | Wyłącznie estetyczna, pusta skorupa bez fizyki | Ręczne rysowanie prymitywów lub drogie moduły *lattice* | **Synteza z pierwszych zasad fizyki:** dwuskalowy **FFT RVE + Hex8 MES** + wtórny **`final_check` 1:1** (wiatr, śnieg, termika, modalne Hz, powłoka+rdzeń) |
+| **Interfejsy i wodoszczelność** | Często otwarte/wadliwe siatki bez tolerancji | Precyzyjny B-Rep, ale trudna organika | **Hybryda SDF + `manifold3d` B-Rep:** organiczne struktury + deterministyczne otwory śrubowe, gniazda i płaska baza (`is_watertight`) |
+| **Wytwarzanie poza zwykłym drukiem** | Brak audytu DfAM i podziału funkcjonalnego | Wymaga osobnych narzędzi i pluginów | **`Splitter 2.0`** (części zazębiają się jak kości: 10 stylów szwów i złączy, cięcie prowadzone naprężeniami, składanie sprawdzane komputerowo), **`modular_mold`** (formy bez podcięć), **`Coated-Skeleton Fab`** (galwanizacja, błony kapilarne, natrysk) i **FGM `.3mf`** |
+| **Pętla z rzeczywistością** | Brak kalibracji pod realny materiał/drukarkę | Ręczne tabele tolerancji | **Zamknięty `Reality Bridge`:** kupon `65×28×8 mm` → 5 współczynników kalibracji (skurcz, luzy, offset ścianek, nośność, zwisy) |
+| **Prywatność i Agenci AI** | Chmura / brak weryfikacji fizycznej | Zamknięte licencje enterprise | **100% offline** (instalatory 1-klik + `wgpu`/Numba, sandbox VPS `BIOTOP_PUBLIC_DEMO=1` — wspólne projekty gości), **25-narzędziowy MCP 2.0 + 3D WebGL App** oraz **`BioTop-Bench` (25 zadań)** |
+
+---
+
+## Filary Przełomowe (*Stwarzarka Organiczna* — `v1.5.1`)
+
+1. **Tryb Koncepcyjny Zero-Bias, 9 Rdzeni Wewnętrznych (`internal_core_mode`) & Dwuskalowa Fizyka (FFT RVE + `final_check` 1:1):**
+   - Ścisłe rozdzielenie czystej optymalizacji fizycznej (`conceptual` — bez ograniczeń stołu drukarki czy dyszy) od twardego audytu DfAM (`print_3d`), z wyborem **9 architektur struktury wewnętrznej** (rdzeń kostny/Wolff, TPMS, spinodoid/Voronoi, kość ptasia z przegrodami, pusta powłoka/rura, kratownica mikro, gradient FGM, sieć Murraya, lity monolit), metryką **Core Efficiency (Bone Index)**, alertem **Technology Gap**, homogenizacją **FFT RVE** (tensor $6\times6$ `C_eff`), asymetrią rozciąganie/ściskanie oraz pełnoskalową weryfikacją **dwumateriałowego MES Hex8 (`final_check`)** (obciążenia klimatyczne, termika, analiza modalna Hz, **ortotropowy FDM Tsai-Wu**, **wyboczenie liniowe $K_G$**, **zmęczenie Goodmana**, powłoka+rdzeń).
 2. **SGLD + Memetyczny Algorytm Genetyczny (`GA`) / Pareto / MAP-Elites:**
    - Wyjście z minimów lokalnych przez zakłócenia eksploracyjne (**SGLD** z **Cosine Annealing**, **Spatial Dropout** i powtarzalnym **Seed**) oraz ewolucyjne poszukiwanie nieoczywistych rodzin rozwiązań (front Pareto i archiwum różnorodności MAP-Elites).
-3. **Linie Naprężeń Wolffa 3D, Oś Czasu Wzrostu & Kanały Naczyniowe Murraya:**
-   - Śledzenie głównych trajektorii naprężeń w 3D (`trace_wolff_streamlines`) z animowanymi impulsami przepływu w WebGL, eksportem pól tensorowych `.biotop.field.npz` oraz hierarchicznymi kanałami wg prawa Murraya (`build_murray_vascular_sdf`).
-4. **Formwork (Szalunki, Formy Otwarte & 2-Częściowe), Kompozytowy MES Skin+Core & Reality Bridge:**
-   - Drukowane szalunki tracone, zrywalne, **jednoczęściowe formy otwarte (`open_top`)** z analizą podcięć i reologicznym poszerzaniem wlewu/odpowietrzników oraz formy ZIP z kalkulatorem kompozytu dla **14 materiałów zalewowych** (m.in. pianki PU, żywice 2K, betony/UHPC, **gips konstrukcyjny `gypsum`**) i **9 zbrojeń**.
-   - Prawdziwy **dwumateriałowy wokselowy MES Hex8 (powłoka + rdzeń)** z efektywnym modułem Hashina-Sztrikmana i masą kompozytu `powłoka + rdzeń`, a także **Reality Bridge** z fizycznymi kuponami kalibracyjnymi `65×28×8 mm`.
-5. **Architektura, Tryb Makiety (`scale_model_mode`) & Wielo-kryterialny Podział Druku:**
-   - Idealnie płaskie dachy `plate` (`flat_top`), rozłożone ciśnienie `surface_pressure_kpa`, mapa naprężeń płyty ze świetlikami (`plate_stress_map`), generator podpór drzewiastych z równowagi sił (`tree_statics`), automatyczne pogrubianie makiet z raportem `1:1`, eksport krzywych/węzłów `skeleton.json`, rendery HD `1920×1080+` z przezroczystym tłem oraz wielo-kryterialna orientacja i cięcie własną płaszczyzną (`custom_cut_axis` / `custom_cut_points`).
+3. **Linie Naprężeń Wolffa 3D, Żywa Morfogeneza & Kanały Naczyniowe Murraya:**
+   - Śledzenie głównych trajektorii naprężeń w 3D (`trace_wolff_streamlines`) z animowanymi impulsami przepływu w WebGL, fazą organicznego wzrostu (`compute_organic_growth_phase`), shaderem **RTG Fresnela**, **CT Stencil Cap**, **Oddychającą Konstrukcją**, **Story Reel `.webm`**, eksportem pól tensorowych `.biotop.field.npz` oraz hierarchicznymi kanałami wg prawa Murraya (`build_murray_vascular_sdf`).
+4. **Splitter 2.0 (`Interlocking`), `modular_mold`, `Coated-Skeleton Fab`, FGM `.3mf` & `Reality Bridge`:**
+   - **`Splitter 2.0` (`interlocking.py`):** duży model staje się częściami, które łączą się tak, jak robi to natura: staw kłykciowy z kanałem na cięgno (`condyle_tendon`), kliny łuku zamknięte zwornikiem (`voussoir_wedge`), klocki osteomorficzne (`osteomorphic_tia`), stożkowy jaskółczy ogon (`tapered_dovetail`) i bagnet do gałęzi (`branch_bayonet`), a do tego szwy faliste, czaszkowe i skośne. Te same siły, z których wyrósł kształt, prowadzą podział: zależnie od stylu odsuwają cięcie od szczytów naprężeń albo ustawiają kąt złącza. Przy złączach zazębiających się program sprawdza, czy części wsuną się bez kolizji, i zapisuje kolejność składania (`assembly_manifest.json`). Najpierw wydrukuj małą próbkę, żeby dobrać luz do swojej drukarki.
+   - **Formwork & `modular_mold`:** drukowane szalunki tracone, zrywalne, jednoczęściowe formy otwarte (`open_top`), formy 2-częściowe ZIP oraz **wielosektorowe formy samoklinujące bez podcięć (`modular_mold`)** z kalkulatorem dla **14 materiałów zalewowych** i **9 zbrojeń**.
+   - **`Coated-Skeleton Fab`:** audyt i kompozytowy MES szkieletów pod **galwanizację Cu/Ni/Cr** (ekranowanie Faradaya), **kąpiel kapilarną** (*efekt skrzydła ważki* `dip_membrane_bridge`) oraz **natrysk (`spray_skin`)**.
+   - **Eksport FGM `.3mf` i zamknięty `Reality Bridge`:** wielomateriałowe pakiety `.3mf` z modyfikatorami wypełnienia dla Bambu Studio / OrcaSlicer / PrusaSlicer oraz domknięta pętla 5 współczynników kalibracji z kuponu `65×28×8 mm`.
+5. **Architektura, Studio 3D, `BioTop-Bench` & 25-Narzędziowy MCP 2.0:**
+   - Kreatory statyki architektonicznej (`arch_statics`, `shell_formfinding`, `tree_statics`), idealnie płaskie dachy `plate` (`flat_top`), mapa naprężeń płyty ze świetlikami (`plate_stress_map`), tryb makiety (`scale_model_mode`), edycja stref **`Click-on-Mesh` 3D**, panel **Pause & Steer AI Deck**, **sandbox VPS (`BIOTOP_PUBLIC_DEMO=1` — uwaga: goście współdzielą projekty i pliki)**, **siatka pomiarowa dla Vision Critica**, **`BioTop-Bench` (benchmark 25 zadań fizyki 3D dla agentów AI)**, strumień **SSE (`/api/events`)** z anulowaniem obliczeń (`cancel_event`), przenośna akceleracja **`wgpu` + `numba` + Narrow-Band SDF** (niepodpięty prototyp R&D `Sparse Block SDF` / `Matrix-Free Hex8`) i **25-narzędziowy serwer MCP 2.0** (Streamable HTTP `/mcp`, Resources, Prompts i wbudowany **WebGL 3D Viewer MCP App**).
 
 ---
 
@@ -111,7 +125,7 @@ BioTop Studio rozdziela swobodną optymalizację fizyczną od rygoru technologic
   # lub bezpośrednio:
   python3 start.py
   ```
-  *(Pierwsze uruchomienie automatycznie utworzy `.venv`, zainstaluje zależności i otworzy przeglądarkę. Diagnostyka sprzętu: `python3 start.py --doctor`. Aktualizacja przy zachowaniu `workspace/` i `.env`: `python3 start.py --update`.)*
+  *(Pierwsze uruchomienie automatycznie utworzy `.venv`, zainstaluje zależności i otworzy przeglądarkę. Opcjonalne przyspieszenie solvera `Voxel-MG`: `pip install numba`. Diagnostyka sprzętu: `python3 start.py --doctor`. Aktualizacja przy zachowaniu `workspace/` i `.env`: `python3 start.py --update`.)*
 
 - **Docker (Linux / macOS / Windows):**
   ```bash
@@ -189,13 +203,13 @@ curl -fsS -X POST http://127.0.0.1:8080/api/pipeline/run \
 - [`biotopo/web/static/help.html`](biotopo/web/static/help.html) — wbudowana przeglądarka dokumentacji offline (`/help`)
 - [`biotopo/client.py`](biotopo/client.py) — lekki Python SDK (`BiotopoClient`)
 - [`biotopo/cli.py`](biotopo/cli.py) i [`biotop_cli.sh`](biotop_cli.sh) — zdalny interfejs CLI
-- [`biotopo/mcp_server.py`](biotopo/mcp_server.py) — serwer MCP (`biotopo-studio`) dla agentów AI
+- [`biotopo/mcp_server.py`](biotopo/mcp_server.py) — serwer MCP (`biotopo-studio`, **20 narzędzi** w tym `biotopo_final_check` i `biotopo_coating_audit`) dla agentów AI
 - [`biotopo/models.py`](biotopo/models.py) — modele Pydantic `BionicSpec`, `FormworkSettings` i 11 wbudowanych presetów (w tym szalunki i formy odlewnicze)
 - [`biotopo/materials.py`](biotopo/materials.py) — baza materiałów konstrukcyjnych/druku (w tym `concrete`, `reinforced_concrete`, **`gypsum`**) i presetów grawitacji
 - [`biotopo/formwork_materials.py`](biotopo/formwork_materials.py) — baza 14 materiałów zalewowych (pianki PU, żywice 2K, betony/UHPC, gips, silikon), 9 zbrojeń włóknistych/prętowych oraz kalkulator kompozytu, ciśnienia zalewu, reologii wlewu i egzotermii
 - [`biotopo/ai/param_assistant.py`](biotopo/ai/param_assistant.py) — konwersacyjny Asystent Parametrów (multi-provider + most Grok Bot + fallback offline)
-- [`biotopo/engine/`](biotopo/engine/) — solver Hex8 MES (w tym **dwumateriałowy `final_check` powłoka+rdzeń** oraz symetria optymalizatora), mechanizmy zakłóceń eksploracyjnych (**SGLD** z **Cosine Annealing**, **Spatial Dropout** i powtarzalnym **Seed**) oraz **Algorytm Genetyczny (GA)** / Pareto / MAP-Elites, linie naprężeń **Wolffa 3D** i oś czasu wzrostu (`wolff_fields.py`), kanały naczyniowe **Murraya** (`vascular.py`), generator podpory drzewiastej z równowagi sił (`tree_statics.py`), synteza SDF (12 form konstrukcyjnych, płaskie połacie `flat_top`, świetliki płyt, tryb makiety `scale_model_mode`, eksport `skeleton.json`, audyt grubości ścianek EDT), silnik szalunkowy/odlewniczy (`formwork.py`: szalunek tracony, zrywalny V-groove, forma 2-częściowa ZIP, jednoczęściowa forma otwarta `open_top` z raportem podcięć), precyzja B-Rep (`manifold3d`), render 4-rzutowy i jednowidokowy HD (`1920×1080+`, `transparent_bg`)
-- [`biotopo/print3d/`](biotopo/print3d/) — analiza DfAM pod dyszę FDM, automatyczny obrót na stole, bioniczny podział druku (5 stylów szwów, luz montażowy, *Stress-Guided Cut*, kołki Ø4.2 mm) oraz **Reality Bridge** (`reality_bridge.py`: kupony kalibracyjne i kompensacja empiryczna)
+- [`biotopo/engine/`](biotopo/engine/) — dwuskalowa homogenizacja **FFT RVE** (`fft_homogenization.py`), solver Hex8 MES (w tym **dwumateriałowy `final_check` powłoka+rdzeń**, obciążenia klimatyczne/termiczne/modalne i symetria optymalizatora), **SGLD** + **GA / Pareto / MAP-Elites**, linie **Wolffa 3D** i faza wzrostu (`wolff_fields.py`), kanały **Murraya** (`vascular.py`), kreatory statyki (`arch_statics.py`, `shell_formfinding.py`, `tree_statics.py`), synteza SDF, silnik szalunkowy i formy wielosektorowe (`formwork.py`, `modular_mold.py`), szkielety powlekane (`coated_skeleton.py`), przenośna akceleracja **`compute_backend.py` / `narrow_band_sdf.py` / `gpu_kernels_wgpu.py`**, precyzja B-Rep (`manifold3d`) i render 4-rzutowy
+- [`biotopo/print3d/`](biotopo/print3d/) — analiza DfAM pod dyszę FDM, automatyczny obrót na stole, **`Splitter 2.0` (`interlocking.py`: 5 rodzin zazębiających się złączy bionicznych + `assembly_manifest.json`)**, eksport wielomateriałowy **FGM `.3mf` (`export_3mf.py`)** oraz domknięty **Reality Bridge** (`reality_bridge.py`: kupony kalibracyjne i 5 współczynników kompensacji empirycznej)
 - [`biotopo/bridges/`](biotopo/bridges/) — mosty FreeCAD 1.1 i Blender 4.2
 - [`tests/`](tests/) — testy automatyczne (`pytest`)
 

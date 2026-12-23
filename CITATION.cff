@@ -5,8 +5,8 @@ type: software
 authors:
   - name: "QuantumIdea (BioTop Studio)"
     website: "https://quantumidea.tech"
-version: "1.2.0"
-date-released: "2026-12-15"
+version: "1.5.1"
+date-released: "2026-12-22"
 url: "https://quantumidea.tech"
 repository-code: "https://github.com/inzbomba/BioTop-Revolution"
 license-url: "https://polyformproject.org/licenses/noncommercial/1.0.0/"
@@ -21,12 +21,22 @@ keywords:
   - wolff-law
   - murray-law
   - tpms
+  - topological-interlocking
+  - coated-skeleton
+  - 3mf
+  - model-context-protocol
 abstract: >-
   BIOTOP (BioTop Studio) is a local-first bionic 3D engineering studio combining
-  dual-scale Hex8 FEM topology optimization, SGLD annealing, memetic GA/Pareto/MAP-Elites
-  evolution, 9 bio-inspired internal core architectures, 3D Wolff principal stress
-  streamlines, Murray's Law vascular channels, Formwork casting mold synthesis,
-  DfAM 3D-print auditing, and Reality Bridge physical calibration.
+  dual-scale FFT RVE homogenization and Hex8 FEM topology optimization with
+  full-scale final-body voxel FEM verification (thermal, climate, modal, and
+  composite skin+core/coating), SGLD annealing, memetic GA/Pareto/MAP-Elites
+  evolution, 9 bio-inspired internal core architectures, 3D Wolff principal
+  stress streamlines, Murray's Law vascular channels, Splitter 2.0 self-locking
+  topological interlocking joinery, modular undercut-free casting molds,
+  Coated-Skeleton Fab auditing (electroplating, capillary dip membranes, spray
+  line-of-sight), FGM multi-material .3mf export, Reality Bridge physical
+  calibration, portable wgpu/Numba compute acceleration, and a 20-tool MCP
+  server for multimodal AI agents.
 references:
   - type: article
     title: "Creating Instead of 3D Printing"

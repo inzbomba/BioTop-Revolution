@@ -22,6 +22,9 @@ jobs:
       tag: ${{ steps.read_ver.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+      - name: Check clean git tree
+        shell: bash
+        run: git diff --quiet && git diff --cached --quiet
       - id: read_ver
         shell: bash
         run: |
@@ -46,12 +49,25 @@ jobs:
         shell: powershell
         run: |
           choco install innosetup -y --no-progress
+      - name: Build launcher (BioTopStudio.exe)
+        shell: powershell
+        run: |
+          $num = "${{ needs.version.outputs.version }}" -replace "[^0-9.].*$", ""
+          $info = Join-Path $env:RUNNER_TEMP "version.cs"
+          Set-Content $info "[assembly: System.Reflection.AssemblyVersion(`"$num`")] [assembly: System.Reflection.AssemblyFileVersion(`"$num`")]"
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /codepage:65001 /win32icon:assets\icons\biotop.ico /r:System.Windows.Forms.dll /out:BioTopStudio.exe packaging\windows\BioTopStudio.cs $info
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path BioTopStudio.exe)) { throw "BioTopStudio.exe was not built" }
       - name: Build Windows Installer (.exe)
         shell: powershell
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { $iscc = "ISCC.exe" }
           & $iscc "/DMyAppVersion=${{ needs.version.outputs.version }}" "packaging\windows\BioTopStudio.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+      - name: Install, start, close, upgrade and uninstall on Windows
+        shell: powershell
+        timeout-minutes: 40
+        run: ./packaging/windows/smoke_test.ps1 -Setup "dist\BioTopStudio-Setup-${{ needs.version.outputs.version }}.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer
@@ -113,6 +129,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ contains(needs.version.outputs.tag, '-rc') }}
           name: BioTop Studio ${{ needs.version.outputs.tag }}
           generate_release_notes: true
           body: |

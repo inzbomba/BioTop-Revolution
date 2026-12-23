@@ -11,12 +11,15 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import json
+import logging
 import math
 import re
 import shutil
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 
 class DesignCancelledError(RuntimeError):
@@ -89,6 +92,8 @@ CRITIC_SYSTEM_PROMPT = (
     "Otrzymujesz: opis celu użytkownika, plan architektoniczny, aktualne metryki fizyczne i druku 3D, "
     "wyniki walidatora geometrycznego ORAZ 4-rzutowy render aktualnego modelu 3D (Iso / Front XZ / Side YZ / Top XY) "
     "wraz z opcjonalnymi zdjęciami/klatkami referencyjnymi.\n"
+    "Legenda adnotacji siatki inżynierskiej na rzutach ortograficznych (skok siatki w mm podany jest w stopce):\n"
+    "A = podpora/kotwa (zielone), L = obciążenie + strzałka siły (czerwone), K = wykluczenie/otwór (niebieskie), HS = hotspot naprężeń von Misesa.\n"
     "Oceń krytycznie:\n"
     "1. Czy sylwetka w 4 rzutach rzeczywiście przypomina żądany obiekt i materiały referencyjne?\n"
     "2. Czy są jakiekolwiek pływające/rozłączone wyspy (connected_components > 1), zapadnięte siatki, "
@@ -129,7 +134,7 @@ def _safe_parse_critic_json(raw_text: str) -> Dict[str, Any]:
                     "raw": raw_text[:600],
                 }
         except Exception:
-            pass
+            logger.warning("Failed to parse critic JSON response", exc_info=True)
     return {
         "score_0_10": 5.5,
         "approved": False,
@@ -227,6 +232,12 @@ def _deterministic_critic_baseline(
         fixes.append("Dodaj żebra wzmacniające lub zwiększ volume_fraction o ~0.06.")
     elif sf >= target_sf:
         strengths.append(f"Wytrzymałość MES spełnia cel (SF={sf:.2f} >= {target_sf:.2f})")
+
+    fc_rep = solver_meta.get("final_check")
+    if isinstance(fc_rep, dict) and not fc_rep.get("error") and fc_rep.get("load_path_ok") is False:
+        score -= 2.2
+        defects.append("Weryfikacja final_check wykazała przerwaną ścieżkę sił w gotowej bryle (load_path_ok=False).")
+        fixes.append("Zwiększ grubość ścianki/przekroje w węzłach nośnych i usuń zbyt głębokie wycięcia w strefach obciążonych.")
 
     if faces >= 150:
         if kt > 3.0:
@@ -433,14 +444,58 @@ def _analyze_bed_fit_bbox(spec: BionicSpec) -> Dict[str, Any]:
     }
 
 
+def _wants_final_body_check(spec: BionicSpec, stop_at_stage: int = 4) -> bool:
+    if int(stop_at_stage) < 3:
+        return False
+    opt = getattr(spec, "optimizer", None)
+    if opt is None:
+        return False
+    return (
+        str(getattr(opt, "sf_source", "coarse") or "coarse") == "final_body"
+        or str(getattr(opt, "final_check", "off") or "off") == "auto"
+    )
+
+
+def _apply_iter_final_check_sf(spec: BionicSpec, solver_meta: Dict[str, Any], fc: Dict[str, Any]) -> None:
+    """Mirror app._apply_sf_source semantics inside the iterative AI loop."""
+    solver_meta.setdefault("safety_factor_coarse", solver_meta.get("safety_factor"))
+    fc["safety_factor_coarse"] = solver_meta.get("safety_factor_coarse")
+    solver_meta["final_check"] = fc
+    wants_final = str(getattr(spec.optimizer, "sf_source", "coarse") or "coarse") == "final_body"
+    solver_meta["sf_source_requested"] = "final_body" if wants_final else "coarse"
+    if wants_final and fc.get("sf_p98") is not None and not fc.get("error"):
+        solver_meta["safety_factor"] = float(fc["sf_p98"])
+        solver_meta["strength_target_met"] = bool(fc.get("meets_target")) and not fc.get("not_modelled")
+        solver_meta["sf_source"] = "final_body"
+    elif wants_final:
+        solver_meta["sf_source"] = "coarse"
+        solver_meta["strength_target_met"] = False
+
+
+def _format_final_check_summary(solver_meta: Dict[str, Any]) -> str:
+    fc = solver_meta.get("final_check")
+    if not isinstance(fc, dict):
+        return ""
+    if fc.get("error"):
+        return f", FinalBody error: {fc['error']}"
+    return (
+        f", sf_source={solver_meta.get('sf_source', 'coarse')}"
+        f", FinalBody SF(p98)={fc.get('sf_p98')}"
+        f", coarse_SF={solver_meta.get('safety_factor_coarse')}"
+        f", load_path_ok={fc.get('load_path_ok')}"
+    )
+
+
 def _evaluate_spec_geometry(
     spec: BionicSpec,
     work_dir: Path,
     preview_path: Path,
     eval_quality: str = "standard",
     save_fem_preview: bool = False,
+    stop_at_stage: int = 4,
+    final_check_max_elements: int = 80_000,
 ) -> Tuple[Optional[Any], Dict[str, Any], Dict[str, Any], Dict[str, Any], Optional[Path], Optional[Any], Optional[str]]:
-    """Run Stages 2-4 + 4-view software raster render safely for an iteration."""
+    """Run Stages 2-4 + optional final_check + 4-view software raster render safely for an iteration."""
     eval_spec = spec.model_copy(deep=True)
     if eval_quality in ("draft", "standard", "high", "ultra"):
         eval_spec.bionic.mesh_quality = eval_quality  # type: ignore[assignment]
@@ -458,6 +513,16 @@ def _evaluate_spec_geometry(
             cached_fem=(fem_res, *dims),
         )
         solver_meta = {**fem_metrics, **solver_meta}
+        if _wants_final_body_check(eval_spec, stop_at_stage) and mesh is not None and len(getattr(mesh, "faces", ())) >= 150:
+            try:
+                from biotopo.engine.final_check import run_final_check
+
+                fc = run_final_check(eval_spec, mesh, max_elements=int(final_check_max_elements))
+            except MemoryError:
+                fc = {"error": "Za mało pamięci na final_check w pętli AI."}
+            except Exception as fc_exc:
+                fc = {"error": f"{type(fc_exc).__name__}: {fc_exc}"}
+            _apply_iter_final_check_sf(eval_spec, solver_meta, fc)
         print_report = analyze_3d_printability(mesh, eval_spec, solver_meta=solver_meta)
         bed_fit = analyze_bed_fit(mesh, eval_spec.bionic.printer_bed_mm)
         print_report["bed_fit"] = bed_fit
@@ -469,6 +534,7 @@ def _evaluate_spec_geometry(
             meta={**solver_meta, **print_report},
             zones=spec_eff.zones,
             strokes=spec_eff.strokes,
+            annotate_engineering_grid=True,
         )
         return mesh, solver_meta, print_report, bed_fit, preview_path, (fem_res, dims), None
     except DesignCancelledError:
@@ -478,6 +544,7 @@ def _evaluate_spec_geometry(
             render_stage1_blueprint(eval_spec, preview_path)
             rendered: Optional[Path] = preview_path
         except Exception:
+            logger.warning("Failed to render Stage 1 blueprint fallback", exc_info=True)
             rendered = None
         return None, {"faces": 0, "connected_components": 0}, {}, _analyze_bed_fit_bbox(eval_spec), rendered, None, str(exc)
 
@@ -1161,6 +1228,7 @@ def _wait_for_antigravity_critic(
     job_id: str,
     emit_progress: Callable[[str, int], None],
     cancel_check: Optional[Callable[[], bool]] = None,
+    solver_meta: Optional[Dict[str, Any]] = None,
     timeout_sec: float = 900.0,
     poll_interval_sec: float = 0.5,
 ) -> Optional[Dict[str, Any]]:
@@ -1185,6 +1253,9 @@ def _wait_for_antigravity_critic(
             "validation": validation,
             "det_critic": det_critic,
             "architect_plan": architect_plan[:1200] if architect_plan else "",
+            "sf_source": (solver_meta or {}).get("sf_source", "coarse"),
+            "safety_factor": (solver_meta or {}).get("safety_factor"),
+            "final_check": (solver_meta or {}).get("final_check"),
         },
     )
     task_id = task["task_id"]
@@ -1253,6 +1324,7 @@ def run_single_critic_evaluation(
         f"SF={solver_meta.get('safety_factor', 0.0):.2f} (target>={spec.optimizer.target_safety_factor:.2f}), "
         f"overhang={print_report.get('best_orientation_overhang_pct', 0.0):.1f}%, "
         f"fits_bed={bed_fit.get('fits_on_bed', True)}"
+        f"{_format_final_check_summary(solver_meta)}"
     )
     refs = [p for p in (reference_image_paths or []) if Path(p).is_file()]
     critic_imgs = ([str(rendered_path)] if (rendered_path and rendered_path.is_file()) else []) + refs[:3]
@@ -1369,6 +1441,7 @@ def _maybe_crystallize_on_stagnation_or_kt(
         cryst_spec.ai_reasoning = ((cryst_spec.ai_reasoning or "").strip() + "\n" + note).strip()
         return cryst_spec
     except Exception:
+        logger.warning("FEM crystallization failed; returning original spec", exc_info=True)
         return spec
 
 
@@ -1394,6 +1467,8 @@ def run_iterative_design(
     on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
     on_iteration_complete: Optional[Callable[..., None]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
+    pause_check: Optional[Callable[[], bool]] = None,
+    steer_consumer: Optional[Callable[[], str]] = None,
     output_lock: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Execute staged 'Character -> Architect -> Builder -> Validator -> Two-Scale FEM/SDF -> Critique -> Refine' loop."""
@@ -1471,6 +1546,20 @@ def run_iterative_design(
 
         for it in range(1, max_iters + 1):
             _check_cancelled()
+            # Pause & Steer gate: lets user pause between iterations and inject live guidance
+            if pause_check is not None and pause_check():
+                emit_progress(f"Wstrzymano przed iteracją {it}/{max_iters} — czekam na wznowienie lub wskazówkę...", it)
+                while pause_check():
+                    _check_cancelled()
+                    time.sleep(0.25)
+            if steer_consumer is not None:
+                steer_note = str(steer_consumer() or "").strip()
+                if steer_note:
+                    prev_critic_feedback = (
+                        (prev_critic_feedback + "\n\n" if prev_critic_feedback else "")
+                        + f"PRIORYTETOWA WSKAZÓWKA UŻYTKOWNIKA (Pause & Steer): {steer_note}"
+                    )
+                    emit_progress(f"Iteracja {it}/{max_iters}: zastosowano wskazówkę użytkownika...", it)
             t_iter = time.perf_counter()
             is_last = it == max_iters
             builder_fallback_this_iter = False
@@ -1657,7 +1746,7 @@ def run_iterative_design(
                 except DesignCancelledError:
                     raise
                 except Exception:
-                    pass
+                    logger.warning("Iterative validation retry failed", exc_info=True)
 
             emit_progress(f"Iteracja {it}/{max_iters}: Symulacja MES 3D + Siatka SDF + Render 4 rzutów...", it)
             preview_name = f"job_{job_id}_iter_{it}.png"
@@ -1674,6 +1763,8 @@ def run_iterative_design(
                 preview_path,
                 eval_quality=eval_q,
                 save_fem_preview=False,
+                stop_at_stage=stop_at_stage,
+                final_check_max_elements=(200_000 if is_last else 80_000),
             )
             _check_cancelled()
 
@@ -1693,6 +1784,7 @@ def run_iterative_design(
                 f"Max disp: {solver_meta.get('max_displacement_mm', 0.0)} mm, "
                 f"Zwisy: {print_report.get('best_orientation_overhang_pct', 0.0)}%, "
                 f"Mieści się na stole: {bed_fit.get('fits_on_bed', True)}"
+                f"{_format_final_check_summary(solver_meta)}"
             )
 
             llm_critic: Optional[Dict[str, Any]] = None
@@ -1743,6 +1835,7 @@ def run_iterative_design(
                                 job_id=job_id,
                                 emit_progress=emit_progress,
                                 cancel_check=cancel_check,
+                                solver_meta=solver_meta,
                             )
                         except DesignCancelledError:
                             raise
@@ -1764,6 +1857,13 @@ def run_iterative_design(
                 "connected_components": int(solver_meta.get("connected_components") or 0),
                 "is_watertight": bool(print_report.get("is_watertight", False)),
                 "safety_factor": float(solver_meta.get("safety_factor") or 0.0),
+                "sf_source": str(solver_meta.get("sf_source") or "coarse"),
+                "safety_factor_coarse": solver_meta.get("safety_factor_coarse"),
+                "final_check_sf_p98": (
+                    (solver_meta.get("final_check") or {}).get("sf_p98")
+                    if isinstance(solver_meta.get("final_check"), dict)
+                    else None
+                ),
                 "overhang_pct": float(print_report.get("best_orientation_overhang_pct") or 0.0),
                 "preview_url": f"/outputs/renders/{preview_name}" if rendered_path else None,
                 "preview_path": str(rendered_path) if rendered_path else None,
@@ -1842,7 +1942,7 @@ def run_iterative_design(
                     fem_res, dims = final_fem_tuple
                     build_fem_preview_mesh(fem_res, *dims, best_spec).export(str(output_dir / "latest_fem_preview.ply"))
                 except Exception:
-                    pass
+                    logger.warning("Failed to export final FEM preview PLY", exc_info=True)
                 best_prev = Path(best["record"]["preview_path"]) if best["record"].get("preview_path") else None
                 if best_prev and best_prev.is_file():
                     final_preview_path.write_bytes(best_prev.read_bytes())
@@ -1865,6 +1965,8 @@ def run_iterative_design(
                     final_preview_path,
                     eval_quality=best_spec.bionic.mesh_quality,
                     save_fem_preview=True,
+                    stop_at_stage=stop_at_stage,
+                    final_check_max_elements=200_000,
                 )
 
             if final_err and best["mesh"] is not None:

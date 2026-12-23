@@ -29,3 +29,4 @@ __pycache__/
 # Runtime workspace outputs & caches
 workspace/*
 !workspace/.gitkeep
+BioTopStudio.exe

@@ -5,16 +5,21 @@ Implements 4 manufacturing strategies for pourable materials (PU foams, resins, 
 2. peel_away      -- thin sacrificial shell with external V-groove break-away seam along parting plane
 3. removable_mold -- 2-part contoured or block split mold with alignment keys, sprue, vents & ZIP export
 4. open_top       -- single-piece open-top casting mold with demolding undercut report & ZIP export
+5. modular_mold   -- multi-piece self-locking mold (sectors + core plugs + keystone collar), opt-in,
+                     see `biotopo.engine.modular_mold` and `build_casting_mold` (D9)
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import math
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 import manifold3d as mf
 import numpy as np
@@ -538,7 +543,7 @@ def apply_formwork_brep_finish(
             cut_solids.append(v_cyl)
             stats["vents_count"] += 1
         except Exception:
-            pass
+            logger.warning("Failed to build formwork vent cylinder", exc_info=True)
 
     # 4. Continuous rebar / CFRP rod channels
     want_rebar = bool(fw.rebar_channels or reinf.needs_rebar_channels)
@@ -703,7 +708,7 @@ def build_removable_mold(
             outer_sdf[:, :, 0] = np.maximum(outer_sdf[:, :, 0], eps)
             outer_sdf[:, :, -1] = np.maximum(outer_sdf[:, :, -1], eps)
             if np.any(outer_sdf < 0.0) and np.any(outer_sdf > 0.0):
-                v_m, f_m, _, _ = marching_cubes(outer_sdf, level=0.0, spacing=(dx, dy, dz))
+                v_m, f_m, _, _ = marching_cubes(outer_sdf, level=0.0, spacing=(dx, dy, dz), allow_degenerate=False)
                 v_m = v_m + np.array([xs[0], ys[0], zs[0]], dtype=np.float32)
                 outer_tm = trimesh.Trimesh(vertices=v_m, faces=f_m, process=True)
                 mold_outer_man = trimesh_to_manifold(outer_tm)
@@ -833,7 +838,7 @@ def build_removable_mold(
             if (half_a ^ pin).is_empty() or not (part_man ^ pin).is_empty():
                 continue
         except Exception:
-            pass
+            logger.warning("Failed to check alignment pin intersection", exc_info=True)
         sock_r = pin_r + max(0.18, clr)
         sock = mf.Manifold.cylinder(pin_len + 2.5, sock_r, sock_r, 24, center=False)
         sock = _orient_from_plus_z(sock, pin_axis).translate(
@@ -857,7 +862,7 @@ def build_removable_mold(
                 half_a = cand_a
                 half_b = cand_b
         except Exception:
-            pass
+            logger.warning("Failed to apply alignment pin boolean to mold halves", exc_info=True)
 
     half_a_tm = manifold_to_trimesh(half_a)
     half_b_tm = manifold_to_trimesh(half_b)
@@ -963,7 +968,10 @@ def build_open_top_mold(
     fw = spec.bionic.formwork
     mw = max(3.0, float(fw.mold_wall_mm))
     ax = _axis_vec(fw.pour_axis)
-    demolding = compute_demolding_undercut_report(part_mesh, fw.pour_axis)
+    # The report takes the direction in which the MOULD leaves the part; here the part leaves through the open top.
+    mould_axis = ("-" if str(fw.pour_axis).startswith("+") else "+") + str(fw.pour_axis)[-1]
+    demolding = compute_demolding_undercut_report(part_mesh, mould_axis)
+    demolding["pull_axis"] = str(fw.pour_axis)
 
     stats: Dict[str, Any] = {
         "pour_ports_count": 0,
@@ -1015,7 +1023,7 @@ def build_open_top_mold(
             outer_sdf[:, :, 0] = np.maximum(outer_sdf[:, :, 0], eps)
             outer_sdf[:, :, -1] = np.maximum(outer_sdf[:, :, -1], eps)
             if np.any(outer_sdf < 0.0) and np.any(outer_sdf > 0.0):
-                v_m, f_m, _, _ = marching_cubes(outer_sdf, level=0.0, spacing=(dx, dy, dz))
+                v_m, f_m, _, _ = marching_cubes(outer_sdf, level=0.0, spacing=(dx, dy, dz), allow_degenerate=False)
                 v_m = v_m + np.array([xs[0], ys[0], zs[0]], dtype=np.float32)
                 outer_tm = trimesh.Trimesh(vertices=v_m, faces=f_m, process=True)
                 mold_outer_man = trimesh_to_manifold(outer_tm)
@@ -1091,6 +1099,86 @@ def build_open_top_mold(
         mold_tm.metadata = {}
     mold_tm.metadata["cast_part_mesh"] = part_mesh
     return mold_tm, stats
+
+
+
+MOLD_BUILDER_MODES: Tuple[str, ...] = ("removable_mold", "open_top", "modular_mold")
+
+
+def resolve_formwork_mode(value: Any, default: str = "removable_mold") -> Tuple[str, Dict[str, Any]]:
+    """Normalise a formwork mode given as str, dict-like (``{"mode": ..., **options}``) or settings object.
+
+    Returns ``(mode, extra)`` where `extra` holds remaining dict keys (modular_mold option
+    overrides). `models.FormworkSettings.mode` does not list "modular_mold" yet (contract D9),
+    so the mode may arrive as a plain string or dict from the API / MCP layer.
+    """
+    if value is None:
+        return default, {}
+    if isinstance(value, str):
+        m = value.strip().lower()
+        return (m or default), {}
+    if isinstance(value, dict):
+        extra = {k: v for k, v in value.items() if k != "mode"}
+        mode_val = value.get("mode")
+        if isinstance(mode_val, (dict, str)) or mode_val is None:
+            m, more = resolve_formwork_mode(mode_val, default)
+            extra.update(more)
+            return m, extra
+        return str(mode_val), extra
+    m = getattr(value, "mode", None)
+    if m is not None:
+        return resolve_formwork_mode(m, default)
+    return str(value), {}
+
+
+def build_casting_mold(
+    part_mesh: trimesh.Trimesh,
+    exact_sdf: Optional[np.ndarray],
+    xs: Optional[np.ndarray],
+    ys: Optional[np.ndarray],
+    zs: Optional[np.ndarray],
+    spec: BionicSpec,
+    output_dir: Path,
+    *,
+    mode: Any = None,
+    modular_options: Any = None,
+) -> Tuple[trimesh.Trimesh, Dict[str, Any]]:
+    """Dispatch rigid-mold builders by mode; ``modular_mold`` is opt-in (lazy import).
+
+    `mode` may be a string, a dict (``{"mode": "modular_mold", "target_mold_pieces": 8}``)
+    or None (then ``spec.bionic.formwork.mode``; the formwork itself may be a dict).
+    Legacy modes call the untouched legacy builders with their original arguments.
+    """
+    fw = spec.bionic.formwork
+    m, extra = resolve_formwork_mode(mode if mode is not None else fw)
+    if m == "modular_mold":
+        from biotopo.engine.modular_mold import (
+            ModularMoldOptions,
+            build_modular_mold,
+            merge_modular_options,
+            resolve_modular_options,
+        )
+
+        opts = modular_options
+        if opts is None or not isinstance(opts, ModularMoldOptions):
+            overrides = dict(extra)
+            if isinstance(modular_options, dict):
+                overrides.update(modular_options)
+            opts = resolve_modular_options(fw, spec, overrides)
+        elif extra:
+            # explicit merge: option keys of the mode dict win over the given options object
+            opts = merge_modular_options(opts, extra)
+        return build_modular_mold(part_mesh, exact_sdf, xs, ys, zs, spec, output_dir, options=opts)
+    if isinstance(fw, dict):
+        raise TypeError(
+            f"build_casting_mold: formwork jako słownik obsługuje tylko tryb 'modular_mold' "
+            f"(tryb '{m}' wymaga FormworkSettings)"
+        )
+    if m == "open_top":
+        return build_open_top_mold(part_mesh, exact_sdf, xs, ys, zs, spec, output_dir)
+    if m == "removable_mold":
+        return build_removable_mold(part_mesh, exact_sdf, xs, ys, zs, spec, output_dir)
+    raise ValueError(f"build_casting_mold: tryb '{m}' nie buduje formy sztywnej")
 
 
 def collect_cavity_drain_points(
@@ -1297,7 +1385,7 @@ def _split_skin_and_core_meshes(
         if max_depth > eff_skin + pitch * 0.55:
             core_field = eff_skin - dt
             if np.any(core_field < 0.0) and np.any(core_field > 0.0):
-                v_c, f_c, _, _ = marching_cubes(core_field, level=0.0, spacing=(pitch, pitch, pitch))
+                v_c, f_c, _, _ = marching_cubes(core_field, level=0.0, spacing=(pitch, pitch, pitch), allow_degenerate=False)
                 origin = np.asarray(vx.transform[:3, 3], dtype=np.float64) - pitch
                 core_tm = trimesh.Trimesh(vertices=v_c + origin, faces=f_c, process=True)
                 if man is not None:

@@ -453,7 +453,7 @@ BIOTOP zawiera serwer **Model Context Protocol (`stdio`)** w [`biotopo/mcp_serve
 }
 ```
 
-### Dostępne narzędzia MCP (17 narzędzi)
+### Dostępne narzędzia MCP (20 narzędzi)
 1. `biotopo_get_spec_schema` — schemat `BionicSpec`, reguły projektowe, lista materiałów, presetów, drukarek i stan skrzynki zadań.
 2. `biotopo_get_state` — zwięzły lub pełny stan projektu w Studio.
 3. `biotopo_get_pending_task` — pobiera zlecenie wysłane z Web UI do Antigravity.

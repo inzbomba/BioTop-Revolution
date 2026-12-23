@@ -218,13 +218,7 @@ def resolve_architecture_zones(spec: BionicSpec) -> Tuple[List[FunctionalZone], 
     openings: List[FunctionalZone] = []
 
     for z in spec.zones:
-        if z.role == "room_cavity" or (
-            z.role == "keep_out"
-            and (
-                z.radius >= 12.0
-                or any(w in z.name.lower() for w in ["room", "bath", "living", "salon", "lazien", "pokoj", "komor"])
-            )
-        ):
+        if z.role == "room_cavity":
             dome_z = z.model_copy(
                 update={
                     "role": "room_cavity",
@@ -235,7 +229,7 @@ def resolve_architecture_zones(spec: BionicSpec) -> Tuple[List[FunctionalZone], 
                 }
             )
             room_zones.append(dome_z)
-        elif z.role in ("opening", "keep_out"):
+        elif z.role == "opening":
             openings.append(z.model_copy(update={"role": "opening"}))
 
     if not room_zones:
@@ -383,6 +377,12 @@ def apply_precision_cad_finish(
                 if op_man is not None:
                     cut_solids.append(op_man)
                     stats["portals_cut"] += 1
+
+            for z in spec.zones:
+                if z.role == "keep_out":
+                    ko = zone_to_manifold(z, use_hole=False, height_pad=2.0)
+                    if ko is not None:
+                        cut_solids.append(ko)
 
             if cut_solids:
                 man = man - mf.Manifold.batch_boolean(cut_solids, mf.OpType.Add)

@@ -69,5 +69,5 @@ exit /b 0
 :failed
 echo.
 echo [BioTopo] Launcher exited with error code %EXIT_CODE%.
-pause
+if not defined BIOTOP_NO_PAUSE pause
 exit /b %EXIT_CODE%

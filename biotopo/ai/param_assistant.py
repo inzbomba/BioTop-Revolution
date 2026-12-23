@@ -2083,11 +2083,11 @@ def run_assistant_turn(
     return _format_assistant_response(parsed, lang=norm_lang, used=used_label, warning=None)
 
 
-def _find_hipernaped_bin() -> Optional[str]:
-    found = shutil.which("hipernaped")
+def _find_grok_bridge_cli_bin() -> Optional[str]:
+    found = shutil.which("grok_bridge_cli")
     if found:
         return found
-    candidate = Path.home() / ".local" / "bin" / "hipernaped"
+    candidate = Path.home() / ".local" / "bin" / "grok_bridge_cli"
     if candidate.is_file() and os.access(candidate, os.X_OK):
         return str(candidate)
     return None
@@ -2096,7 +2096,7 @@ def _find_hipernaped_bin() -> Optional[str]:
 def grok_bridge_status() -> Dict[str, Any]:
     """Check availability and quota level of the Grok Bot file bridge."""
     bdir = _bridge_dir()
-    hbin = _find_hipernaped_bin()
+    hbin = _find_grok_bridge_cli_bin()
     level = "unknown"
     note_pl = "Most plikowy Grok Bota (odpowiedź asynchroniczna, zwykle 1–5 min)."
     note_en = "Grok Bot file bridge (asynchronous reply, typically 1–5 min)."
@@ -2107,8 +2107,8 @@ def grok_bridge_status() -> Dict[str, Any]:
             "level": level,
             "binary": hbin,
             "bridge_dir": str(bdir),
-            "note_pl": f"Brak katalogu mostu ({bdir}) lub polecenia hipernaped.",
-            "note_en": f"Missing bridge directory ({bdir}) or hipernaped CLI.",
+            "note_pl": f"Brak katalogu mostu ({bdir}) lub polecenia grok_bridge_cli.",
+            "note_en": f"Missing bridge directory ({bdir}) or grok_bridge_cli CLI.",
         }
 
     status_file = bdir / "grok-status.json"
@@ -2144,7 +2144,7 @@ def submit_grok_turn(
     lang: str = "pl",
     current_params: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """Enqueue a parameter-assistant turn to Grok Bot via `hipernaped bridge send`."""
+    """Enqueue a parameter-assistant turn to Grok Bot via `grok_bridge_cli bridge send`."""
     st = grok_bridge_status()
     if not st["available"] or not st["binary"]:
         raise RuntimeError(st["note_en"] if _normalize_lang(lang) == "en" else st["note_pl"])
@@ -2172,12 +2172,12 @@ def submit_grok_turn(
     )
     if proc.returncode != 0:
         err = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
-        raise RuntimeError(f"hipernaped bridge send failed: {err}")
+        raise RuntimeError(f"grok_bridge_cli bridge send failed: {err}")
 
     parsed = extract_json_object(proc.stdout)
     req_id = str((parsed or {}).get("id") or "").strip()
     if not req_id or not _REQUEST_ID_RE.match(req_id):
-        raise RuntimeError(f"Nie udało się odczytać poprawnego ID zlecenia z hipernaped: {proc.stdout[:240]}")
+        raise RuntimeError(f"Nie udało się odczytać poprawnego ID zlecenia z grok_bridge_cli: {proc.stdout[:240]}")
     return req_id
 
 
@@ -2385,6 +2385,38 @@ def list_assistant_providers(router: Any) -> Dict[str, Any]:
             "note_en": "Requires API key env var (pay-per-token $)."
             if not pdata.get("available")
             else "Pay-per-token API ($).",
+        })
+
+    providers.append({
+        "id": "antigravity_mcp",
+        "available": True,
+        "models": [{"id": "auto_hybrid", "label": "Antigravity Hybrid MCP"}],
+        "default_model": "auto_hybrid",
+        "default_effort": "high",
+        "efforts": ["low", "medium", "high", "xhigh", "max"],
+        "billing": "subscription",
+        "async": True,
+        "label_pl": "🪐 Antigravity MCP (Skrzynka Agentów)",
+        "label_en": "🪐 Antigravity MCP (Agent Inbox)",
+        "note_pl": "Wysyła zadanie do skrzynki Antigravity MCP bez dodatkowych kosztów API.",
+        "note_en": "Sends task to the Antigravity MCP inbox with no extra API cost.",
+    })
+
+    gcli = status.get("gemini_cli", {})
+    if isinstance(gcli, dict):
+        providers.append({
+            "id": "gemini_cli",
+            "available": bool(gcli.get("available")),
+            "models": gcli.get("models") or [{"id": "default", "label": "Gemini CLI default"}],
+            "default_model": gcli.get("default_model") or "default",
+            "default_effort": "high",
+            "efforts": gcli.get("efforts") or [],
+            "billing": "subscription",
+            "async": False,
+            "label_pl": "🔷 Gemini CLI (Lokalne / Google)",
+            "label_en": "🔷 Gemini CLI (Local / Google)",
+            "note_pl": "Wywołuje lokalne CLI `gemini`." if gcli.get("available") else "Zainstaluj `gemini` CLI.",
+            "note_en": "Calls local `gemini` CLI." if gcli.get("available") else "Install `gemini` CLI.",
         })
 
     providers.append({

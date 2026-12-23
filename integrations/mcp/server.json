@@ -1,0 +1,38 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "name": "io.github.inzbomba/biotopo-studio",
+  "title": "BIOTOP — BioTop Studio (CAD, FEM & 3D Print)",
+  "description": "Verifiable physics-based 3D design MCP 2.0 server: two-scale FFT+Hex8 FEM topology optimization, final_check 1:1, DfAM/splitters, 4-view PNG renders, and an interactive WebGL 3D MCP App with CT Scan & Wolff stress lines.",
+  "version": "1.5.1",
+  "repository": {
+    "url": "https://github.com/inzbomba/BioTop-Revolution",
+    "source": "github"
+  },
+  "websiteUrl": "https://quantumidea.tech",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:8082/mcp"
+    }
+  ],
+  "environmentVariables": [
+    {
+      "name": "BIOTOPO_STUDIO_URL",
+      "description": "Base URL of the running BioTop Studio FastAPI backend.",
+      "default": "http://127.0.0.1:8080",
+      "isRequired": false
+    },
+    {
+      "name": "BIOTOPO_API_KEY",
+      "description": "Optional API key forwarded as X-API-Key to BioTop Studio.",
+      "isSecret": true,
+      "isRequired": false
+    },
+    {
+      "name": "BIOTOPO_MCP_TOKEN",
+      "description": "Optional Bearer token protecting the Streamable HTTP /mcp endpoint.",
+      "isSecret": true,
+      "isRequired": false
+    }
+  ]
+}

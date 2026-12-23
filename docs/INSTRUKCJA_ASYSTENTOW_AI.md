@@ -104,7 +104,12 @@ Alternatywnie (lub równolegle) możesz podpiąć serwer **MCP (`stdio`)** z [`i
 
 ## 3. Integracja z Antigravity IDE (MCP `biotopo-studio` i tryb Krytyka)
 
-**Antigravity IDE** komunikuje się z BIOTOP przez natywny serwer MCP (`biotopo-studio`, 17 narzędzi).
+**Antigravity IDE** komunikuje się z BIOTOP przez natywny serwer MCP (`biotopo-studio`, 20 narzędzi).
+
+### Pierwsze połączenie (raz):
+1. Uruchom BioTop i kliknij **🤖 Połącz AI**.
+2. Kliknij **📋 Kopiuj prompt** i wklej go w czacie Antigravity. Agent dopisze serwer MCP `biotopo-studio` do swojej konfiguracji.
+3. W Antigravity odśwież listę: panel agenta → **…** → **MCP Servers** → **Manage MCP Servers**.
 
 ### Przepływ z UI BioTop Studio → Antigravity:
 1. W zakładce **✨ AI Projektant** wybierz dostawcę **Antigravity IDE MCP** (`antigravity_mcp`), opisz konstrukcję i kliknij przycisk akcji — Studio zapisze zadanie w `workspace/ai_inbox/active_task.json` i `active_task.md`.

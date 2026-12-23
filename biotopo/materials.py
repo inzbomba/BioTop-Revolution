@@ -7,7 +7,8 @@ treat them as engineering estimates, not certified design values.
 
 from __future__ import annotations
 import warnings
-from typing import Dict, Optional
+from pathlib import Path
+from typing import Any, Dict, Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -44,6 +45,22 @@ class Material(BaseModel):
         gt=0.0,
         description="Optional long-term effective Young's modulus [MPa] for creep/deflection checks (None = use E_mpa)",
     )
+    mu_static: Optional[float] = Field(
+        default=None,
+        gt=0.0,
+        le=2.0,
+        description="Static friction coefficient for self-locking interlocking joints (None = fallback table)",
+    )
+    ez_ratio: Optional[float] = Field(
+        default=None,
+        gt=0.0,
+        le=1.5,
+        description="Optional out-of-plane FDM modulus ratio E_z/E_xy for D15 orthotropic FEM.",
+    )
+    fdm_strengths_mpa: Optional[Dict[str, float]] = Field(
+        default=None,
+        description="Optional D15 orthotropic strengths {Xt, Xc, Yt, Yc, Zt, Zc, Sxy, Sxz, Syz} [MPa].",
+    )
     min_feature_mm: float = Field(description="Smallest reliable printable strut/wall [mm]")
     max_overhang_deg: float = Field(default=45.0, description="Max self-supporting overhang from vertical [deg]")
     cost_per_kg_pln: float = 0.0
@@ -68,92 +85,92 @@ MATERIALS: Dict[str, Material] = {
     for m in [
         Material(
             id="pla", name="PLA", process="FDM", E_mpa=3500, nu=0.36, density_kg_m3=1240,
-            yield_mpa=50, compressive_strength_ratio=1.25, z_strength_factor=0.55, min_feature_mm=1.2, cost_per_kg_pln=80,
+            yield_mpa=50, compressive_strength_ratio=1.25, z_strength_factor=0.55, mu_static=0.35, min_feature_mm=1.2, cost_per_kg_pln=80,
             color_hex="#e8e2d4", note="Sztywny, kruchy, mięknie ~55°C",
         ),
         Material(
             id="petg", name="PETG", process="FDM", E_mpa=2100, nu=0.38, density_kg_m3=1270,
-            yield_mpa=45, z_strength_factor=0.65, min_feature_mm=1.2, cost_per_kg_pln=85,
+            yield_mpa=45, z_strength_factor=0.65, mu_static=0.28, min_feature_mm=1.2, cost_per_kg_pln=85,
             color_hex="#9fd3e6", note="Udarny, odporny chemicznie, ~75°C",
         ),
         Material(
             id="asa", name="ASA / ABS", process="FDM", E_mpa=2200, nu=0.35, density_kg_m3=1070,
-            yield_mpa=40, z_strength_factor=0.6, min_feature_mm=1.2, cost_per_kg_pln=95,
+            yield_mpa=40, z_strength_factor=0.6, mu_static=0.32, min_feature_mm=1.2, cost_per_kg_pln=95,
             color_hex="#f2f2f2", note="Odporny na UV (ASA), ~95°C",
         ),
         Material(
             id="pa_cf", name="PA12-CF (nylon + włókno węglowe)", process="FDM", E_mpa=7500, nu=0.35,
-            density_kg_m3=1150, yield_mpa=85, z_strength_factor=0.45, min_feature_mm=1.6,
+            density_kg_m3=1150, yield_mpa=85, z_strength_factor=0.45, mu_static=0.25, min_feature_mm=1.6,
             cost_per_kg_pln=320, color_hex="#3a3d42", note="Bardzo sztywny, silnie anizotropowy",
         ),
         Material(
             id="tpu", name="TPU 95A (elastyczny)", process="FDM", E_mpa=26, nu=0.48, density_kg_m3=1210,
-            yield_mpa=8, z_strength_factor=0.8, min_feature_mm=1.6, max_overhang_deg=35,
+            yield_mpa=8, z_strength_factor=0.8, mu_static=0.60, min_feature_mm=1.6, max_overhang_deg=35,
             cost_per_kg_pln=140, color_hex="#e86a5a", note="Amortyzatory, uchwyty miękkie",
         ),
         Material(
             id="resin_tough", name="Żywica Tough (SLA)", process="SLA", E_mpa=2700, nu=0.38,
-            density_kg_m3=1180, yield_mpa=55, z_strength_factor=0.95, min_feature_mm=0.6,
+            density_kg_m3=1180, yield_mpa=55, z_strength_factor=0.95, mu_static=0.30, min_feature_mm=0.6,
             max_overhang_deg=30, cost_per_kg_pln=350, color_hex="#c9c3b5", note="Wysoka precyzja",
         ),
         Material(
             id="pa12_sls", name="PA12 (SLS proszek)", process="SLS", E_mpa=1700, nu=0.39,
-            density_kg_m3=1010, yield_mpa=48, z_strength_factor=0.9, min_feature_mm=0.8,
+            density_kg_m3=1010, yield_mpa=48, z_strength_factor=0.9, mu_static=0.25, min_feature_mm=0.8,
             max_overhang_deg=90, cost_per_kg_pln=400, color_hex="#efefea",
             note="Bez podpór – idealny dla struktur bionicznych",
         ),
         Material(
             id="alsi10mg", name="Aluminium AlSi10Mg (DMLS)", process="DMLS", E_mpa=70000, nu=0.33,
-            density_kg_m3=2670, yield_mpa=230, z_strength_factor=0.9, min_feature_mm=0.6,
+            density_kg_m3=2670, yield_mpa=230, z_strength_factor=0.9, mu_static=0.22, min_feature_mm=0.6,
             cost_per_kg_pln=2500, color_hex="#b8bcc2",
         ),
         Material(
             id="ti64", name="Tytan Ti6Al4V (DMLS)", process="DMLS", E_mpa=110000, nu=0.34,
-            density_kg_m3=4430, yield_mpa=880, z_strength_factor=0.92, min_feature_mm=0.5,
+            density_kg_m3=4430, yield_mpa=880, z_strength_factor=0.92, mu_static=0.24, min_feature_mm=0.5,
             cost_per_kg_pln=6000, color_hex="#8e949c", note="Lotnictwo, implanty",
         ),
         Material(
             id="ss316l", name="Stal 316L (DMLS)", process="DMLS", E_mpa=193000, nu=0.3,
-            density_kg_m3=7990, yield_mpa=470, z_strength_factor=0.92, min_feature_mm=0.5,
+            density_kg_m3=7990, yield_mpa=470, z_strength_factor=0.92, mu_static=0.22, min_feature_mm=0.5,
             cost_per_kg_pln=1800, color_hex="#a5a9ad",
         ),
         Material(
             id="concrete_3dp", name="Beton drukowany 3D (3DCP)", process="3DCP", E_mpa=30000,
             E_dyn_mpa=30000, E_long_mpa=10000, nu=0.2,
-            density_kg_m3=2300, yield_mpa=3.0, compressive_strength_ratio=6.0, z_strength_factor=0.7, min_feature_mm=40.0,
+            density_kg_m3=2300, yield_mpa=3.0, compressive_strength_ratio=6.0, z_strength_factor=0.7, mu_static=0.55, min_feature_mm=40.0,
             max_overhang_deg=20, cost_per_kg_pln=0.6, color_hex="#b5aea3",
             note="Wytrzymałość na ROZCIĄGANIE ~3 MPa (ściskanie ~40 MPa) – liczone konserwatywnie",
         ),
         Material(
             id="concrete", name="Beton konstrukcyjny C30/37 (czysty beton)", process="Szalunek / Odlew", E_mpa=33000,
             E_dyn_mpa=33000, E_long_mpa=11000, nu=0.2,
-            density_kg_m3=2400, yield_mpa=3.0, compressive_strength_ratio=6.0, z_strength_factor=0.95, min_feature_mm=15.0,
+            density_kg_m3=2400, yield_mpa=3.0, compressive_strength_ratio=6.0, z_strength_factor=0.95, mu_static=0.55, min_feature_mm=15.0,
             max_overhang_deg=90, cost_per_kg_pln=0.28, color_hex="#a9a49c",
             note="Czysty beton niezbrojony C30/37: rozciąganie ~3 MPa, ściskanie ~37 MPa (liczone konserwatywnie po rozciąganiu), szalunek bez limitu zwisu",
         ),
         Material(
             id="reinforced_concrete", name="Żelbet (beton C35/45 + zbrojenie stalowe B500)", process="Szalunek / Prefabrykat", E_mpa=36000,
             E_dyn_mpa=33000, E_long_mpa=11000, nu=0.2,
-            density_kg_m3=2500, yield_mpa=25.0, z_strength_factor=0.95, min_feature_mm=35.0,
+            density_kg_m3=2500, yield_mpa=25.0, z_strength_factor=0.95, mu_static=0.55, min_feature_mm=35.0,
             max_overhang_deg=90, cost_per_kg_pln=0.85, color_hex="#8f9296",
             note="Żelbet (beton zbrojony prętami stalowymi): kompozytowa wytrzymałość projektowa ~25 MPa (ściskanie betonu + rozciąganie stali), idealny na mosty i stropy",
         ),
         Material(
             id="gypsum", name="Gips konstrukcyjny / alfa-gips odlewniczy", process="Szalunek / Odlew", E_mpa=8500, nu=0.24,
-            density_kg_m3=1750, yield_mpa=4.5, compressive_strength_ratio=4.5, z_strength_factor=0.95, min_feature_mm=6.0,
+            density_kg_m3=1750, yield_mpa=4.5, compressive_strength_ratio=4.5, z_strength_factor=0.95, mu_static=0.45, min_feature_mm=6.0,
             max_overhang_deg=90, cost_per_kg_pln=3.50, color_hex="#edeae4",
             note="Gips odlewniczy wysokiej twardości (alfa-gips): rozciąganie/zginanie ~4.5 MPa, ściskanie ~20 MPa; idealny do makiet i demonstratorów w formach.",
         ),
         Material(
             id="geopolymer", name="Geopolimer / glina stabilizowana (3DCP)", process="3DCP", E_mpa=12000,
             E_dyn_mpa=12000, E_long_mpa=4800,
-            nu=0.2, density_kg_m3=1900, yield_mpa=1.5, z_strength_factor=0.7, min_feature_mm=40.0,
+            nu=0.2, density_kg_m3=1900, yield_mpa=1.5, z_strength_factor=0.7, mu_static=0.50, min_feature_mm=40.0,
             max_overhang_deg=15, cost_per_kg_pln=0.4, color_hex="#c49a6c",
             note="Niskoemisyjny, rozciąganie ~1.5 MPa",
         ),
         Material(
             id="wood_composite", name="Kompozyt drzewny (WPC / druk biomasy)", process="FDM-LFAM",
-            E_mpa=4000, nu=0.3, density_kg_m3=1150, yield_mpa=25, z_strength_factor=0.5,
+            E_mpa=4000, nu=0.3, density_kg_m3=1150, yield_mpa=25, z_strength_factor=0.5, mu_static=0.40,
             min_feature_mm=6.0, cost_per_kg_pln=25, color_hex="#a87b4f",
         ),
         Material(
@@ -331,3 +348,170 @@ def get_material(mat_id: str) -> Material:
         return MATERIALS[key]
     warnings.warn(f"Nieznany materiał '{mat_id}' — użyto domyślnego 'pla'.", RuntimeWarning, stacklevel=2)
     return MATERIALS["pla"]
+
+
+def effective_allowable_mpa(
+    mat: Material,
+    spec: Any = None,
+    workspace_dir: Optional[Path] = None,
+) -> float:
+    """Return allowable strength [MPa], scaled by Reality Bridge measured_strength_factor in print_3d mode."""
+    base = float(mat.allowable_mpa)
+    if spec is None or str(getattr(getattr(spec, "bionic", None), "design_scope", "conceptual") or "conceptual") != "print_3d":
+        return base
+    from biotopo.print3d.reality_bridge import resolve_active_reality_calibration
+
+    rc = resolve_active_reality_calibration(spec, workspace_dir=workspace_dir)
+    if not rc.get("active"):
+        return base
+    return base * float(rc.get("measured_strength_factor", 1.0))
+
+
+class CoatingBath(BaseModel):
+    """Rheological parameters of a dip-coating bath (D10)."""
+
+    surface_tension_n_m: float = Field(gt=0.0)
+    liquid_density_kg_m3: float = Field(gt=0.0)
+    viscosity_pa_s: float = Field(gt=0.0)
+
+
+class CoatingMaterial(BaseModel):
+    """Post-print coating material properties for electroplating, dip coating, or spray skin (D10)."""
+
+    id: str
+    name: str
+    process: Literal["electroplating", "dip_coating", "spray_skin"]
+    E_mpa: float = Field(gt=0.0)
+    nu: float = Field(gt=-1.0, lt=0.5)
+    density_kg_m3: float = Field(gt=0.0)
+    allowable_mpa: float = Field(gt=0.0)
+    adhesion_mpa: float = Field(gt=0.0)
+    residual_stress_mpa: float = 0.0
+    alpha_per_k: float = Field(default=0.0, ge=0.0)
+    t_nom_mm: float = Field(gt=0.0)
+    t_min_mm: float = Field(gt=0.0)
+    t_max_mm: float = Field(gt=0.0)
+    bath: Optional[CoatingBath] = None
+    note: str = ""
+
+
+COATING_BATHS: Dict[str, CoatingBath] = {
+    "water": CoatingBath(surface_tension_n_m=0.072, liquid_density_kg_m3=1000.0, viscosity_pa_s=0.001),
+    "ceramic_slip": CoatingBath(surface_tension_n_m=0.055, liquid_density_kg_m3=1750.0, viscosity_pa_s=0.5),
+    "epoxy_2k": CoatingBath(surface_tension_n_m=0.043, liquid_density_kg_m3=1150.0, viscosity_pa_s=1.0),
+    "pu_2k": CoatingBath(surface_tension_n_m=0.035, liquid_density_kg_m3=1100.0, viscosity_pa_s=0.8),
+    "sol_gel_ethanol": CoatingBath(surface_tension_n_m=0.028, liquid_density_kg_m3=900.0, viscosity_pa_s=0.003),
+    "sol_gel_water": CoatingBath(surface_tension_n_m=0.060, liquid_density_kg_m3=1100.0, viscosity_pa_s=0.005),
+}
+
+
+COATING_MATERIALS: Dict[str, CoatingMaterial] = {
+    m.id: m
+    for m in [
+        CoatingMaterial(
+            id="cu_acid_electroplated",
+            name="Miedź galwaniczna (kwaśna)",
+            process="electroplating",
+            E_mpa=110_000.0,
+            nu=0.34,
+            density_kg_m3=8920.0,
+            allowable_mpa=200.0,
+            adhesion_mpa=5.0,
+            residual_stress_mpa=0.0,
+            alpha_per_k=1.7e-5,
+            t_nom_mm=0.05,
+            t_min_mm=0.01,
+            t_max_mm=0.50,
+            note="Wartość audytowa (nie atest): powłoka przewodząca Cu z kąpieli kwaśnej.",
+        ),
+        CoatingMaterial(
+            id="ni_watts_electroplated",
+            name="Nikiel galwaniczny (Watts)",
+            process="electroplating",
+            E_mpa=200_000.0,
+            nu=0.31,
+            density_kg_m3=8900.0,
+            allowable_mpa=300.0,
+            adhesion_mpa=5.0,
+            residual_stress_mpa=125.0,
+            alpha_per_k=1.3e-5,
+            t_nom_mm=0.05,
+            t_min_mm=0.01,
+            t_max_mm=0.40,
+            note="Wartość audytowa: kąpiel Wattsa wykazuje istotne naprężenie własne rozciągające (+125 MPa).",
+        ),
+        CoatingMaterial(
+            id="cr_hard_electroplated",
+            name="Chrom twardy",
+            process="electroplating",
+            E_mpa=250_000.0,
+            nu=0.21,
+            density_kg_m3=7190.0,
+            allowable_mpa=100.0,
+            adhesion_mpa=5.0,
+            residual_stress_mpa=0.0,
+            alpha_per_k=6.2e-6,
+            t_nom_mm=0.02,
+            t_min_mm=0.005,
+            t_max_mm=0.20,
+            note="Wartość audytowa: cienka, twarda powłoka odporna na ścieranie.",
+        ),
+        CoatingMaterial(
+            id="polyurea_spray",
+            name="Polimocznik natryskowy",
+            process="spray_skin",
+            E_mpa=300.0,
+            nu=0.45,
+            density_kg_m3=1080.0,
+            allowable_mpa=10.0,
+            adhesion_mpa=5.0,
+            residual_stress_mpa=0.0,
+            alpha_per_k=1.5e-4,
+            t_nom_mm=2.0,
+            t_min_mm=0.5,
+            t_max_mm=6.0,
+            note="Wartość audytowa: elastyczna skóra ochronna (np. Line-X).",
+        ),
+        CoatingMaterial(
+            id="zn_arc_spray",
+            name="Cynk natryskiwany łukowo",
+            process="spray_skin",
+            E_mpa=40_000.0,
+            nu=0.25,
+            density_kg_m3=6500.0,
+            allowable_mpa=20.0,
+            adhesion_mpa=5.0,
+            residual_stress_mpa=0.0,
+            alpha_per_k=2.9e-5,
+            t_nom_mm=0.2,
+            t_min_mm=0.05,
+            t_max_mm=1.0,
+            note="Wartość audytowa: efektywny moduł E obniżony przez porowatość natrysku łukowego.",
+        ),
+        CoatingMaterial(
+            id="epoxy_2k_dip",
+            name="Żywica epoksydowa 2K (kąpiel)",
+            process="dip_coating",
+            E_mpa=3000.0,
+            nu=0.35,
+            density_kg_m3=1150.0,
+            allowable_mpa=30.0,
+            adhesion_mpa=10.0,
+            residual_stress_mpa=0.0,
+            alpha_per_k=6.0e-5,
+            t_nom_mm=0.2,
+            t_min_mm=0.05,
+            t_max_mm=1.5,
+            bath=COATING_BATHS["epoxy_2k"],
+            note="Wartość audytowa: powłoka zanurzeniowa / błony meniskowe (dip_coating).",
+        ),
+    ]
+}
+
+
+def get_coating_material(mat_id: str) -> CoatingMaterial:
+    key = str(mat_id).lower().strip()
+    if key in COATING_MATERIALS:
+        return COATING_MATERIALS[key]
+    known = ", ".join(sorted(COATING_MATERIALS.keys()))
+    raise KeyError(f"Nieznany materiał powłoki '{mat_id}'. Dostępne: {known}")

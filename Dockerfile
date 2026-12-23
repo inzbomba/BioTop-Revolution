@@ -4,14 +4,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     OPENBLAS_NUM_THREADS=1 \
     OMP_NUM_THREADS=1 \
-    MKL_NUM_THREADS=1
+    MKL_NUM_THREADS=1 \
+    BIOTOP_PUBLIC_MODE=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     libgl1 \
     libglib2.0-0 \
     libgomp1 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 biotop \
+    && useradd --uid 10001 --gid 10001 --home-dir /app --shell /usr/sbin/nologin biotop
 
 WORKDIR /app
 
@@ -22,7 +25,10 @@ COPY docs/ ./docs/
 
 RUN pip install --no-cache-dir -r requirements.txt \
     && pip install --no-cache-dir --no-deps . \
-    && mkdir -p /app/workspace/outputs /app/workspace/ai_references /app/workspace/ai_inbox
+    && mkdir -p /app/workspace/outputs /app/workspace/ai_references /app/workspace/ai_inbox /app/workspace/sessions \
+    && chown -R biotop:biotop /app
+
+USER 10001:10001
 
 EXPOSE 8080
 

@@ -7,8 +7,9 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import trimesh
 
-from biotopo.materials import MATERIALS, get_material
+from biotopo.materials import MATERIALS, effective_allowable_mpa, get_material
 from biotopo.models import BionicSpec
+from biotopo.print3d.reality_bridge import resolve_active_reality_calibration
 from biotopo.print3d.splitter import get_printer_profile
 
 
@@ -53,6 +54,7 @@ def analyze_3d_printability(
     struct_mat = get_material(spec.material)
     print_mat = get_material(spec.print_material)
     profile = get_printer_profile(spec.bionic.printer_profile, workspace_dir=workspace_dir)
+    rc_cal = resolve_active_reality_calibration(spec, workspace_dir=workspace_dir)
     design_scope = str(getattr(spec.bionic, "design_scope", "conceptual") or "conceptual")
     print_structure_mode = str(getattr(spec.bionic, "print_structure_mode", "auto") or "auto")
     fw_enabled = bool(getattr(getattr(spec.bionic, "formwork", None), "enabled", False))
@@ -114,6 +116,8 @@ def analyze_3d_printability(
                 overhang_deg = max(overhang_deg, prof_deg)
             elif profile.get("technology") == "sla" or profile.get("category") == "custom":
                 overhang_deg = prof_deg
+        if rc_cal.get("active") and rc_cal.get("overhang_limit_deg") is not None:
+            overhang_deg = float(rc_cal["overhang_limit_deg"])
         sin_thresh = -1.01 if overhang_deg >= 89.5 else -float(np.sin(np.radians(max(0.0, overhang_deg))))
         ext = [float(v) for v in mesh.extents]
     else:
@@ -610,4 +614,5 @@ def analyze_3d_printability(
         "void_percolating": void_percolating,
         "drain_ok": drain_ok,
         "tech_gap": tech_gap,
+        **({"reality_calibration_applied": rc_cal, "effective_allowable_mpa": round(effective_allowable_mpa(print_mat, spec, workspace_dir=workspace_dir), 2)} if rc_cal.get("active") else {}),
     }

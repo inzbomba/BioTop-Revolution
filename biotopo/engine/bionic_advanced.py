@@ -210,6 +210,36 @@ def _sample_dir_at(
     return v
 
 
+def _axis_is_ascending(axis: np.ndarray) -> bool:
+    arr = np.asarray(axis)
+    if arr.ndim != 1 or arr.size == 0:
+        return False
+    return bool(np.all(np.diff(arr) >= 0))
+
+
+def _capsule_dist(
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    a: np.ndarray,
+    b: np.ndarray,
+    rib_r: float,
+) -> np.ndarray:
+    """Signed distance to a capsule (segment a-b, radius rib_r) on the (sub-)grid X, Y, Z (float32 arithmetic)."""
+    ab = b - a
+    ab_len2 = float(np.dot(ab, ab)) + 1e-6
+    t_proj = np.clip(
+        ((X - a[0]) * ab[0] + (Y - a[1]) * ab[1] + (Z - a[2]) * ab[2]) / np.float32(ab_len2),
+        0.0,
+        1.0,
+    )
+    dx_s = X - (a[0] + t_proj * ab[0])
+    dy_s = Y - (a[1] + t_proj * ab[1])
+    dz_s = Z - (a[2] + t_proj * ab[2])
+    d_seg = np.sqrt(dx_s * dx_s + dy_s * dy_s + dz_s * dz_s) - np.float32(rib_r)
+    return d_seg.astype(np.float32)
+
+
 def apply_stress_streamline_ribs(
     sdf: np.ndarray,
     xs: np.ndarray,
@@ -224,8 +254,18 @@ def apply_stress_streamline_ribs(
     voxel_mm: float,
     extents: Tuple[float, float, float],
     strength: float,
+    band_mm: Optional[float] = None,
+    windowed: bool = True,
 ) -> Tuple[np.ndarray, int]:
-    """Feature (3): Continuous organic ribs/tendons traced along principal stress streamlines (Nervi / collagen)."""
+    """Feature (3): Continuous organic ribs/tendons traced along principal stress streamlines (Nervi / collagen).
+
+    D7: every capsule segment is evaluated only on the index window (AABB slice) of the grid that can be closer than
+    ``rib_r + k_smin + band`` to the segment, instead of on the whole 3-D grid; the smooth-union with the body is
+    evaluated only inside the union of the windows. The result is bit-identical to the full-grid evaluation for every
+    voxel with ``sdf <= band`` (``band_mm``, default ``max(12 mm, 0.15 * max(extents))``) - in particular in the rib band
+    and at the surface; farther away the original code only shifted already-positive far-field values.
+    ``windowed=False`` restores the full-grid evaluation (reference path).
+    """
     s = float(np.clip(strength, 0.0, 1.0))
     if s <= 0.01:
         return sdf, 0
@@ -236,7 +276,8 @@ def apply_stress_streamline_ribs(
         return sdf, 0
 
     rib_r = max(float(voxel_mm) * 1.25, float(np.clip(min(extents) * 0.036, 1.4, 4.8)) * (0.65 + 0.55 * s))
-    stream_sdf = np.full_like(sdf, 1e4, dtype=np.float32)
+    stream_sdf = None  # only allocated for the full-grid reference path
+    seg_list: List[Tuple[np.ndarray, np.ndarray]] = []
     traced_count = 0
 
     # Trace curved organic force-flow streamlines connecting each load zone to each anchor (with upper/lower flange offsets)
@@ -285,30 +326,72 @@ def apply_stress_streamline_ribs(
                     pts.append(p_cur.copy())
                 pts.append(p_tgt.copy())
 
-                # Rasterize polyline segments into SDF (fast vectorized capsule distance)
+                # Collect polyline segments; capsule distances are rasterised after tracing
                 for seg_i in range(len(pts) - 1):
-                    a = pts[seg_i]
-                    b = pts[seg_i + 1]
-                    ab = b - a
-                    ab_len2 = float(np.dot(ab, ab)) + 1e-6
-                    t_proj = np.clip(
-                        ((X - a[0]) * ab[0] + (Y - a[1]) * ab[1] + (Z - a[2]) * ab[2]) / np.float32(ab_len2),
-                        0.0,
-                        1.0,
-                    )
-                    dx_s = X - (a[0] + t_proj * ab[0])
-                    dy_s = Y - (a[1] + t_proj * ab[1])
-                    dz_s = Z - (a[2] + t_proj * ab[2])
-                    d_seg = np.sqrt(dx_s * dx_s + dy_s * dy_s + dz_s * dz_s) - np.float32(rib_r)
-                    stream_sdf = np.minimum(stream_sdf, d_seg.astype(np.float32))
+                    seg_list.append((pts[seg_i], pts[seg_i + 1]))
                 traced_count += 1
 
     if traced_count == 0:
         return sdf, 0
 
+    smin_k = max(1.6, float(voxel_mm) * 1.6)
+    grid_ok = (
+        windowed
+        and X.ndim == 3
+        and X.shape == (len(xs), len(ys), len(zs))
+        and Y.shape == X.shape
+        and Z.shape == X.shape
+        and sdf.shape == X.shape
+        and _axis_is_ascending(xs)
+        and _axis_is_ascending(ys)
+        and _axis_is_ascending(zs)
+    )
+
+    if not grid_ok:
+        stream_sdf = np.full_like(sdf, 1e4, dtype=np.float32)
+        for a, b in seg_list:
+            stream_sdf = np.minimum(stream_sdf, _capsule_dist(X, Y, Z, a, b, rib_r))
+        # Keep streamline ribs anchored onto/near the structural body (within 1.8 * rib_r of body) so they never detach
+        anchored_stream = np.maximum(stream_sdf, sdf - np.float32(rib_r * 1.45))
+        out = _smin_field(sdf, anchored_stream, smin_k)
+        return out, traced_count
+
+    band = float(band_mm) if band_mm is not None else max(12.0, 0.15 * float(max(extents)))
+    reach = rib_r + smin_k + max(band, 0.0)
+    windows: List[Tuple[slice, slice, slice]] = []
+    segs_in: List[Tuple[np.ndarray, np.ndarray]] = []
+    for a, b in seg_list:
+        lo = np.minimum(a, b) - reach
+        hi = np.maximum(a, b) + reach
+        sl = (
+            slice(int(np.searchsorted(xs, lo[0], side="left")), int(np.searchsorted(xs, hi[0], side="right"))),
+            slice(int(np.searchsorted(ys, lo[1], side="left")), int(np.searchsorted(ys, hi[1], side="right"))),
+            slice(int(np.searchsorted(zs, lo[2], side="left")), int(np.searchsorted(zs, hi[2], side="right"))),
+        )
+        if sl[0].stop <= sl[0].start or sl[1].stop <= sl[1].start or sl[2].stop <= sl[2].start:
+            continue
+        windows.append(sl)
+        segs_in.append((a, b))
+    if not windows:
+        return sdf.astype(np.float32, copy=True), traced_count
+
+    u0 = tuple(min(w[ax].start for w in windows) for ax in range(3))
+    u1 = tuple(max(w[ax].stop for w in windows) for ax in range(3))
+    ub = (slice(u0[0], u1[0]), slice(u0[1], u1[1]), slice(u0[2], u1[2]))
+    local = np.full((u1[0] - u0[0], u1[1] - u0[1], u1[2] - u0[2]), 1e4, dtype=np.float32)
+    for (a, b), w in zip(segs_in, windows):
+        lw = (
+            slice(w[0].start - u0[0], w[0].stop - u0[0]),
+            slice(w[1].start - u0[1], w[1].stop - u0[1]),
+            slice(w[2].start - u0[2], w[2].stop - u0[2]),
+        )
+        np.minimum(local[lw], _capsule_dist(X[w], Y[w], Z[w], a, b, rib_r), out=local[lw])
+
     # Keep streamline ribs anchored onto/near the structural body (within 1.8 * rib_r of body) so they never detach
-    anchored_stream = np.maximum(stream_sdf, sdf - np.float32(rib_r * 1.45))
-    out = _smin_field(sdf, anchored_stream, max(1.6, float(voxel_mm) * 1.6))
+    sdf_ub = sdf[ub]
+    anchored_stream = np.maximum(local, sdf_ub - np.float32(rib_r * 1.45))
+    out = sdf.astype(np.float32, copy=True)
+    out[ub] = _smin_field(sdf_ub, anchored_stream, smin_k)
     return out, traced_count
 
 
@@ -934,7 +1017,7 @@ def build_tensegrity_dual_meshes(
     def _extract_part(field: np.ndarray) -> Optional[trimesh.Trimesh]:
         if float(np.min(field)) >= 0.0 or float(np.max(field)) <= 0.0:
             return None
-        v, f, _, _ = marching_cubes(field, level=0.0, spacing=(dx, dy, dz))
+        v, f, _, _ = marching_cubes(field, level=0.0, spacing=(dx, dy, dz), allow_degenerate=False)
         v = v + origin
         m = trimesh.Trimesh(vertices=v, faces=f, process=True)
         return m if len(m.faces) > 0 else None
@@ -980,7 +1063,7 @@ def build_tensegrity_dual_meshes(
 
 
 # =============================================================================================================
-# pkt 91: plate / wall stress map in the LOCAL frame (u, v) of the plate (opt-in, new function)
+# plate / wall stress map in the LOCAL frame (u, v) of the plate (opt-in, new function)
 # =============================================================================================================
 def plate_local_frame(points: np.ndarray, wall_threshold: float = 0.7) -> Dict[str, Any]:
     """Best-fit plane of `points` (N, 3): origin, unit u, v (in plane) and n (normal).
@@ -1046,7 +1129,7 @@ def render_plate_stress_map_local(
     stress_threshold_mpa: Optional[float] = None,
     name: str = "plate",
 ) -> Optional[Dict[str, Any]]:
-    """Stress map of one plate or wall in its own frame (u, v) with square cells (aspect preserved), pkt 91/76.
+    """Stress map of one plate or wall in its own frame (u, v) with square cells (aspect preserved).
 
     strokes        names (fnmatch patterns, e.g. "pomost_*") of `plate` strokes to map; default all plates
     z_range_mm     keep only points with z in [z0, z1] (e.g. separate deck from the arch shell)
@@ -1182,8 +1265,8 @@ def render_plate_stress_map_local(
 
 
 # =============================================================================================================
-# pkt 76: iterative BESO fenestration of a wall (in-plane, membrane) or a slab (bending, Mindlin) panel
-# Pattern: galaktyka/tresci/biotop-budownictwo/sciana-lisc/kod/eso_sciana.py. Units: m, kN, kPa.
+# iterative BESO fenestration of a wall (in-plane, membrane) or a slab (bending, Mindlin) panel
+# Units: m, kN, kPa.
 # =============================================================================================================
 def _q4_membrane_unit(h: float, nu: float):
     """Plane-stress Q4 on a square h x h, E = 1, t = 1: KE (8x8), centre B (3x8), D (3x3). Dofs (u, v) per node,

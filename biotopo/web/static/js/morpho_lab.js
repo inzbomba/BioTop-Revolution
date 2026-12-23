@@ -950,7 +950,27 @@ export function createMorphoLabController(ctx = {}) {
       draftSpec: baseSpec,
       prevControlsEnabled,
       pointerId: ev.pointerId,
+      startPos: handlePos.clone(),
     };
+  }
+
+  function _updateGizmoDeltaHud(dx, dy, dz, axisLock, snapMm, show) {
+    if (typeof document === 'undefined') return;
+    let el = document.getElementById('gizmoDeltaHud');
+    if (!show) {
+      if (el) el.style.display = 'none';
+      return;
+    }
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'gizmoDeltaHud';
+      el.style.cssText = 'position:fixed;bottom:14px;left:50%;transform:translateX(-50%);z-index:9000;background:rgba(15,23,42,0.88);border:1px solid #38bdf8;color:#e0f2fe;padding:4px 10px;border-radius:999px;font:600 11px monospace;pointer-events:none;';
+      document.body.appendChild(el);
+    }
+    const lockTxt = axisLock ? ` [oś ${axisLock.toUpperCase()}]` : '';
+    const snapTxt = snapMm > 0 ? ` [snap ${snapMm}mm]` : '';
+    el.textContent = `Δx ${dx >= 0 ? '+' : ''}${dx.toFixed(1)}  Δy ${dy >= 0 ? '+' : ''}${dy.toFixed(1)}  Δz ${dz >= 0 ? '+' : ''}${dz.toFixed(1)} mm${lockTxt}${snapTxt}`;
+    el.style.display = 'block';
   }
 
   function handlePointerMove(ev) {
@@ -974,10 +994,24 @@ export function createMorphoLabController(ctx = {}) {
     if (!raycaster.ray.intersectPlane(dragPlane, planeHit)) return;
 
     const newPos = planeHit.clone().add(dragOffset);
+    // Axis lock (window._gizmoAxisLock = 'x'|'y'|'z') & snap (Shift=5mm, Alt=1mm, or window._gizmoSnapMm)
+    const axisLock = (typeof window !== 'undefined' && window._gizmoAxisLock) || null;
+    if (axisLock === 'x' && dragState.startPos) { newPos.y = dragState.startPos.y; newPos.z = dragState.startPos.z; }
+    if (axisLock === 'y' && dragState.startPos) { newPos.x = dragState.startPos.x; newPos.z = dragState.startPos.z; }
+    if (axisLock === 'z' && dragState.startPos) { newPos.x = dragState.startPos.x; newPos.y = dragState.startPos.y; }
+    const snapMm = ev.shiftKey ? 5 : (ev.altKey ? 1 : Number((typeof window !== 'undefined' && window._gizmoSnapMm) || 0));
+    if (snapMm > 0) {
+      newPos.x = Math.round(newPos.x / snapMm) * snapMm;
+      newPos.y = Math.round(newPos.y / snapMm) * snapMm;
+      newPos.z = Math.round(newPos.z / snapMm) * snapMm;
+    }
     const maxBound = getDomainMaxDim() * 1.5;
     newPos.x = clamp(newPos.x, -maxBound, maxBound);
     newPos.y = clamp(newPos.y, -maxBound, maxBound);
     newPos.z = clamp(newPos.z, -maxBound, maxBound);
+    if (dragState.startPos) {
+      _updateGizmoDeltaHud(newPos.x - dragState.startPos.x, newPos.y - dragState.startPos.y, newPos.z - dragState.startPos.z, axisLock, snapMm, true);
+    }
 
     const zone = dragState.draftSpec.zones[dragState.zoneIndex];
     if (!zone) return;
@@ -1039,6 +1073,7 @@ export function createMorphoLabController(ctx = {}) {
     if (finished.handleMesh) {
       finished.handleMesh.scale.setScalar(1.0);
     }
+    _updateGizmoDeltaHud(0, 0, 0, null, 0, false);
 
     const controls = getControls();
     if (controls) controls.enabled = finished.prevControlsEnabled;

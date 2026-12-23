@@ -1,4 +1,4 @@
-"""Shell form-finding from force equilibrium (force density / constant projected membrane force), pkt 58/67.
+"""Shell form-finding from force equilibrium (force density / constant projected membrane force).
 
 The shell is a membrane with constant horizontal (projected) force n0 in every direction, i.e. a force-density net
 with one density. Vertical equilibrium of the projected net:
@@ -11,9 +11,9 @@ depth follows the shell (constant cover) or fills up to a level (soil = level - 
 part is solved by fixed-point iteration; n0 is either given or found so that the crown reaches `crown_z`.
 
 Openings are holes in the plan domain whose edge height is prescribed (e.g. the upper chord of an arch over a
-window): that is the boundary condition requested in pkt 67. Openings may cross the outer edge (a notch / "eye").
+window): that is the boundary condition. Openings may cross the outer edge (a notch / "eye").
 
-Pattern: galaktyka/tresci/biotop-budownictwo/dom-wzgorze-v2/kod/forma.py (FDM with soil load and three eyes).
+
 Units: m, kN, kPa (kN/m2), kN/m3. Output is plain data (grid of heights + thickness + opening outlines), ready to
 feed a future `kind: "shell"` primitive (see `ShellForm.primitive()`).
 """

@@ -108,10 +108,10 @@ export const TOOLTIP_CATALOG = [
   },
   {
     selector: '#btnShutdownServer',
-    title: ['Zamknij serwer BIOTOP', 'Shut Down BIOTOP Server'],
+    title: ['Zamknij BioTop Studio', 'Close BioTop Studio'],
     desc: [
-      'Bezpiecznie zapisuje stan i zatrzymuje lokalny serwer BioTop Studio.',
-      'Safely persists state and stops the local BioTop Studio server process.',
+      'Zatrzymuje program. Najpierw zapisz projekt, jeśli chcesz do niego wrócić.',
+      'Stops the program. Save your project first if you want to come back to it.',
     ],
   },
 
@@ -464,6 +464,14 @@ export const TOOLTIP_CATALOG = [
   },
 
   // Tab 3: Morphology & FEM
+  {
+    selector: '#engineSelect, #engineSelectWrap, .engine-switch-btn, #rightEngineSwitch',
+    title: ['Silnik obliczeniowy (Classic / v2)', 'Compute Engine (Classic / v2)'],
+    desc: [
+      'Classic: domyślny, sprawdzony, działa dla wszystkich kształtów. Do eksportu finalnego i do druku. v2 (beta): szybszy i zużywa mniej pamięci dla belek, ram i kratownic (octet, auxetic). W trybie solid_slicer bryła jest pełną obwiednią (wypełnienie robi slicer), więc v2 jest aktywne. Przy aktywnym TPMS, wzorach organicznych, szalunku (formwork_fill), cienkościennej skorupie (hollow_shell), powłoce architektonicznej, reliefie lub rzeźbieniu maską siatka wraca na Classic (MES pozostaje na v2).',
+      'Classic: default, proven, works for all shapes. Best for final export and 3D printing. v2 (beta): faster and uses less memory for beams, frames, and trusses (octet, auxetic). In solid_slicer mode the part is a solid envelope (the slicer adds infill), so v2 stays active. When TPMS, organic patterns, formwork (formwork_fill), hollow shell (hollow_shell), architectural shell, relief, or hard-mask sculpting are active, meshing falls back to Classic (while FEM stays on v2).',
+    ],
+  },
   {
     selector: '#optMethod',
     title: ['Prawo optymalizacji MES', 'FEM Optimization Law'],

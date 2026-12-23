@@ -235,6 +235,9 @@ export function createManufacturingController({
     if (currentDesignScope === 'print_3d' && typeof setBedBoxVisible === 'function') {
       setBedBoxVisible(true);
     }
+    if (typeof window.onWowDesignScopeChanged === 'function') {
+      window.onWowDesignScopeChanged(currentDesignScope);
+    }
     if (triggerRebuild && typeof scheduleRebuild === 'function') {
       scheduleRebuild(false);
     }

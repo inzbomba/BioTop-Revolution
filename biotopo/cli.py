@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -562,6 +563,7 @@ def _dispatch(args: argparse.Namespace, client: BiotopoClient) -> Any:
 
 
 def main(argv: Optional[Sequence[str]] = None, *, client: Optional[BiotopoClient] = None) -> int:
+    os.environ.setdefault("BIOTOP_GA_WORKERS", "4")
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
@@ -17,13 +17,14 @@ class FunctionalZone(BaseModel):
     """Mechanical, structural body, or architectural functional zone."""
 
     name: str = Field(default="zone_1")
-    role: Literal["anchor", "ground_contact", "load", "keep_out", "room_cavity", "opening", "solid_body"] = Field(
+    role: Literal["anchor", "ground_contact", "load", "keep_out", "room_cavity", "opening", "solid_body", "membrane"] = Field(
         default="anchor",
         description=(
             "anchor = fixed support, ground_contact = floor/ground support pad distributing load onto the ground, "
             "load = force application pad, keep_out = void (no material), "
             "solid_body = structural mass block/dome/shell volume, "
-            "room_cavity = interior room (architecture), opening = door/window cut through the shell"
+            "room_cavity = interior room (architecture), opening = door/window cut through the shell, "
+            "membrane = target zone for capillary meniscus membranes in dip_membrane_bridge coating (D10)"
         ),
     )
     shape: Literal["cylinder", "sphere", "box", "dome", "ellipsoid", "polygon"] = Field(default="cylinder")
@@ -117,6 +118,9 @@ class FunctionalZone(BaseModel):
             "styk_z_podlozem": "ground_contact",
             "load_application": "load",
             "force": "load",
+            "blona": "membrane",
+            "błona": "membrane",
+            "dragonfly_membrane": "membrane",
         }
         return aliases.get(str(v).lower().strip(), v) if isinstance(v, str) else v
 
@@ -147,7 +151,7 @@ class OrganicStroke(BaseModel):
     radius_start: float = Field(default=5.0, ge=0.5, le=5000.0, description="Radius / half-width at start (or major radius for ring)")
     radius_end: float = Field(default=3.5, ge=0.4, le=5000.0, description="Radius / half-width at end (or tube radius for ring)")
     flatten_z: float = Field(default=1.0, ge=0.04, le=5.0, description="<1.0 flattens Z thickness (handles, blades, panels)")
-    flatten_y: float = Field(default=1.0, ge=0.04, le=5.0, description="<1.0 flattens Y")
+    flatten_y: float = Field(default=1.0, ge=0.04, le=25.0, description="<1.0 flattens Y; up to 25.0 for wide architectural plates/webs")
     flat_top: bool = Field(
         default=False,
         description="For kind == 'plate': clamp upper surface to an exact flat plane without capsule waviness or rib blend bulge",
@@ -396,12 +400,27 @@ class OptimizerSettings(BaseModel):
             "mesh build (+2-120 s), 'off' only on demand via POST /api/final_check."
         ),
     )
+    final_check_solver: Literal["auto", "mg", "amg", "direct"] = Field(
+        default="auto",
+        description=(
+            "Linear solver for final_check voxel FEM (independent of compute engine): 'auto' (default: Voxel-MG "
+            "above ~45k free DOF, sparse direct/amg below or on fallback), 'mg' (always try Voxel-MG), 'amg' "
+            "(force classic pyamg AMG-CG), or 'direct' (force SuperLU)."
+        ),
+    )
+    final_check_threads: Union[int, Literal["auto"]] = Field(
+        default="auto",
+        description=(
+            "Thread count for Voxel-MG in final_check: 'auto' (4 threads at >=200k free DOF, else 1) "
+            "or a positive integer."
+        ),
+    )
     sf_source: Literal["coarse", "final_body"] = Field(
         default="coarse",
         description=(
-            "Which safety factor drives Stage 3 reports, strength_target_met, /api/final_check and /api/ai/critique: "
-            "'coarse' = optimiser grid (fast, optimistic on thin members/cores), 'final_body' = final-body check "
-            "(forces final_check). Note: iterative AI loop (run_iterative_design) still evaluates coarse SF."
+            "Which safety factor drives Stage 3 reports, strength_target_met, /api/final_check, /api/ai/critique "
+            "and run_iterative_design: 'coarse' = optimiser grid (fast, optimistic on thin members/cores), "
+            "'final_body' = final-body check (forces final_check)."
         ),
     )
     symmetry: List[Literal["x", "y", "z"]] = Field(
@@ -465,6 +484,8 @@ _PATTERN_ALIASES = {
     "re_entrant": "auxetic",
     "negative_poisson": "auxetic",
     "chiral": "auxetic",
+    "octet": "octet_truss",
+    "octet_truss": "octet_truss",
     "auto": "auto_supreme",
     "all_best": "auto_supreme",
     "mix": "hybrid_mix",
@@ -640,9 +661,9 @@ class FormworkSettings(BaseModel):
         default=False,
         description="Enable formwork / casting shell mode (hollow shell or 2-part mold for liquid/composite fill)",
     )
-    mode: Literal["stay_in_place", "peel_away", "removable_mold", "open_top"] = Field(
+    mode: Literal["stay_in_place", "peel_away", "removable_mold", "open_top", "modular_mold"] = Field(
         default="stay_in_place",
-        description="stay_in_place (lost composite shell), peel_away (break-away V-groove shell), removable_mold (2-part split mold), open_top (single-piece open-top casting mold)",
+        description="stay_in_place (lost composite shell), peel_away (break-away V-groove shell), removable_mold (2-part split mold), open_top (single-piece open-top casting mold), modular_mold (multi-piece self-locking mold with keystone collar, D9)",
     )
     fill_material: str = Field(
         default="epoxy_resin",
@@ -751,6 +772,101 @@ class FormworkSettings(BaseModel):
         default=True,
         description="Automatically widen pour port and vents to rheology minimum when flowability_ok is False",
     )
+    target_mold_pieces: Optional[int] = Field(
+        default=None,
+        ge=2,
+        le=32,
+        description="Target number of modular mold pieces (None = auto; D9 clamps to 3..16 with K_CLAMPED)",
+    )
+    mold_draft_deg: float = Field(
+        default=1.5,
+        ge=0.0,
+        le=15.0,
+        description="Draft angle [deg] for modular_mold sectors",
+    )
+    modular_core_plugs: bool = Field(
+        default=True,
+        description="Generate removable core plugs for through-holes in modular_mold",
+    )
+    modular_collar: bool = Field(
+        default=True,
+        description="Generate self-locking keystone collar around modular_mold drum",
+    )
+    modular_collar_taper_deg: float = Field(
+        default=6.0,
+        ge=2.0,
+        le=15.0,
+        description="Keystone collar taper angle [deg] (self-locking <= atan(mu))",
+    )
+    modular_split_over_bed: bool = Field(
+        default=True,
+        description="Automatically split oversized modular_mold pieces to fit printer_bed_mm",
+    )
+    modular_locks: bool = Field(
+        default=True,
+        description="Generate interlocking registration pins/locks between modular_mold pieces",
+    )
+    modular_tongue: bool = Field(
+        default=True,
+        description="Generate tongue-and-groove sealing seams between modular_mold sectors",
+    )
+
+
+class ElectroplatingSettings(BaseModel):
+    """Settings for electroplating coating audit (D10)."""
+
+    anode: Literal["box", "walls_x", "walls_xy"] = "box"
+    anode_gap_mm: Optional[float] = Field(default=None, gt=0.0)
+    r_min_mm: float = Field(default=1.5, gt=0.0)
+    add_cathode_ear: bool = False
+    ear_ring_r_mm: float = Field(default=6.0, gt=0.0)
+    ear_wire_r_mm: float = Field(default=1.5, gt=0.0)
+
+
+class DipCoatingSettings(BaseModel):
+    """Settings for dip coating audit (D10)."""
+
+    dip_mode: Literal["dip_strut_coat", "dip_membrane_bridge"] = "dip_strut_coat"
+    bath: str = "epoxy_2k"
+    bridge_d_mm: Optional[float] = Field(default=None, gt=0.0)
+    withdraw_mm_s: float = Field(default=2.0, gt=0.0)
+    membrane_zones: List[str] = Field(default_factory=list)
+
+
+class SprayAccessCone(BaseModel):
+    """Optional nozzle access cone restriction for spray_skin audit (D10)."""
+
+    axis: Tuple[float, float, float] = (0.0, 0.0, 1.0)
+    half_angle_deg: float = Field(default=45.0, gt=0.0, le=90.0)
+
+
+class SpraySkinSettings(BaseModel):
+    """Settings for spray skin line-of-sight audit (D10)."""
+
+    theta_max_deg: float = Field(default=55.0, gt=0.0, le=90.0)
+    n_dirs: int = Field(default=256, ge=16, le=2048)
+    access_cone: Optional[SprayAccessCone] = None
+    backing: bool = False
+    envelope_r_mm: float = Field(default=10.0, gt=0.0)
+    pitch_mm: float = Field(default=15.0, gt=0.0)
+    strut_r_mm: float = Field(default=1.2, gt=0.0)
+    max_shadow_pct: float = Field(default=5.0, ge=0.0, le=100.0)
+
+
+class CoatingSettings(BaseModel):
+    """Post-print coating settings for electroplating, dip coating, and spray skin (D10)."""
+
+    enabled: bool = False
+    process: Literal["electroplating", "dip_coating", "spray_skin"] = "electroplating"
+    material: str = "cu_acid_electroplated"
+    t_nom_mm: float = Field(default=0.05, gt=0.0)
+    hang_dir: Tuple[float, float, float] = (0.0, 0.0, 1.0)
+    use_in_final_check: bool = True
+    adhesion_mpa: Optional[float] = Field(default=None, gt=0.0)
+    residual_stress_mpa: Optional[float] = None
+    electroplating: ElectroplatingSettings = Field(default_factory=ElectroplatingSettings)
+    dip: DipCoatingSettings = Field(default_factory=DipCoatingSettings)
+    spray: SpraySkinSettings = Field(default_factory=SpraySkinSettings)
 
 
 def resolve_effective_pour_port_mm(fw: FormworkSettings) -> float:
@@ -828,6 +944,7 @@ class BionicParameters(BaseModel):
         "schwarz_d",
         "spinodoid",
         "auxetic",
+        "octet_truss",
         "bamboo_nodes",
         "honeycomb_diatom",
         "nautilus_spiral",
@@ -1066,6 +1183,10 @@ class BionicParameters(BaseModel):
         default_factory=FormworkSettings,
         description="Formwork / casting shell parameters for pourable fills (foam, resin, concrete, composites)",
     )
+    coating: Optional[CoatingSettings] = Field(
+        default=None,
+        description="Optional post-print coating settings (electroplating / dip_coating / spray_skin, D10)",
+    )
     clip_to_bounding_box: bool = Field(
         default=False,
         description="Hard-clip final SDF geometry to spec.bounding_box_mm envelope",
@@ -1204,6 +1325,7 @@ class BionicParameters(BaseModel):
             "schwarz_d",
             "spinodoid",
             "auxetic",
+            "octet_truss",
             "bamboo_nodes",
             "honeycomb_diatom",
             "nautilus_spiral",
@@ -1234,6 +1356,7 @@ class BionicParameters(BaseModel):
             "schwarz_d",
             "spinodoid",
             "auxetic",
+            "octet_truss",
             "bamboo_nodes",
             "honeycomb_diatom",
             "nautilus_spiral",
@@ -1264,9 +1387,49 @@ class BionicParameters(BaseModel):
         return normed
 
 
+class PrecastTendonSpec(BaseModel):
+    """Post-tensioning tendon / duct specification for `bionic_precast`."""
+
+    arch_strands: int = Field(default=14, ge=0, le=120, description="Total Y1860 Ø15.7 strands in arch chord ducts")
+    deck_strands: int = Field(default=10, ge=0, le=120, description="Total Y1860 Ø15.7 strands in deck chord ducts")
+    tie_prestress_kn: float = Field(default=0.0, ge=0.0, le=50_000.0, description="External tie-rod prestress force [kN]")
+    duct_diameter_mm: float = Field(default=70.0, ge=1.0, le=100.0, description="Duct diameter [mm] (up to 100 mm)")
+    duct_count_per_chord: int = Field(default=2, ge=1, le=8, description="Parallel ducts per chord / rib")
+    spacing_mm: Optional[float] = Field(default=None, gt=0.0, description="Center-to-center spacing between ducts [mm]")
+
+
+class PrecastSplitSpec(BaseModel):
+    """Architectural precast segmentation parameters (`segmentation='bionic_precast'`)."""
+
+    material: str = Field(default="concrete", description="Precast material key ('concrete', 'concrete_dry', 'concrete_mortar')")
+    density_kg_m3: float = Field(default=2500.0, gt=100.0, le=10_000.0)
+    f_cd_mpa: float = Field(default=30.0, gt=1.0, le=200.0)
+    friction_mu: float = Field(default=0.60, gt=0.05, le=1.5)
+    gamma_friction: float = Field(default=1.25, ge=1.0, le=3.0)
+    max_module_mass_kg: float = Field(default=18_500.0, gt=100.0, le=500_000.0)
+    transport_limit_mm: Tuple[float, float, float] = Field(default=(13_500.0, 3_800.0, 4_000.0))
+    max_forms: int = Field(default=5, ge=1, le=32)
+    min_wall_mm: float = Field(default=40.0, ge=1.0, le=500.0)
+    cover_mm: float = Field(default=45.0, ge=1.0, le=300.0)
+    pad_thickness_mm: float = Field(default=8.0, ge=0.0, le=100.0)
+    pad_E_mpa: float = Field(default=600.0, gt=1.0, le=100_000.0)
+    clearance_mm: float = Field(default=5.0, ge=0.0, le=50.0)
+    symmetry: Literal["none", "x"] = "x"
+    candidate_module_counts: Tuple[int, ...] = (5, 7, 9)
+    tendons: PrecastTendonSpec = Field(default_factory=PrecastTendonSpec)
+
+
 class BionicSpec(BaseModel):
     project_name: str = Field(default="Bionic_Part")
     description: str = Field(default="")
+    segmentation: Literal["none", "print_bed", "bionic_precast"] = Field(
+        default="none",
+        description="Optional segmentation mode: 'none', 'print_bed' (D8 FDM), or 'bionic_precast' (architectural concrete).",
+    )
+    precast: Optional[PrecastSplitSpec] = Field(
+        default=None,
+        description="Optional configuration for `segmentation='bionic_precast'`.",
+    )
     bounding_box_mm: Tuple[float, float, float] = Field(default=(100.0, 50.0, 60.0))
     bounding_box_center_mm: Optional[Tuple[float, float, float]] = Field(
         default=None,
@@ -1284,11 +1447,32 @@ class BionicSpec(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _migrate_legacy_spec_keys(cls, data: Any) -> Any:
-        if isinstance(data, dict) and "bounding_box_mm" not in data and "domain_bounds_mm" in data:
+        if not isinstance(data, dict):
+            return data
+        copied = None
+        if "bounding_box_mm" not in data and "domain_bounds_mm" in data:
             copied = dict(data)
             copied["bounding_box_mm"] = copied["domain_bounds_mm"]
-            return copied
-        return data
+        if "engine" not in data:
+            opt_d = data.get("optimizer")
+            bio_d = data.get("bionic")
+            hoisted = None
+            if isinstance(opt_d, dict) and "engine" in opt_d and opt_d.get("engine") is not None:
+                hoisted = opt_d.get("engine")
+            elif isinstance(bio_d, dict) and "engine" in bio_d and bio_d.get("engine") is not None:
+                hoisted = bio_d.get("engine")
+            if hoisted is not None:
+                if copied is None:
+                    copied = dict(data)
+                copied["engine"] = hoisted
+        return copied if copied is not None else data
+
+    @field_validator("engine", mode="before")
+    @classmethod
+    def _normalize_engine(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            return v.strip().lower()
+        return v
 
     @field_validator("bounding_box_mm")
     @classmethod
@@ -1306,6 +1490,10 @@ class BionicSpec(BaseModel):
     print_material: str = Field(default="pla", description="Material used to print the model")
     loads: LoadSettings = Field(default_factory=LoadSettings)
     optimizer: OptimizerSettings = Field(default_factory=OptimizerSettings)
+    engine: Literal["classic", "v2"] = Field(
+        default="classic",
+        description="Compute engine for FEM + SDF: 'classic' (default, all shapes) or 'v2' (Engine 2.0 opt-in: Matrix-Free MG + Sparse Block SDF with auto-fallback to classic).",
+    )
     ai_reasoning: Optional[str] = None
 
 
@@ -1375,7 +1563,7 @@ def rescale_spec_geometry(
             ]
         else:
             pts = [(round(p[0] * sx, 2), round(p[1] * sy, 2), round(p[2] * sz, 2)) for p in st.points]
-        new_fy = round(min(5.0, max(0.04, st.flatten_y * (sy / s_iso))), 4)
+        new_fy = round(min(25.0, max(0.04, st.flatten_y * (sy / s_iso))), 4)
         new_fz = round(min(5.0, max(0.04, st.flatten_z * (sz / s_iso))), 4)
         new_strokes.append(
             st.model_copy(

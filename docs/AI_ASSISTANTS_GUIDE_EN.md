@@ -23,7 +23,7 @@ Any AI assistant can connect to a running BioTop Studio server (`http://127.0.0.
 
 1. **HTTP REST (`biotopo.ai_exchange.v1`):** standardized JSON bundle combining project state, full `BionicSpec`, 3D FEM and DfAM metrics, validation report, STL/STEP/PLY/ZIP download links, optional `base64` 4-view PNG preview, and uploaded references.
 2. **Remote CLI (`./biotop_cli.sh exchange ...`):** shell-agent friendly interface (ideal for **OpenClaw** or bash scripts) with `--json` output.
-3. **MCP Server (`stdio`):** `.venv/bin/python -m biotopo.mcp_server` (17 native tools including direct PNG image returns for multimodal agents).
+3. **MCP Server (`stdio`):** `.venv/bin/python -m biotopo.mcp_server` (20 native tools including direct PNG image returns for multimodal agents).
 4. **Auto-Discovery (`/llms.txt` and `/api/ai/exchange/manifest`):** entry points enabling agents to discover endpoints, the coordinate system rule, and supported import modes automatically.
 
 > **Critical Coordinate System Rule:**
@@ -103,7 +103,12 @@ Alternatively (or alongside the skill), attach the **MCP (`stdio`)** server from
 
 ## 3. Antigravity IDE Integration (`biotopo-studio` MCP & Critic Mode)
 
-**Antigravity IDE** communicates with BIOTOP via the native MCP server (`biotopo-studio`, 17 tools).
+**Antigravity IDE** communicates with BIOTOP via the native MCP server (`biotopo-studio`, 20 tools).
+
+### First connection (once):
+1. Start BioTop and click **🤖 Connect AI**.
+2. Click **📋 Copy prompt** and paste it into the Antigravity chat. The agent adds the `biotopo-studio` MCP server to its configuration.
+3. Refresh the list in Antigravity: agent panel → **…** → **MCP Servers** → **Manage MCP Servers**.
 
 ### Flow from BioTop Studio UI → Antigravity:
 1. In **✨ AI Designer**, choose **Antigravity IDE MCP** (`antigravity_mcp`), describe the part, and click the action button — Studio writes the task to `workspace/ai_inbox/active_task.json` and `active_task.md`.

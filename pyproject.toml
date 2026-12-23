@@ -4,17 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "biotopo"
-version = "1.2.0"
+version = "1.5.1"
 description = "BioTop Studio - AI & Biomimetic Topology Optimization Environment"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
-    "numpy",
+    "numpy>=1.26,<2.6",
     "scipy",
     "scikit-image",
     "trimesh",
-    "manifold3d",
+    "manifold3d>=3,<4",
     "fastapi",
     "uvicorn",
     "pydantic",
@@ -28,6 +28,9 @@ dependencies = [
 
 [project.optional-dependencies]
 media = ["imageio-ffmpeg"]
+gpu = ["wgpu"]
+cpu-jit = ["numba"]
+accel = ["wgpu", "numba"]
 dev = ["pytest"]
 
 [project.scripts]

@@ -15,7 +15,7 @@ _read_app_version() {
       return 0
     fi
   fi
-  printf '%s\n' "1.2.0"
+  printf '%s\n' "1.5.1"
 }
 
 APP_VERSION="$(_read_app_version)"

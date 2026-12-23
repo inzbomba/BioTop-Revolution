@@ -1,8 +1,8 @@
-numpy
+numpy>=1.26,<2.6
 scipy
 scikit-image
 trimesh
-manifold3d
+manifold3d>=3,<4
 fastapi
 uvicorn
 pydantic

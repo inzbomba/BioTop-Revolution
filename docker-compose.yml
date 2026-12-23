@@ -4,6 +4,9 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: biotopo-studio
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "${BIOTOPO_BIND_HOST:-127.0.0.1}:${BIOTOPO_PORT:-8080}:8080"
     environment:
@@ -12,12 +15,37 @@ services:
       BIOTOPO_STARTUP_QUALITY: ${BIOTOPO_STARTUP_QUALITY:-draft}
       BIOTOPO_CORS_ORIGINS: ${BIOTOPO_CORS_ORIGINS:-}
       BIOTOPO_API_KEY: ${BIOTOPO_API_KEY:-}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      BIOTOP_PUBLIC_DEMO: ${BIOTOP_PUBLIC_DEMO:-0}
+      BIOTOP_PUBLIC_MODE: ${BIOTOP_PUBLIC_MODE:-0}
+      BIOTOP_DEMO_TTL_SEC: ${BIOTOP_DEMO_TTL_SEC:-7200}
+      BIOTOP_DEMO_MAX_COMPUTE: ${BIOTOP_DEMO_MAX_COMPUTE:-2}
+      BIOTOP_DEMO_TIMEOUT_SEC: ${BIOTOP_DEMO_TIMEOUT_SEC:-45}
       OPENBLAS_NUM_THREADS: "1"
       OMP_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
     volumes:
       - ./workspace:/app/workspace
+    mem_limit: ${BIOTOPO_MEM_LIMIT:-8g}
+    cpus: ${BIOTOPO_CPUS:-4}
     restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: biotopo-caddy
+    profiles: ["public-vps"]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      BIOTOP_DOMAIN: ${BIOTOP_DOMAIN:-demo.quantumidea.tech}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - biotopo-studio
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

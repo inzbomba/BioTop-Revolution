@@ -140,7 +140,7 @@ CODEX_CLI_MODELS: List[Dict[str, Any]] = [
 ]
 
 GROK_BRIDGE_MODELS: List[Dict[str, Any]] = [
-    {"id": "grok-bot", "label": "Grok Bot — SuperGrok (Most hipernaped)", "vision": False, "supports_effort": False},
+    {"id": "grok-bot", "label": "Grok Bot (SuperGrok)", "vision": False, "supports_effort": False},
 ]
 
 GROK_API_MODELS: List[Dict[str, Any]] = [
@@ -1049,9 +1049,9 @@ class AIRouter:
             {
                 "id": "grok_bridge",
                 "name": (
-                    f"Grok Bot — SuperGrok (Most hipernaped, limit: {grok_st.get('level', 'ok')})"
+                    f"Grok Bot (SuperGrok, limit: {grok_st.get('level', 'ok')})"
                     if grok_bridge_ready
-                    else "Grok Bot — SuperGrok (Most plikowy hipernaped — nieaktywny)"
+                    else "Grok Bot (SuperGrok) — nieaktywny"
                 ),
                 "available": grok_bridge_ready,
                 "binary": grok_st.get("binary"),
@@ -1064,11 +1064,11 @@ class AIRouter:
                 "execution_mode": "bridge" if grok_bridge_ready else "unavailable",
                 "execution_badge": "Most aktywny" if grok_bridge_ready else "Brak mostu",
                 "api_key_env": None,
-                "notes": str(grok_st.get("note_pl") or "Wymaga katalogu mostu (GROK_BRIDGE_DIR) i CLI `hipernaped`."),
+                "notes": str(grok_st.get("note_pl") or "Wymaga katalogu mostu (GROK_BRIDGE_DIR) i CLI `grok_bridge_cli`."),
             },
             {
                 "id": "ollama_local",
-                "name": "Lokalny Ollama (RTX 3060 / Offline — 0 zł)",
+                "name": "Lokalny Ollama (offline — 0 zł)",
                 "available": len(ollama_models) > 0,
                 "models": ollama_models,
                 "default_model": default_ollama,
@@ -1896,7 +1896,7 @@ class AIRouter:
                 pass
 
     def _call_grok_bridge(self, prompt: str, timeout_sec: float = 180.0) -> str:
-        """Submit a task to the Grok Bot file bridge (`hipernaped bridge send`) and poll outbox/archive."""
+        """Submit a task to the Grok Bot file bridge (`grok_bridge_cli bridge send`) and poll outbox/archive."""
         from biotopo.ai.param_assistant import (
             _bridge_dir,
             _find_grok_result_file,
@@ -1923,12 +1923,12 @@ class AIRouter:
         )
         if proc.returncode != 0:
             err = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
-            raise RuntimeError(f"hipernaped bridge send failed: {err}")
+            raise RuntimeError(f"grok_bridge_cli bridge send failed: {err}")
 
         parsed = extract_json_object(proc.stdout)
         req_id = str((parsed or {}).get("id") or "").strip()
         if not req_id:
-            raise RuntimeError(f"Nie udało się odczytać ID zlecenia z hipernaped: {proc.stdout[:200]}")
+            raise RuntimeError(f"Nie udało się odczytać ID zlecenia z grok_bridge_cli: {proc.stdout[:200]}")
 
         bdir = _bridge_dir()
         deadline = time.monotonic() + max(30.0, float(timeout_sec))

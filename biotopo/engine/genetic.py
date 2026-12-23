@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import os
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -336,14 +338,135 @@ def _compute_fitness(
     return round(float(sf_term + mass_term + stiff_term + uniformity_penalty), 4)
 
 
+def _ga_eval_task(task: Tuple[BionicSpec, Optional[np.ndarray]]) -> Dict[str, Any]:
+    """Evaluate ONE individual (fast Hex8 FEM surrogate). Module-level so it can run in a worker process.
+
+    The result depends only on ``task`` (the spec carries the per-individual ``optimizer.random_seed`` and the FEM seeds its own
+    ``np.random.default_rng``), never on the process or on the order of execution - which is what makes the GA
+    deterministic independently of ``max_workers``.
+    """
+    from biotopo.engine.topo_solver import build_fem_metrics, run_fem_analysis_and_optimization
+
+    eval_spec, initial_x_3d = task
+    # pyamg (AMG preconditioner of the FEM CG solve) draws its spectral-radius start vector from the *global* numpy RNG,
+    # which made two identical evaluations differ in the last digits. Seed it per individual and restore the caller's state,
+    # so an evaluation is a pure function of (spec, initial_x_3d) in any process and in any order.
+    rng_state = np.random.get_state()
+    try:
+        np.random.seed(int(getattr(eval_spec.optimizer, "random_seed", 42)) % (2**32))
+        fem_res, dims = run_fem_analysis_and_optimization(
+            eval_spec,
+            _initial_x_3d=initial_x_3d,
+            _fast_ga_eval=True,
+        )
+        metrics = build_fem_metrics(eval_spec, fem_res, *dims)
+    finally:
+        np.random.set_state(rng_state)
+    x3d = fem_res.xphys.reshape(dims).astype(np.float32)
+    vm_raw = getattr(fem_res, "vm_stress", None)
+    vm3d = vm_raw.reshape(dims).astype(np.float32) if vm_raw is not None else None
+    return {"metrics": metrics, "x3d": x3d, "vm3d": vm3d, "dims": tuple(int(d) for d in dims)}
+
+
+def _resolve_ga_workers(max_workers: Optional[int]) -> int:
+    """Effective worker count: explicit argument > ``BIOTOP_GA_WORKERS`` > 1 (sequential by default).
+
+    Parallelism is opt-in: scripts without an ``if __name__ == "__main__"`` guard would re-run entirely in every pool
+    worker. Always 1 in any multiprocessing child process (no nested pools) and in frozen (PyInstaller) builds.
+    """
+    n: Optional[int] = None
+    if max_workers is not None:
+        n = int(max_workers)
+    else:
+        env = os.environ.get("BIOTOP_GA_WORKERS", "").strip()
+        if env:
+            try:
+                n = int(env)
+            except ValueError:
+                n = None
+    if n is None:
+        n = 1
+    if getattr(sys, "frozen", False):
+        return 1
+    try:
+        import multiprocessing as _mp
+
+        if _mp.parent_process() is not None or _mp.current_process().daemon:
+            return 1
+    except Exception:
+        pass
+    return max(1, int(n))
+
+
+class _EvalPool:
+    """Order-preserving evaluator: ``ProcessPoolExecutor`` when ``workers > 1``, in-process otherwise.
+
+    * ``map`` returns results in task order, so callers apply them exactly as a sequential loop would.
+    * Any failure of the pool path (broken pool, pickling error, OS limits, an exception inside a worker) falls back to
+      evaluating the whole batch sequentially in-process and disables the pool for the rest of the run (``fell_back``).
+    * Start method: ``forkserver`` (Python 3.14 default on Linux; fork-safe with threads) preloaded with the FEM modules,
+      else ``spawn``. Workers inherit ``sys.path`` / ``PYTHONPATH`` of the parent.
+    """
+
+    def __init__(self, workers: int) -> None:
+        self.workers = max(1, int(workers))
+        self.fell_back = False
+        self._executor: Any = None
+
+    def _ensure_executor(self) -> Any:
+        if self._executor is None:
+            import multiprocessing as mp
+            from concurrent.futures import ProcessPoolExecutor
+
+            methods = mp.get_all_start_methods()
+            method = "forkserver" if "forkserver" in methods else "spawn"
+            ctx = mp.get_context(method)
+            if method == "forkserver":
+                try:
+                    ctx.set_forkserver_preload(["biotopo.engine.topo_solver", "biotopo.engine.genetic"])
+                except Exception:
+                    pass
+            self._executor = ProcessPoolExecutor(max_workers=self.workers, mp_context=ctx)
+        return self._executor
+
+    def map(self, tasks: List[Tuple[BionicSpec, Optional[np.ndarray]]]) -> List[Dict[str, Any]]:
+        if self.workers > 1 and len(tasks) > 1 and not self.fell_back:
+            try:
+                executor = self._ensure_executor()
+                return list(executor.map(_ga_eval_task, tasks))
+            except Exception:
+                self.fell_back = True
+                self.close()
+        return [_ga_eval_task(t) for t in tasks]
+
+    def close(self) -> None:
+        ex, self._executor = self._executor, None
+        if ex is not None:
+            try:
+                ex.shutdown(wait=True, cancel_futures=True)
+            except Exception:
+                pass
+
+    def __enter__(self) -> "_EvalPool":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+
 def run_genetic_topology_evolution(
     spec: BionicSpec,
     return_top_k: int = 1,
     progress_cb: Optional[Callable[[str], None]] = None,
+    max_workers: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Evolve bionic parameters & 3D density fields across generations using fast Hex8 FEM evaluation."""
-    from biotopo.engine.topo_solver import build_fem_metrics, run_fem_analysis_and_optimization
+    """Evolve bionic parameters & 3D density fields across generations using fast Hex8 FEM evaluation.
 
+    D7: the individuals of a generation are evaluated in parallel (``ProcessPoolExecutor``, ``max_workers``; default
+    ``BIOTOP_GA_WORKERS`` or ``min(4, cpu_count)``, ``1`` = sequential). Genomes, children and the random stream are
+    generated sequentially in the parent first and the results are applied in the original order, so the outcome is
+    identical for every ``max_workers`` (each individual carries its own ``optimizer.random_seed``).
+    """
     t0 = time.perf_counter()
     pop_size = int(getattr(spec.optimizer, "ga_population_size", 6))
     generations = int(getattr(spec.optimizer, "ga_generations", 3))
@@ -408,25 +531,19 @@ def run_genetic_topology_evolution(
 
     eval_count = 0
     c_ref_box = [None]  # Reference compliance from baseline
+    eval_pool = _EvalPool(_resolve_ga_workers(max_workers))
 
-    def _evaluate(ind: _Individual) -> None:
+    def _apply_eval(ind: _Individual, res: Dict[str, Any]) -> None:
+        """Fold one FEM result into the individual (parent process, strictly in submission order)."""
         nonlocal eval_count
-        if ind.xphys_3d is not None and ind.fitness > -1e8:
-            return
-        eval_spec = _apply_genome_to_spec(spec, ind, fast_surrogate=True)
-        fem_res, dims = run_fem_analysis_and_optimization(
-            eval_spec,
-            _initial_x_3d=ind.initial_x_3d,
-            _fast_ga_eval=True,
-        )
-        metrics = build_fem_metrics(eval_spec, fem_res, *dims)
+        metrics = res["metrics"]
         eval_count += 1
 
         sf = float(metrics.get("safety_factor", 1.0))
         comp = float(metrics.get("compliance_mJ", 1.0))
         kt = float(metrics.get("fem_kt_ratio", 2.0))
-        x3d = fem_res.xphys.reshape(dims).astype(np.float32)
-        vm3d = fem_res.vm_stress.reshape(dims).astype(np.float32) if getattr(fem_res, "vm_stress", None) is not None else None
+        x3d = res["x3d"]
+        vm3d = res["vm3d"]
         vf_used = float(np.mean(x3d > 0.35)) if x3d.size > 0 else float(ind.volume_fraction)
 
         if c_ref_box[0] is None:
@@ -446,6 +563,15 @@ def run_genetic_topology_evolution(
         ind.xphys_3d = x3d
         ind.vm_stress_3d = vm3d
         ind.fitness = _compute_fitness(sf, target_sf, vf_used, comp, kt, c_ref)
+
+    def _evaluate_many(inds: List[_Individual]) -> None:
+        """Evaluate all not-yet-evaluated individuals (in parallel when the pool allows) and apply in list order."""
+        todo = [ind for ind in inds if not (ind.xphys_3d is not None and ind.fitness > -1e8)]
+        if not todo:
+            return
+        tasks = [(_apply_genome_to_spec(spec, ind, fast_surrogate=True), ind.initial_x_3d) for ind in todo]
+        for ind, res in zip(todo, eval_pool.map(tasks)):
+            _apply_eval(ind, res)
 
     def _tournament_select(pop: List[_Individual], k: int = 3) -> _Individual:
         idx = rng.choice(len(pop), size=min(k, len(pop)), replace=False)
@@ -512,8 +638,11 @@ def run_genetic_topology_evolution(
     population: List[_Individual] = [_make_baseline()] + [
         _make_random_neighbor() for _ in range(max(3, pop_size - 1))
     ]
-    for ind in population:
-        _evaluate(ind)
+    try:
+        _evaluate_many(population)
+    except BaseException:
+        eval_pool.close()
+        raise
 
     baseline_fitness = float(population[0].fitness)
     history: List[Dict[str, Any]] = []
@@ -554,16 +683,24 @@ def run_genetic_topology_evolution(
                 key=lambda c: (int(c.pareto_rank), -float(c.crowding_distance), -float(c.fitness)),
             )
             next_pop.append(pareto_cands[0])
-        while len(next_pop) < pop_size:
+        # Breed the whole generation first (sequential, shared RNG stream), then evaluate it as one parallel batch
+        children: List[_Individual] = []
+        while len(next_pop) + len(children) < pop_size:
             p1 = _tournament_select(population)
             p2 = _tournament_select(population)
             child = _crossover(p1, p2)
             _mutate(child, gen)
-            _evaluate(child)
-            next_pop.append(child)
-            archive.append(child)
+            children.append(child)
+        try:
+            _evaluate_many(children)
+        except BaseException:
+            eval_pool.close()
+            raise
+        next_pop.extend(children)
+        archive.extend(children)
         population = next_pop
 
+    eval_pool.close()
     fronts = _assign_pareto_nsga2(archive)
     map_elites.clear()
     _update_map_elites(map_elites, archive)
@@ -658,6 +795,8 @@ def run_genetic_topology_evolution(
         "mutation_rate": round(mut_rate, 2),
         "evaluations_count": int(eval_count),
         "elapsed_sec": round(time.perf_counter() - t0, 2),
+        "parallel_workers": 1 if eval_pool.fell_back else int(eval_pool.workers),
+        "parallel_fallback": bool(eval_pool.fell_back),
         "baseline_fitness": round(baseline_fitness, 3),
         "best_fitness": round(champion.fitness, 3),
         "improvement_pct": improvement_pct,
@@ -827,10 +966,14 @@ def breed_variants(
     spec_b: BionicSpec,
     weight_a: float = 0.5,
     random_seed: int = 108,
+    max_workers: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Breed two BionicSpec parents using stress-weighted 3D spatial crossover and hybrid mix fusion."""
-    from biotopo.engine.topo_solver import build_fem_metrics, run_fem_analysis_and_optimization
+    """Breed two BionicSpec parents using stress-weighted 3D spatial crossover and hybrid mix fusion.
 
+    D7: the two parents (then the three children) are evaluated in parallel processes (``max_workers``, default
+    ``BIOTOP_GA_WORKERS`` or ``min(4, cpu_count)``, ``1`` = sequential, automatic fallback on pool errors). The random stream
+    is consumed in the parent in the original order, so results do not depend on ``max_workers``.
+    """
     t0 = time.perf_counter()
     w_a = _clamp(float(weight_a), 0.05, 0.95)
     w_b = 1.0 - w_a
@@ -839,15 +982,15 @@ def breed_variants(
     eval_a = _prepare_fast_eval_spec(spec_a)
     eval_b = _prepare_fast_eval_spec(spec_b)
 
-    fem_a, dims_a = run_fem_analysis_and_optimization(eval_a, _fast_ga_eval=True)
-    metrics_a = build_fem_metrics(eval_a, fem_a, *dims_a)
-    fem_b, dims_b = run_fem_analysis_and_optimization(eval_b, _fast_ga_eval=True)
-    metrics_b = build_fem_metrics(eval_b, fem_b, *dims_b)
-
-    xa_3d = fem_a.xphys.reshape(dims_a).astype(np.float32)
-    xb_3d = fem_b.xphys.reshape(dims_b).astype(np.float32)
-    vma_3d = fem_a.vm_stress.reshape(dims_a).astype(np.float32)
-    vmb_3d = fem_b.vm_stress.reshape(dims_b).astype(np.float32)
+    eval_pool = _EvalPool(_resolve_ga_workers(max_workers))
+    try:
+        res_a, res_b = eval_pool.map([(eval_a, None), (eval_b, None)])
+    except BaseException:
+        eval_pool.close()
+        raise
+    metrics_a, metrics_b = res_a["metrics"], res_b["metrics"]
+    xa_3d, xb_3d = res_a["x3d"], res_b["x3d"]
+    vma_3d, vmb_3d = res_a["vm3d"], res_b["vm3d"]
 
     dom_parent = spec_a if w_a >= 0.5 else spec_b
     out_pat, out_pats_mix, out_mode, out_modes_mix = _merge_hybrid_mixes(spec_a, spec_b, w_a)
@@ -875,7 +1018,7 @@ def breed_variants(
         ("child_light", "Potomek Lekki (Ażurowy)", "light", 0.82, 0.85, 1.18, 0.08),
     ]
 
-    offspring_payload: List[Dict[str, Any]] = []
+    child_builds: List[Tuple[str, str, str, BionicSpec, Optional[np.ndarray], BionicSpec]] = []
     for cid, clabel, bias_mode, vf_mul, cort_mul, por_mul, flair_delta in profiles:
         child_spec = dom_parent.model_copy(deep=True)
         child_spec.project_name = f"{dom_parent.project_name}_{cid}"
@@ -914,13 +1057,17 @@ def breed_variants(
             xa_3d, vma_3d, xb_3d, vmb_3d, w_a, rng, bias_mode=bias_mode
         )
         eval_child = _prepare_fast_eval_spec(child_spec)
-        fem_c, dims_c = run_fem_analysis_and_optimization(
-            eval_child,
-            _initial_x_3d=child_x_init,
-            _fast_ga_eval=True,
-        )
-        metrics_c = build_fem_metrics(eval_child, fem_c, *dims_c)
-        x3d_c = fem_c.xphys.reshape(dims_c).astype(np.float32)
+        child_builds.append((cid, clabel, bias_mode, child_spec, child_x_init, eval_child))
+
+    try:
+        child_results = eval_pool.map([(ev, cx) for _, _, _, _, cx, ev in child_builds])
+    finally:
+        eval_pool.close()
+
+    offspring_payload: List[Dict[str, Any]] = []
+    for (cid, clabel, bias_mode, child_spec, _child_x, _eval_child), res_c in zip(child_builds, child_results):
+        metrics_c = res_c["metrics"]
+        x3d_c = res_c["x3d"]
 
         sf_c = float(metrics_c.get("safety_factor", 1.0))
         comp_c = float(metrics_c.get("compliance_mJ", 1.0))
@@ -1056,7 +1203,7 @@ def crystallize_strokes_from_density_delta(
     if int(np.sum(dense)) < 6 or dense_frac > 0.85:
         return updated
 
-    from scipy.ndimage import distance_transform_edt, label
+    from scipy.ndimage import distance_transform_edt, find_objects, label
 
     nx, ny, nz = x3d.shape
     dx, dy, dz = bx / nx, by / ny, bz / nz
@@ -1072,15 +1219,18 @@ def crystallize_strokes_from_density_delta(
     labeled, n_comp = label(dense)
     clusters: List[np.ndarray] = []
     if n_comp >= 2:
-        comp_masks: List[Tuple[float, np.ndarray]] = []
-        for cid in range(1, n_comp + 1):
-            m = labeled == cid
-            cnt = int(np.sum(m))
+        # D7: score every component on its own bounding-box slice (scipy.ndimage.find_objects) instead of building a
+        # full-grid ``labeled == cid`` mask per component; only the (at most 2) winning components get a full mask.
+        comp_scores: List[Tuple[float, int]] = []
+        for cid, sl in enumerate(find_objects(labeled), start=1):
+            if sl is None:
+                continue
+            sub = labeled[sl] == cid
+            cnt = int(np.count_nonzero(sub))
             if cnt >= 4:
-                score = float(np.sum(x3d[m]))
-                comp_masks.append((score, m))
-        comp_masks.sort(key=lambda item: item[0], reverse=True)
-        clusters = [m for _, m in comp_masks[:2]]
+                comp_scores.append((float(np.sum(x3d[sl][sub])), cid))
+        comp_scores.sort(key=lambda item: item[0], reverse=True)
+        clusters = [labeled == cid for _, cid in comp_scores[:2]]
 
     if not clusters:
         coords = np.column_stack([X[dense], Y[dense], Z[dense]])

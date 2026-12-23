@@ -270,58 +270,569 @@ def trace_wolff_streamlines(
     }
 
 
+def _symmetric_dominant_eigvec_3x3(
+    axx: np.ndarray,
+    ayy: np.ndarray,
+    azz: np.ndarray,
+    axy: np.ndarray,
+    ayz: np.ndarray,
+    axz: np.ndarray,
+    _dtype: Any = np.float32,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Analytic dominant eigenpair of many real symmetric 3x3 matrices (float32, vectorised).
+
+    Inputs are 1-D arrays (one entry per matrix): the three diagonal terms and the three off-diagonal terms
+    (xy, yz, xz). Returns ``(vec, lam1)`` where ``vec`` is ``(n, 3)`` float32 unit eigenvectors of the largest
+    eigenvalue and ``lam1`` the largest eigenvalue ``(n,)`` float32 (in the original, un-scaled units).
+
+    Method (no ``np.linalg.eigh``, no ``(n, 3, 3)`` temporary):
+
+    1. scale by the largest |entry| (float32 safety), subtract trace/3,
+    2. eigenvalues by the trigonometric (Smith/Kopp) formula: ``lam = q + 2p cos(phi + 2*pi*k/3)``,
+    3. eigenvector of ``lam1`` from the cross product of two rows of ``A - lam1 I`` (the pair with the largest
+       cross product, i.e. the best conditioned one),
+    4. degeneracy: if ``lam1 ~ lam2`` all cross products vanish and ``A - lam1 I`` is (nearly) rank 1 - any vector
+       orthogonal to its dominant row spans the eigenspace, so a vector perpendicular to that row is returned;
+       for ``A ~ c*I`` the x axis is returned,
+    5. one shifted power-iteration step ``(A - lam3 I) v`` to remove float32 round-off in the direction.
+
+    The acos in step 2 amplifies float32 round-off when ``lam1 ~ lam2`` or ``A ~ c*I`` (spectrum spread tiny relative
+    to the scale); those few matrices are re-solved with the same code in float64, so the float32 fast path never
+    decides ill-conditioned cases.
+    """
+    f = _dtype
+    axx = np.asarray(axx, dtype=f)
+    ayy = np.asarray(ayy, dtype=f)
+    azz = np.asarray(azz, dtype=f)
+    axy = np.asarray(axy, dtype=f)
+    ayz = np.asarray(ayz, dtype=f)
+    axz = np.asarray(axz, dtype=f)
+    n = axx.shape[0]
+    if n == 0:
+        return np.zeros((0, 3), dtype=np.float32), np.zeros((0,), dtype=np.float32)
+    one = f(1.0)
+    half = f(0.5)
+
+    scale = np.maximum.reduce([np.abs(axx), np.abs(ayy), np.abs(azz), np.abs(axy), np.abs(ayz), np.abs(axz)])
+    inv = one / np.maximum(scale, f(1e-30))
+    a11 = axx * inv
+    a22 = ayy * inv
+    a33 = azz * inv
+    a12 = axy * inv
+    a23 = ayz * inv
+    a13 = axz * inv
+
+    q = (a11 + a22 + a33) * f(1.0 / 3.0)
+    b11 = a11 - q
+    b22 = a22 - q
+    b33 = a33 - q
+    p2 = (b11 * b11 + b22 * b22 + b33 * b33 + f(2.0) * (a12 * a12 + a23 * a23 + a13 * a13)) * f(1.0 / 6.0)
+    p = np.sqrt(p2)
+    ip = one / np.maximum(p, f(1e-8) if f is np.float32 else f(1e-30))
+    # det(B / p) / 2, with B = A - qI (symmetric)
+    det_b = (
+        b11 * (b22 * b33 - a23 * a23)
+        - a12 * (a12 * b33 - a23 * a13)
+        + a13 * (a12 * a23 - b22 * a13)
+    )
+    r = np.clip(det_b * (ip * ip * ip) * half, f(-1.0), one)
+    phi = np.arccos(r) * f(1.0 / 3.0)
+    lam1 = q + f(2.0) * p * np.cos(phi)
+    lam3 = q + f(2.0) * p * np.cos(phi + f(2.0 * math.pi / 3.0))
+
+    # Rows of M = A - lam1 I
+    m11 = a11 - lam1
+    m22 = a22 - lam1
+    m33 = a33 - lam1
+    r0 = (m11, a12, a13)
+    r1 = (a12, m22, a23)
+    r2 = (a13, a23, m33)
+
+    def _cross(u: Tuple[np.ndarray, ...], w: Tuple[np.ndarray, ...]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        return (
+            u[1] * w[2] - u[2] * w[1],
+            u[2] * w[0] - u[0] * w[2],
+            u[0] * w[1] - u[1] * w[0],
+        )
+
+    c0 = _cross(r0, r1)
+    c1 = _cross(r0, r2)
+    c2 = _cross(r1, r2)
+    n0 = c0[0] * c0[0] + c0[1] * c0[1] + c0[2] * c0[2]
+    n1 = c1[0] * c1[0] + c1[1] * c1[1] + c1[2] * c1[2]
+    n2 = c2[0] * c2[0] + c2[1] * c2[1] + c2[2] * c2[2]
+    use1 = (n1 > n0) & (n1 >= n2)
+    use2 = (n2 > n0) & (n2 > n1)
+    vx = np.where(use2, c2[0], np.where(use1, c1[0], c0[0]))
+    vy = np.where(use2, c2[1], np.where(use1, c1[1], c0[1]))
+    vz = np.where(use2, c2[2], np.where(use1, c1[2], c0[2]))
+    nn = np.maximum(np.maximum(n0, n1), n2)
+
+    # Degenerate branch: A - lam1 I has (numerically) rank <= 1, i.e. lam1 ~ lam2 -> the cross products vanish
+    # relative to the squared row length. Take a vector perpendicular to the largest row (it lies in the eigenspace).
+    l0 = r0[0] * r0[0] + r0[1] * r0[1] + r0[2] * r0[2]
+    l1 = r1[0] * r1[0] + r1[1] * r1[1] + r1[2] * r1[2]
+    l2 = r2[0] * r2[0] + r2[1] * r2[1] + r2[2] * r2[2]
+    lr = np.maximum(np.maximum(l0, l1), l2)
+    iso_tol = f((50.0 * float(np.finfo(f).eps)) ** 2)
+    iso = lr < iso_tol  # A ~ c I (or zero): any direction is an eigenvector
+    deg = (nn < f(1e-8) * lr * lr) | iso
+    if np.any(deg):
+        pick1 = (l1 > l0) & (l1 >= l2)
+        pick2 = (l2 > l0) & (l2 > l1)
+        rx = np.where(pick2, r2[0], np.where(pick1, r1[0], r0[0]))
+        ry = np.where(pick2, r2[1], np.where(pick1, r1[1], r0[1]))
+        rz = np.where(pick2, r2[2], np.where(pick1, r1[2], r0[2]))
+        # cross with the coordinate axis least aligned with the row
+        ax_ = np.abs(rx)
+        ay_ = np.abs(ry)
+        az_ = np.abs(rz)
+        use_x = (ax_ <= ay_) & (ax_ <= az_)
+        use_y = (~use_x) & (ay_ <= az_)
+        # row x e_x = (0, rz, -ry); row x e_y = (-rz, 0, rx); row x e_z = (ry, -rx, 0)
+        zero = f(0.0)
+        dx = np.where(use_x, zero, np.where(use_y, -rz, ry))
+        dy = np.where(use_x, rz, np.where(use_y, zero, -rx))
+        dz = np.where(use_x, -ry, np.where(use_y, rx, zero))
+        dx = np.where(iso, one, dx)
+        dy = np.where(iso, zero, dy)
+        dz = np.where(iso, zero, dz)
+        vx = np.where(deg, dx, vx)
+        vy = np.where(deg, dy, vy)
+        vz = np.where(deg, dz, vz)
+
+    ln = np.sqrt(vx * vx + vy * vy + vz * vz)
+    flat = ln < f(1e-30)
+    ln = np.where(flat, one, ln)
+    vx = np.where(flat, one, vx / ln)
+    vy = np.where(flat, f(0.0), vy / ln)
+    vz = np.where(flat, f(0.0), vz / ln)
+
+    # One shifted power-iteration step (A - lam3 I) v: pulls the vector onto the dominant eigenspace
+    wx = (a11 - lam3) * vx + a12 * vy + a13 * vz
+    wy = a12 * vx + (a22 - lam3) * vy + a23 * vz
+    wz = a13 * vx + a23 * vy + (a33 - lam3) * vz
+    wn = np.sqrt(wx * wx + wy * wy + wz * wz)
+    ok = wn > f(1e-12)
+    wn = np.maximum(wn, f(1e-30))
+    vx = np.where(ok, wx / wn, vx)
+    vy = np.where(ok, wy / wn, vy)
+    vz = np.where(ok, wz / wn, vz)
+
+    vec = np.stack([vx, vy, vz], axis=1).astype(np.float32)
+    lam1_out = (lam1 * scale).astype(np.float32)
+
+    if f is np.float32:
+        # float32 acos amplifies round-off near lam1 ~ lam2 (r ~ -1) and near isotropy (p ~ 0): redo those in float64
+        risky = (r < f(-0.9)) | (p < f(0.06))
+        risky &= scale > 0.0
+        if np.any(risky):
+            sel = np.flatnonzero(risky)
+            v64, l64 = _symmetric_dominant_eigvec_3x3(
+                axx[sel].astype(np.float64),
+                ayy[sel].astype(np.float64),
+                azz[sel].astype(np.float64),
+                axy[sel].astype(np.float64),
+                ayz[sel].astype(np.float64),
+                axz[sel].astype(np.float64),
+                _dtype=np.float64,
+            )
+            vec[sel] = v64
+            lam1_out[sel] = l64
+    return vec, lam1_out
+
+
+def _axis_interp(src_n: int, dst_n: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Linear-interpolation indices/weights equal to ``scipy.ndimage.zoom(order=1)`` along one axis.
+
+    scipy maps output index ``i`` to input coordinate ``i * (src_n - 1) / (dst_n - 1)``.
+    """
+    if dst_n <= 1 or src_n <= 1:
+        pos = np.zeros(max(dst_n, 1), dtype=np.float64)
+    else:
+        pos = np.arange(dst_n, dtype=np.float64) * ((src_n - 1) / (dst_n - 1))
+    i0 = np.minimum(np.floor(pos).astype(np.int64), max(src_n - 2, 0))
+    i1 = np.minimum(i0 + 1, src_n - 1)
+    frac = (pos - i0).astype(np.float32)
+    return i0, i1, frac
+
+
 def upsample_principal_dir_field(
     principal_dirs_3d: np.ndarray,
     target_shape: Tuple[int, int, int],
+    active_mask: Optional[np.ndarray] = None,
 ) -> np.ndarray:
-    """Upsample a principal direction field via structure-tensor (v outer v) interpolation to avoid +-v cancellation."""
-    dirs = np.asarray(principal_dirs_3d, dtype=np.float64)
+    """Upsample a principal direction field via structure-tensor (v outer v) interpolation to avoid +-v cancellation.
+
+    The structure tensor ``v (x) v`` is interpolated trilinearly (identical to ``scipy.ndimage.zoom(order=1)``) and the
+    dominant eigenvector is extracted - but only on *active* target voxels:
+
+    * by default the active set is derived from the field itself (target voxels whose interpolated tensor trace is
+      non-zero, i.e. everything near non-zero source directions; void stays zero exactly as before),
+    * ``active_mask`` (optional, bool array of ``target_shape``, e.g. ``rho > 0.03``) restricts the work further:
+      voxels outside the mask get the zero vector.
+
+    No ``(n_vox, 3, 3)`` float64 tensor and no ``np.linalg.eigh`` call on empty space are used; the eigenvector comes
+    from an analytic float32 solver (:func:`_symmetric_dominant_eigvec_3x3`). Output: ``(tx, ty, tz, 3)`` float32,
+    unit vectors on active voxels, zeros elsewhere (sign of each vector is arbitrary, as for ``eigh``).
+    """
+    dirs = np.asarray(principal_dirs_3d, dtype=np.float32)
     tx, ty, tz = int(target_shape[0]), int(target_shape[1]), int(target_shape[2])
     if dirs.ndim != 4 or dirs.shape[-1] != 3:
         raise ValueError(f"Expected principal_dirs_3d shape (nx, ny, nz, 3), got {dirs.shape}")
 
     sx, sy, sz, _ = dirs.shape
     if (sx, sy, sz) == (tx, ty, tz):
-        norms = np.linalg.norm(dirs, axis=-1, keepdims=True)
-        out = np.where(norms > 1e-12, dirs / np.maximum(norms, 1e-12), 0.0)
+        d64 = dirs.astype(np.float64)
+        norms = np.linalg.norm(d64, axis=-1, keepdims=True)
+        out = np.where(norms > 1e-12, d64 / np.maximum(norms, 1e-12), 0.0)
+        if active_mask is not None:
+            out = np.where(np.asarray(active_mask, dtype=bool)[..., None], out, 0.0)
         return out.astype(np.float32)
+
+    out = np.zeros((tx, ty, tz, 3), dtype=np.float32)
+    if min(tx, ty, tz, sx, sy, sz) < 1:
+        return out
 
     vx = dirs[..., 0]
     vy = dirs[..., 1]
     vz = dirs[..., 2]
-    zf = (tx / max(sx, 1), ty / max(sy, 1), tz / max(sz, 1))
+    # (n_src, 6) float32 structure tensors: xx yy zz xy yz xz
+    src = np.stack([vx * vx, vy * vy, vz * vz, vx * vy, vy * vz, vx * vz], axis=-1).reshape(-1, 6)
+    tr_src = src[:, 0] + src[:, 1] + src[:, 2]
+    nz_src = (tr_src > 0.0).reshape(sx, sy, sz)
+    if not np.any(nz_src):
+        return out
 
-    sxx = zoom(vx * vx, zf, order=1)
-    syy = zoom(vy * vy, zf, order=1)
-    szz = zoom(vz * vz, zf, order=1)
-    sxy = zoom(vx * vy, zf, order=1)
-    syz = zoom(vy * vz, zf, order=1)
-    sxz = zoom(vx * vz, zf, order=1)
+    # A target voxel can be non-zero only if one of the 8 source corners of its cell is non-zero
+    cell = nz_src.copy()
+    cell[:-1] |= nz_src[1:]
+    t1 = cell.copy()
+    t1[:, :-1] |= cell[:, 1:]
+    t2 = t1.copy()
+    t2[:, :, :-1] |= t1[:, :, 1:]
+    cell = t2
 
-    # Guarantee exact target shape even if zoom rounds differently
-    if sxx.shape != (tx, ty, tz):
-        sxx = sxx[:tx, :ty, :tz]
-        syy = syy[:tx, :ty, :tz]
-        szz = szz[:tx, :ty, :tz]
-        sxy = sxy[:tx, :ty, :tz]
-        syz = syz[:tx, :ty, :tz]
-        sxz = sxz[:tx, :ty, :tz]
+    ix0, ix1, fx = _axis_interp(sx, tx)
+    iy0, iy1, fy = _axis_interp(sy, ty)
+    iz0, iz1, fz = _axis_interp(sz, tz)
+    cand = cell[ix0[:, None, None], iy0[None, :, None], iz0[None, None, :]]
+    if active_mask is not None:
+        am = np.asarray(active_mask, dtype=bool)
+        if am.shape != (tx, ty, tz):
+            raise ValueError(f"active_mask shape {am.shape} != target_shape {(tx, ty, tz)}")
+        cand &= am
+    flat_cand = np.flatnonzero(cand)
+    del cand
+    if flat_cand.size == 0:
+        return out
 
-    n_vox = tx * ty * tz
-    T = np.zeros((n_vox, 3, 3), dtype=np.float64)
-    T[:, 0, 0] = sxx.ravel()
-    T[:, 1, 1] = syy.ravel()
-    T[:, 2, 2] = szz.ravel()
-    T[:, 0, 1] = T[:, 1, 0] = sxy.ravel()
-    T[:, 1, 2] = T[:, 2, 1] = syz.ravel()
-    T[:, 0, 2] = T[:, 2, 0] = sxz.ravel()
+    out_flat = out.reshape(-1, 3)
+    chunk = 1 << 17
+    syz = sy * sz
+    for c0 in range(0, flat_cand.size, chunk):
+        fidx = flat_cand[c0 : c0 + chunk]
+        ti = fidx // (ty * tz)
+        rem = fidx - ti * (ty * tz)
+        tj = rem // tz
+        tk = rem - tj * tz
+        wx1 = fx[ti]
+        wy1 = fy[tj]
+        wz1 = fz[tk]
+        wx0 = np.float32(1.0) - wx1
+        wy0 = np.float32(1.0) - wy1
+        wz0 = np.float32(1.0) - wz1
+        acc = np.zeros((fidx.size, 6), dtype=np.float32)
+        for xi, wxx in ((ix0[ti], wx0), (ix1[ti], wx1)):
+            for yi, wyy in ((iy0[tj], wy0), (iy1[tj], wy1)):
+                wxy = wxx * wyy
+                base = xi * syz + yi * sz
+                for zi, wzz in ((iz0[tk], wz0), (iz1[tk], wz1)):
+                    acc += (wxy * wzz)[:, None] * src[base + zi]
+        trace = acc[:, 0] + acc[:, 1] + acc[:, 2]
+        keep = trace > np.float32(1e-10)
+        if not np.any(keep):
+            continue
+        sel = np.flatnonzero(keep)
+        a = acc[sel]
+        vec, lam1 = _symmetric_dominant_eigvec_3x3(a[:, 0], a[:, 1], a[:, 2], a[:, 3], a[:, 4], a[:, 5])
+        good = lam1 > np.float32(1e-10)
+        out_flat[fidx[sel[good]]] = vec[good]
+    return out
 
-    evals, evecs = np.linalg.eigh(T)
-    dom_vecs = evecs[:, :, 2]  # largest eigenvalue eigenvector
-    valid = evals[:, 2] > 1e-10
-    norms = np.linalg.norm(dom_vecs, axis=1, keepdims=True)
-    dom_vecs = np.where(valid[:, None] & (norms > 1e-12), dom_vecs / np.maximum(norms, 1e-12), 0.0)
-    return dom_vecs.reshape((tx, ty, tz, 3)).astype(np.float32)
+
+# --------------------------------------------------------------------------------------------------------------
+# Growth-phase telemetry for the "Living Morphogenesis" shader (vertex attribute aGrowthPhase)
+# --------------------------------------------------------------------------------------------------------------
+
+_FLOW_ANISOTROPY = 0.4  # distance along the local principal direction counts 0.4x (growth follows the force flow)
+
+
+def _zone_field(zone: Any, key: str, default: Any = None) -> Any:
+    if isinstance(zone, dict):
+        return zone.get(key, default)
+    return getattr(zone, key, default)
+
+
+def _as_vec3(value: Any) -> np.ndarray:
+    arr = np.asarray(value, dtype=np.float32).reshape(-1)
+    if arr.size != 3 or not np.all(np.isfinite(arr)):
+        raise ValueError(f"Expected a finite 3-vector, got {value!r}")
+    return arr
+
+
+def _polygon_prism_displacement(pts: np.ndarray, poly: np.ndarray, cz: float, h: float) -> np.ndarray:
+    """Displacement to the prism ``polygon (xy) x [cz - h/2, cz + h/2]`` (exact polygon, as in precision.zone_to_manifold)."""
+    p = pts[:, :2]
+    a, b = poly, np.roll(poly, -1, axis=0)
+    best_d2 = np.full(len(p), np.inf, dtype=np.float32)
+    best = np.zeros((len(p), 2), dtype=np.float32)
+    inside = np.zeros(len(p), dtype=bool)
+    for i in range(len(a)):
+        e = b[i] - a[i]
+        ee = float(e @ e)
+        t = np.clip(((p - a[i]) @ e) / ee, 0.0, 1.0) if ee > 1e-12 else np.zeros(len(p), dtype=np.float32)
+        dv = p - (a[i][None, :] + t[:, None] * e[None, :])
+        d2 = np.einsum("ij,ij->i", dv, dv)
+        better = d2 < best_d2
+        best = np.where(better[:, None], dv, best)
+        best_d2 = np.where(better, d2, best_d2)
+        cross = ((a[i, 1] > p[:, 1]) != (b[i, 1] > p[:, 1])) & (
+            p[:, 0] < (b[i, 0] - a[i, 0]) * (p[:, 1] - a[i, 1]) / (b[i, 1] - a[i, 1] + 1e-30) + a[i, 0]
+        )
+        inside ^= cross
+    out = np.zeros_like(pts)
+    out[:, :2] = np.where(inside[:, None], 0.0, best)
+    dz = pts[:, 2] - cz
+    out[:, 2] = dz - np.clip(dz, -0.5 * h, 0.5 * h)
+    return out.astype(np.float32, copy=False)
+
+
+def _zone_displacement(points: np.ndarray, zone: Any) -> np.ndarray:
+    """Vector from the nearest point of ``zone`` to every point (``(n, 3)`` float32; zero inside the zone).
+
+    Accepted ``zone`` formats (all lengths in the same units as the coordinates, usually mm):
+
+    * **FunctionalZone-like** object or dict: ``center`` (3,) plus ``shape`` in ``sphere | cylinder | box | ellipsoid |
+      dome | polygon`` and ``radius``, ``hole_radius`` (Y half-axis of box / ellipsoid / dome when > 0.2), ``height``,
+      ``axis`` (``x|y|z``, cylinders) - the same semantics as :class:`biotopo.models.FunctionalZone`. Without ``shape`` a
+      zone with only ``radius`` is a sphere. A bolt hole (``hole_radius`` of cylinders) is ignored: the zone is solid.
+    * **Box by size**: dict with ``center`` and ``size`` (3,) full extents (``half_size`` also accepted).
+    * **AABB**: dict with ``min`` and ``max`` (3,), or ``aabb`` = ``[[x0, y0, z0], [x1, y1, z1]]``.
+    * **Points**: array-like ``(m, 3)`` (or a single ``(3,)`` point): the zone is the point set.
+    * Objects exposing ``bounds`` (``trimesh``) are treated as their AABB.
+    """
+    pts = points
+    if isinstance(zone, (list, tuple, np.ndarray)) and not isinstance(zone, dict):
+        cloud = np.asarray(zone, dtype=np.float32)
+        if cloud.ndim == 1 and cloud.size == 3:
+            cloud = cloud[None, :]
+        if cloud.ndim != 2 or cloud.shape[1] != 3 or cloud.shape[0] == 0:
+            raise ValueError(f"Point-set zone must have shape (m, 3), got {cloud.shape}")
+        if cloud.shape[0] <= 24:
+            best = None
+            best_d2 = None
+            for c in cloud:
+                dv = pts - c[None, :]
+                d2 = np.einsum("ij,ij->i", dv, dv)
+                if best is None:
+                    best, best_d2 = dv, d2
+                else:
+                    better = d2 < best_d2
+                    best = np.where(better[:, None], dv, best)
+                    best_d2 = np.where(better, d2, best_d2)
+            return best.astype(np.float32, copy=False)
+        from scipy.spatial import cKDTree
+
+        _, idx = cKDTree(cloud).query(pts, k=1)
+        return (pts - cloud[idx]).astype(np.float32, copy=False)
+
+    bounds = _zone_field(zone, "bounds")
+    if bounds is not None and _zone_field(zone, "center") is None:
+        b = np.asarray(bounds, dtype=np.float32).reshape(2, 3)
+        return pts - np.clip(pts, b[0], b[1])
+    aabb = _zone_field(zone, "aabb")
+    zmin, zmax = _zone_field(zone, "min"), _zone_field(zone, "max")
+    if aabb is not None:
+        b = np.asarray(aabb, dtype=np.float32).reshape(2, 3)
+        return pts - np.clip(pts, np.minimum(b[0], b[1]), np.maximum(b[0], b[1]))
+    if zmin is not None and zmax is not None:
+        lo, hi = _as_vec3(zmin), _as_vec3(zmax)
+        return pts - np.clip(pts, np.minimum(lo, hi), np.maximum(lo, hi))
+
+    center = _zone_field(zone, "center")
+    if center is None:
+        raise ValueError(f"Unsupported zone format (no center/min/max/aabb/points): {zone!r}")
+    c = _as_vec3(center)
+    v = pts - c[None, :]
+    size = _zone_field(zone, "size")
+    half_size = _zone_field(zone, "half_size")
+    if size is not None or half_size is not None:
+        half = _as_vec3(half_size) if half_size is not None else 0.5 * _as_vec3(size)
+        return v - np.clip(v, -half, half)
+
+    shape = str(_zone_field(zone, "shape", "sphere") or "sphere").lower()
+    radius = max(float(_zone_field(zone, "radius", 1.0) or 1.0), 1e-6)
+    hole = float(_zone_field(zone, "hole_radius", 0.0) or 0.0)
+    height = max(float(_zone_field(zone, "height", 2.0 * radius) or 2.0 * radius), 1e-6)
+    if shape == "sphere":
+        r = np.sqrt(np.einsum("ij,ij->i", v, v))
+        k = np.maximum(0.0, 1.0 - radius / np.maximum(r, 1e-12))
+        return (v * k[:, None]).astype(np.float32)
+    if shape in ("box", "ellipsoid", "dome", "polygon"):
+        semi = np.array([radius, hole if hole > 0.2 else radius, 0.5 * height], dtype=np.float32)
+        if shape == "polygon":
+            poly = _zone_field(zone, "polygon_xy")
+            if poly is not None and len(poly) >= 3:
+                return _polygon_prism_displacement(pts, np.asarray(poly, dtype=np.float32).reshape(-1, 2), float(c[2]), max(1.0, height))
+        if shape == "dome":
+            # Same as precision.zone_to_manifold: upper half of ellipsoid [r, ry, h], base plane at cz - h/2.
+            semi_d = np.array([radius, hole if hole > 0.2 else radius, height], dtype=np.float32)
+            w = v + np.array([0.0, 0.0, 0.5 * height], dtype=np.float32)[None, :]
+            below = np.minimum(w[:, 2], 0.0)
+            w = w.copy()
+            w[:, 2] = np.maximum(w[:, 2], 0.0)
+            u = w / semi_d[None, :]
+            ru = np.sqrt(np.einsum("ij,ij->i", u, u))
+            k = np.maximum(0.0, 1.0 - 1.0 / np.maximum(ru, 1e-12))
+            out = (u * k[:, None] * semi_d[None, :]).astype(np.float32)
+            out[:, 2] += below  # points under the base plane keep their vertical gap
+            return out
+        if shape == "ellipsoid":
+            u = v / semi[None, :]
+            ru = np.sqrt(np.einsum("ij,ij->i", u, u))
+            k = np.maximum(0.0, 1.0 - 1.0 / np.maximum(ru, 1e-12))
+            return (u * k[:, None] * semi[None, :]).astype(np.float32)
+        return v - np.clip(v, -semi, semi)
+    # cylinder (default for unknown shapes with a height)
+    ax = {"x": 0, "y": 1, "z": 2}.get(str(_zone_field(zone, "axis", "z") or "z").lower(), 2)
+    rad_idx = [i for i in range(3) if i != ax]
+    out = np.zeros_like(v)
+    va = v[:, ax]
+    out[:, ax] = va - np.clip(va, -0.5 * height, 0.5 * height)
+    vr = v[:, rad_idx]
+    rr = np.sqrt(np.einsum("ij,ij->i", vr, vr))
+    k = np.maximum(0.0, 1.0 - radius / np.maximum(rr, 1e-12))
+    out[:, rad_idx[0]] = vr[:, 0] * k
+    out[:, rad_idx[1]] = vr[:, 1] * k
+    return out.astype(np.float32, copy=False)
+
+
+def _min_zone_distance(
+    points: np.ndarray,
+    zones: Any,
+    flow: Optional[np.ndarray],
+) -> Optional[np.ndarray]:
+    """Minimum (optionally flow-weighted) distance from every point to the union of ``zones``; None if no zones."""
+    if zones is None:
+        return None
+    if isinstance(zones, dict) or not hasattr(zones, "__iter__") or hasattr(zones, "center") or hasattr(zones, "bounds"):
+        zones = [zones]  # one zone object (FunctionalZone / pydantic / trimesh / dict)
+    elif isinstance(zones, np.ndarray) and (
+        (zones.ndim == 1 and zones.size == 3) or (zones.ndim == 2 and zones.shape[1] == 3)
+    ):
+        zones = [zones]  # a bare (3,) point or (m, 3) cloud is ONE zone
+    elif isinstance(zones, (list, tuple)) and len(zones) == 3 and all(
+        isinstance(x, (int, float, np.integer, np.floating)) for x in zones
+    ):
+        zones = [zones]  # a bare [x, y, z] point
+    best: Optional[np.ndarray] = None
+    for z in zones:
+        if z is None:
+            continue
+        disp = _zone_displacement(points, z)
+        d2 = np.einsum("ij,ij->i", disp, disp)
+        if flow is not None:
+            along = np.einsum("ij,ij->i", disp, flow)
+            d2 = np.maximum(d2 - (1.0 - _FLOW_ANISOTROPY ** 2) * along * along, 0.0)
+        best = d2 if best is None else np.minimum(best, d2)
+    if best is None:
+        return None
+    return np.sqrt(best).astype(np.float32, copy=False)
+
+
+def compute_organic_growth_phase(
+    coords_or_vertices: Any,
+    anchor_zones: Any,
+    load_zones: Any,
+    principal_dirs: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Normalised growth phase in ``[0, 1]`` per vertex: 0 at supports (anchors), 1 at loads, monotone along the flow.
+
+    Feeds the per-vertex attribute ``aGrowthPhase`` of the "Living Morphogenesis" GLSL shader (growth front travels
+    from the supports along the force flow to the loads) without geodesic computation in JS. Fully vectorised, no
+    Python loop over vertices (< 30 ms for 150k vertices and a handful of zones).
+
+    ``phase = d_A / (d_A + d_L)`` where ``d_A`` / ``d_L`` is the distance to the nearest anchor / load zone. This is 0 inside
+    an anchor zone, 1 inside a load zone and strictly increases when moving from an anchor towards a load.
+    When ``principal_dirs`` is given the distances are *flow-weighted*: displacement along the local principal stress
+    direction counts 0.4x, so the iso-phase surfaces elongate along the force flow.
+
+    Parameters
+    ----------
+    coords_or_vertices:
+        ``(n, 3)`` vertex coordinates (mm) - or any array ``(..., 3)`` (e.g. a voxel-centre grid; the result has the
+        shape ``(...)``) - or an object with ``.vertices`` (``trimesh.Trimesh``).
+    anchor_zones, load_zones:
+        One zone or a list of zones. A zone is a FunctionalZone-like object or dict (``center``, ``shape``,
+        ``radius``, ``hole_radius``, ``height``, ``axis``), a box dict ``{"center", "size"}``, an AABB
+        ``{"min", "max"}`` / ``{"aabb": [[x0, y0, z0], [x1, y1, z1]]}``, or a point array ``(m, 3)`` (see
+        :func:`_zone_displacement`). ``None`` / ``[]`` = no zones of that kind.
+    principal_dirs:
+        Optional per-vertex principal direction ``(n, 3)`` (same order as the vertices), or one global ``(3,)``
+        direction. Non-unit vectors are normalised, zero vectors mean "isotropic". Ignored where invalid.
+
+    Returns
+    -------
+    ``float32`` array in ``[0, 1]``. Edge cases: a vertex in both an anchor and a load zone gets 0 (supports win);
+    missing anchors -> ``1 - d_L / max(d_L)`` (growth ends at the loads); missing loads -> ``d_A / max(d_A)``; no zones at
+    all (or no vertices) -> zeros; non-finite coordinates -> 0.
+    """
+    verts = getattr(coords_or_vertices, "vertices", coords_or_vertices)
+    pts_all = np.asarray(verts, dtype=np.float32)
+    if pts_all.ndim < 2 or pts_all.shape[-1] != 3:
+        raise ValueError(f"coords_or_vertices must have shape (..., 3), got {pts_all.shape}")
+    lead = pts_all.shape[:-1]
+    pts = pts_all.reshape(-1, 3)
+    n = pts.shape[0]
+    if n == 0:
+        return np.zeros(lead, dtype=np.float32)
+    finite = np.isfinite(pts).all(axis=1)
+    if not finite.all():
+        pts = np.where(finite[:, None], pts, 0.0)
+
+    flow: Optional[np.ndarray] = None
+    if principal_dirs is not None:
+        pd = np.asarray(principal_dirs, dtype=np.float32)
+        if pd.shape == (3,):
+            pd = np.broadcast_to(pd, (n, 3))
+        if pd.ndim >= 2 and pd.shape[-1] == 3 and pd.size == n * 3:
+            pd = pd.reshape(n, 3)
+            nrm = np.sqrt(np.einsum("ij,ij->i", pd, pd))
+            flow = np.where((nrm > 1e-8)[:, None], pd / np.maximum(nrm, 1e-8)[:, None], 0.0).astype(np.float32)
+            if not np.isfinite(flow).all():
+                flow = np.nan_to_num(flow)
+        else:
+            flow = None
+
+    d_a = _min_zone_distance(pts, anchor_zones, flow)
+    d_l = _min_zone_distance(pts, load_zones, flow)
+
+    if d_a is None and d_l is None:
+        phase = np.zeros(n, dtype=np.float32)
+    elif d_a is None:
+        top = float(np.max(d_l))
+        phase = 1.0 - d_l / top if top > 1e-12 else np.ones(n, dtype=np.float32)
+    elif d_l is None:
+        top = float(np.max(d_a))
+        phase = d_a / top if top > 1e-12 else np.zeros(n, dtype=np.float32)
+    else:
+        denom = d_a + d_l
+        phase = np.where(d_a <= 0.0, 0.0, d_a / np.maximum(denom, 1e-12))
+    phase = np.clip(phase, 0.0, 1.0).astype(np.float32)
+    if not finite.all():
+        phase = np.where(finite, phase, 0.0).astype(np.float32)
+    return phase.reshape(lead)
 
 
 def export_volumetric_field_npz(

@@ -543,6 +543,8 @@ function Create-AppShortcuts {
 
     $launchTarget = if (Test-Path -LiteralPath $silentVbs) { "wscript.exe" } else { $startBat }
     $launchArgs = if (Test-Path -LiteralPath $silentVbs) { "`"$silentVbs`"" } else { "" }
+    $launcherExe = Join-Path $AppDir "BioTopStudio.exe"   # only in the packaged installer
+    if (Test-Path -LiteralPath $launcherExe) { $launchTarget = $launcherExe; $launchArgs = "" }
 
     if ($CreateDesktop) {
         try {

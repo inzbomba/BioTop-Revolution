@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import json
+import logging
 import os
 import re
 import shutil
@@ -11,6 +12,8 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from biotopo.models import BionicSpec
+
+logger = logging.getLogger(__name__)
 
 
 def _find_freecad_bin(cmd_mode: bool = False) -> str:
@@ -84,7 +87,7 @@ class FreeCADBridge:
                 self.install_freecad_macro()
                 self._macro_installed = True
             except Exception:
-                pass
+                logger.warning("Failed to install FreeCAD macro", exc_info=True)
 
     def install_freecad_macro(self) -> Optional[Path]:
         """Install BioTopo Studio Macro into user's FreeCAD Macro directory."""
@@ -237,8 +240,8 @@ for z in spec["zones"]:
             try:
                 obj.ViewObject.DisplayMode = "Wireframe"
                 obj.ViewObject.Transparency = 75
-            except Exception:
-                pass
+            except Exception as exc:
+                FreeCAD.Console.PrintWarning("ViewObject styling failed: %s\\n" % exc)
         keepout_group.addObject(obj)
     else:
         interface_group.addObject(obj)
@@ -313,12 +316,31 @@ print("FREECAD_BUILD_OK")
         project_name: str = "Bionic_Part",
         max_faces: int = 20000,
         timeout_s: int = 180,
+        step_mode: Optional[str] = None,
+        spec: Optional[BionicSpec] = None,
     ) -> Dict[str, Any]:
-        """Export the whole printed body as a STEP solid (mesh -> faceted B-rep).
+        """Export the whole printed body as a faceted STEP solid.
 
-        The existing `/api/download/step` only contains mechanical interface zones; CAD users usually expect the
-        body itself. Large meshes are decimated to `max_faces` first (faceted STEP grows ~1 kB per triangle).
+        Large meshes are decimated to `max_faces` first (faceted STEP grows ~1 kB per triangle).
+        The legacy `step_mode="smooth_nurbs"` option was removed in v1.4.1; if passed, this
+        method returns the faceted STEP with `"smooth_nurbs removed in 1.4.1"` in `warning`.
         """
+        _ = spec
+        res = self._build_body_step_faceted(stl_path, output_dir, project_name, max_faces, timeout_s)
+        if str(step_mode or "").strip().lower() == "smooth_nurbs":
+            note = "smooth_nurbs removed in 1.4.1"
+            res["warning"] = f"{res['warning']} {note}" if res.get("warning") else note
+        return res
+
+    def _build_body_step_faceted(
+        self,
+        stl_path: Path,
+        output_dir: Path,
+        project_name: str = "Bionic_Part",
+        max_faces: int = 20000,
+        timeout_s: int = 180,
+    ) -> Dict[str, Any]:
+        """Faceted body STEP (mesh -> B-rep triangles)."""
         output_dir.mkdir(parents=True, exist_ok=True)
         safe_proj = re.sub(r"[^A-Za-z0-9_.-]+", "_", project_name).strip("_") or "Bionic_Part"
         step_path = output_dir / f"{safe_proj}_body.step"
@@ -336,17 +358,18 @@ if n0 > {int(max_faces)}:
     red = 1.0 - float({int(max_faces)}) / float(n0)
     try:
         m.decimate(0.5, red)
-    except Exception:
+    except Exception as exc:
+        FreeCAD.Console.PrintWarning("decimate(0.5, red) failed, retrying: %s\\n" % exc)
         try:
             m.decimate({int(max_faces)})
-        except Exception as exc:
-            FreeCAD.Console.PrintWarning("decimate failed: %s\\n" % exc)
+        except Exception as exc2:
+            FreeCAD.Console.PrintWarning("decimate failed: %s\\n" % exc2)
 shape = Part.Shape()
 shape.makeShapeFromMesh(m.Topology, 0.05)
 try:
     shape = shape.removeSplitter() if len(shape.Faces) < 4000 else shape
-except Exception:
-    pass
+except Exception as exc:
+    FreeCAD.Console.PrintWarning("removeSplitter failed: %s\\n" % exc)
 body = shape
 solid_ok = 0
 try:

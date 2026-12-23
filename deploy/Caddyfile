@@ -1,0 +1,41 @@
+# Caddyfile for BioTop Studio Public Demo Sandbox (VPS-1)
+# Run with: BIOTOP_DOMAIN=demo.example.com docker compose --profile public-vps up -d
+
+{$BIOTOP_DOMAIN:demo.quantumidea.tech} {
+	encode gzip zstd
+
+	# Strict upload cap to protect VPS RAM/disk
+	request_body {
+		max_size 25MB
+	}
+
+	# Defensive security headers
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	# Extra defense-in-depth: block dangerous local endpoints at the edge too
+	@blocked path /api/server/shutdown /api/open_freecad /api/open_blender /api/antigravity/launch
+	respond @blocked "Disabled in public demo mode" 403
+
+	@blocked_settings {
+		method POST PUT PATCH DELETE
+		path /api/ai/settings
+	}
+	respond @blocked_settings "Disabled in public demo mode" 403
+
+	# Reverse proxy to non-root BioTop Studio container
+	# Note: for per-IP rate limiting in production, enable caddy-ratelimit plugin or Cloudflare WAF rules.
+	reverse_proxy biotopo-studio:8080 {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		transport http {
+			read_timeout 60s
+			write_timeout 60s
+		}
+	}
+}

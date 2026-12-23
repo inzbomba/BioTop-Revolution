@@ -404,7 +404,7 @@ def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
 
 
 def _apply_source_tree(src_root: Path, target_root: Path) -> None:
-    preserve = {".git", ".venv", "venv", "workspace", ".env", "install_manifest.json", "biotop.pid"}
+    preserve = {".git", ".venv", "venv", "workspace", ".env", "install_manifest.json", "biotop.pid", "BioTopStudio.exe"}
     for item in list(target_root.iterdir()):
         if item.name in preserve:
             continue
@@ -580,6 +580,26 @@ def _open_browser_when_ready(host: str, port: int) -> None:
             time.sleep(0.5)
 
 
+def _stop_with_launcher(proc: "subprocess.Popen[Any]", launcher_pid: str) -> None:
+    """Windows: when BioTopStudio.exe is ended (e.g. in Task Manager), stop the server too."""
+    if sys.platform != "win32" or not launcher_pid.isdigit():
+        return
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    handle = kernel32.OpenProcess(0x00100000, False, int(launcher_pid))  # SYNCHRONIZE
+    if not handle:
+        return
+
+    def _watch() -> None:
+        if kernel32.WaitForSingleObject(handle, 0xFFFFFFFF) == 0 and proc.poll() is None:
+            proc.terminate()
+
+    threading.Thread(target=_watch, daemon=True).start()
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="BioTopo Studio Cross-Platform Launcher (PL / EN)")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
@@ -650,6 +670,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     env.setdefault("OPENBLAS_NUM_THREADS", "1")
     env.setdefault("OMP_NUM_THREADS", "1")
     env.setdefault("MKL_NUM_THREADS", "1")
+    env.setdefault("BIOTOP_GA_WORKERS", "4")
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{ROOT_DIR}{os.pathsep}{existing_pp}" if existing_pp else str(ROOT_DIR)
 
@@ -672,6 +693,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         pid_file.write_text(str(proc.pid), encoding="utf-8")
     except Exception:
         pass
+    _stop_with_launcher(proc, os.getenv("BIOTOP_LAUNCHER_PID", ""))
     try:
         return int(proc.wait())
     finally:

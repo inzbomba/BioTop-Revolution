@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -223,7 +224,11 @@ def compute_wall_from_perimeters(nozzle_mm: float, perimeters: int) -> float:
 
 
 def _custom_profiles_file(workspace_dir: Optional[Path] = None) -> Path:
-    base = Path(workspace_dir) if workspace_dir is not None else _DEFAULT_WORKSPACE_DIR
+    if workspace_dir is not None:
+        base = Path(workspace_dir)
+    else:
+        env_ws = os.environ.get("BIOTOPO_WORKSPACE_DIR", "").strip()
+        base = Path(env_ws) if env_ws else _DEFAULT_WORKSPACE_DIR
     return base / "printer_profiles.json"
 
 

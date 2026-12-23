@@ -10,9 +10,10 @@ import { createAiCopilotController } from './ai_copilot.js?v=20261214a';
 import { initTooltips, toggleTooltips, refreshTooltipLanguage } from './tooltips.js?v=20261214a';
 import { createRenderStudio } from './render_studio.js?v=20261214a';
 import { createPromptDirectorController } from './prompt_director.js?v=20261214a';
+import { createWowFxController } from './wow_fx.js?v=20261223a';
 
 let scene, camera, renderer, controls, mainMesh, femPreviewMesh;
-let interfacesGroup, bedGroup, splitGroup, clipPlane, gridHelper, renderStudio;
+let interfacesGroup, bedGroup, splitGroup, clipPlane, gridHelper, renderStudio, wowFx;
 let currentState = null;
 let currentAiStatus = null;
 let selectedRefIds = [];
@@ -185,6 +186,17 @@ const I18N_KEY_MAP = {
   dlStepBodyShort: ['⬇️ STEP bryła', '⬇️ STEP body'],
   fcBtn: ['🧪 Sprawdź gotową bryłę', '🧪 Check finished body'],
   fcAuto: ['sprawdzaj po każdym przeliczeniu', 'check after every rebuild'],
+  fcPrintAxisIso: ['Izotropowy — domyślny', 'Isotropic — default'],
+  fcPrintAxisZ: ['Oś druku Z', 'Print axis Z'],
+  fcPrintAxisX: ['Oś druku X', 'Print axis X'],
+  fcPrintAxisY: ['Oś druku Y', 'Print axis Y'],
+  fcBucklingOpt: ['Wyboczenie (k=3)', 'Buckling (k=3)'],
+  fcFatigueNone: ['Bez zmęczenia', 'No fatigue'],
+  fcFatigue1e4: ['10⁴ cykli', '10⁴ cycles'],
+  fcFatigue1e5: ['10⁵ cykli', '10⁵ cycles'],
+  fcFatigue1e6: ['10⁶ cykli', '10⁶ cycles'],
+  previewSheetBtn: ['📐 Podgląd 4 rzutów', '📐 4-View Sheet'],
+  previewGridLbl: ['Siatka pomiarowa i strefy', 'Engineering grid & zones'],
   dlPly: ['🎨 PLY', '🎨 PLY'],
   dlFieldNpzMenu: ['🧲 .biotop.field.npz', '🧲 .biotop.field.npz'],
   dlSkeletonJson: ['🕸️ Szkielet 3D (skeleton.json)', '🕸️ 3D Skeleton (skeleton.json)'],
@@ -404,7 +416,7 @@ const I18N_KEY_MAP = {
   copilotSendBtn: ['▶ Wykonaj', '▶ Run'],
   copilotVisionLbl: ['👁️ Widok 3D', '👁️ 3D View'],
   copilotAutoExecLbl: ['⚡ Auto-akcje', '⚡ Auto-actions'],
-  copilotProviderLbl: ['Silnik:', 'Engine:'],
+  copilotProviderLbl: ['Model AI:', 'AI model:'],
   copilotChipWolff: ['🦴 Wolff + Kino', '🦴 Wolff + Cinema'],
   copilotChipPrint: ['🖨️ Druk 3D Creality K1', '🖨️ 3D Print Creality K1'],
   copilotChipGa: ['🧬 Ewolucja GA', '🧬 GA Evolution'],
@@ -539,10 +551,10 @@ const I18N_KEY_MAP = {
   aiIntTitle: ['🤖 Połącz BioTop Studio ze swoim Agentem AI', '🤖 Connect BioTop Studio to Your AI Agent'],
   aiIntCloseBtn: ['✕ Zamknij', '✕ Close'],
   aiIntIntro: [
-    'Skopiuj gotowy prompt, ścieżkę do instrukcji lub konfigurację MCP, aby połączyć dowolnego agenta AI (Claude, Antigravity, Cursor, OpenClaw, ChatGPT) z Twoim lokalnym BioTop Studio.',
-    'Copy a ready-to-paste prompt, local guide path, or MCP config to connect any AI agent (Claude, Antigravity, Cursor, OpenClaw, ChatGPT) to your local BioTop Studio.',
+    'Wystarczy krok 1: skopiuj prompt i wklej go w czacie swojego agenta (Antigravity, Claude Code, Cursor, OpenClaw). Agent sam dopisze połączenie MCP i sprawdzi, czy działa. Pozostałe pola są do ręcznej konfiguracji.',
+    'Step 1 is enough: copy the prompt and paste it into your agent chat (Antigravity, Claude Code, Cursor, OpenClaw). The agent adds the MCP connection itself and checks that it works. The other fields are for manual setup.',
   ],
-  aiIntPromptLbl: ['1. Gotowy prompt startowy dla Twojego Agenta AI:', '1. Ready-to-paste starter prompt for your AI Agent:'],
+  aiIntPromptLbl: ['1. Wklej to w czacie agenta AI:', '1. Paste this into your AI agent chat:'],
   aiIntCopyPromptBtn: ['📋 Kopiuj prompt', '📋 Copy prompt'],
   aiIntGuidePathLbl: ['2. Ścieżka do pliku instrukcji na dysku (do podania agentowi):', '2. Local guide file path (to pass to your agent):'],
   aiIntCopyPathBtn: ['📋 Kopiuj ścieżkę', '📋 Copy path'],
@@ -550,8 +562,55 @@ const I18N_KEY_MAP = {
   aiIntLlmsLbl: ['3. Adres /llms.txt (dla agentów z dostępem HTTP):', '3. /llms.txt URL (for HTTP-capable agents):'],
   aiIntCopyUrlBtn: ['📋 Kopiuj URL', '📋 Copy URL'],
   aiIntMcpLbl: ['4. Konfiguracja serwera MCP (biotopo-studio):', '4. MCP server configuration (biotopo-studio):'],
+  aiIntMcpHint: [
+    'Ręcznie w Antigravity: panel agenta → „…” → MCP Servers → Manage MCP Servers → View raw config. Wklej wpis „biotopo-studio” obok istniejących serwerów, zapisz i odśwież listę. BioTop musi być włączony.',
+    'Manual setup in Antigravity: agent panel → “…” → MCP Servers → Manage MCP Servers → View raw config. Paste the “biotopo-studio” entry next to existing servers, save and refresh the list. BioTop must be running.',
+  ],
   aiIntCopyMcpBtn: ['📋 Kopiuj JSON MCP', '📋 Copy MCP JSON'],
   aiBackdropBtn: ['✨ AI Tło', '✨ AI Backdrop'],
+  engineSelectLbl: ['Silnik obliczeniowy (Classic / v2):', 'Compute engine (Classic / v2):'],
+  engineShortLbl: ['⚙️ Silnik MES', '⚙️ FEM Engine'],
+  engineBtnClassic: ['Classic', 'Classic'],
+  engineBtnV2: ['v2 (beta)', 'v2 (beta)'],
+  engineOptClassic: ['Classic (domyślny)', 'Classic (default)'],
+  engineOptV2: ['v2 (beta)', 'v2 (beta)'],
+  fcSolverLbl: ['Solver kontroli końcowej:', 'Final check solver:'],
+  fcSolverOptAuto: ['Auto (Voxel-MG)', 'Auto (Voxel-MG)'],
+  fcSolverOptMg: ['Voxel-MG', 'Voxel-MG'],
+  fcSolverOptAmg: ['AMG-CG (klasyczny)', 'AMG-CG (classic)'],
+  fcSolverOptDirect: ['Direct (SuperLU)', 'Direct (SuperLU)'],
+  aiModelsBtn: ['⚙️ Modele AI', '⚙️ AI Models'],
+  aiModelsBtnTitle: [
+    'Konfiguruj modele AI, abonamentowe CLI/mosty (Claude, Codex, Grok Bot) i klucze API (.env)',
+    'Configure AI models, subscription CLI/bridges (Claude, Codex, Grok Bot) and API keys (.env)',
+  ],
+  aiModelsQuickTitle: [
+    'Konfiguruj modele AI, abonamentowe CLI/mosty i klucze API',
+    'Configure AI models, subscription CLI/bridges and API keys',
+  ],
+  aiEngineShortTitle: ['Silnik AI', 'AI Engine'],
+  morfoAiEngineTitle: ['Silnik AI dla MorfoPilot AI', 'AI Engine for MorfoPilot AI'],
+  aiSettingsModalTitle: [
+    '⚙️ Modele AI, Abonamenty CLI i Klucze API',
+    '⚙️ AI Models, CLI Subscriptions & API Keys',
+  ],
+  aiRefreshBtn: ['🔄 Odśwież', '🔄 Refresh'],
+  aiRefreshTitle: ['Odśwież wykrywanie CLI i mostów', 'Refresh CLI and bridge detection'],
+  aiCloseBtn: ['✕ Zamknij', '✕ Close'],
+  aiSaveRefreshBtn: ['💾 Zapisz do .env i odśwież silniki', '💾 Save to .env & refresh engines'],
+  aiSetSubHead: ['💳 Twoje konta i modele lokalne (bez opłat za tokeny API)', '💳 Your accounts and local models (no API token fees)'],
+  aiSetSubText: [
+    'Tu wybierasz, z czego korzysta BioTop. Wystarczy jedna pozycja, resztę możesz pominąć.',
+    'Choose what BioTop can use. One item is enough, you can skip the rest.',
+  ],
+  aiSetKeysHead: ['🔑 Klucze API (opcjonalnie, płatne za tokeny, zapis do .env)', '🔑 API keys (optional, paid per token, saved to .env)'],
+  aiSetEnvLbl: ['Plik konfiguracji na tym komputerze:', 'Configuration file on this computer:'],
+  aiSetEnvHint: ['Zostaw pole puste, aby nie zmieniać istniejącego klucza, albo kliknij ✕, aby go usunąć.', 'Leave a field empty to keep the current key, or click ✕ to remove it.'],
+  aiSetBridgeLbl: ['Katalog mostu Grok Bot', 'Grok Bot bridge folder'],
+  aiSetKeyClear: ['Usuń klucz z .env', 'Remove the key from .env'],
+  aiSetBridgeClear: ['Przywróć domyślny', 'Restore default'],
+  aiSetTestBtn: ['🔌 Testuj połączenie', '🔌 Test connection'],
+  aiSetFooterLbl: ['🔌 REST API i MCP na tym komputerze:', '🔌 REST API and MCP on this computer:'],
 };
 
 const I18N_TEXT_PAIRS = [
@@ -945,6 +1004,9 @@ const I18N_TEXT_PAIRS = [
   ['⏳ Lejek zalewowy (≥ Ø14.0 mm)', '⏳ Pouring Funnel (≥ Ø14.0 mm)'],
   ['Ścianka szalunku (mm):', 'Formwork wall (mm):'],
   ['Odniesienie wymiaru:', 'Dimension reference:'],
+  ['◫ Kształt / siły', '◫ Shape / stress'],
+  ['Sylwetka skali:', 'Scale silhouette:'],
+  ['Podziel widok (kurtyna)', 'Split view (curtain)'],
   ['Zewnętrzny (CAD)', 'Outer (CAD)'],
   ['Wewnętrzny (rdzeń)', 'Inner (core)'],
   ['Kierunek zalewania:', 'Pour direction:'],
@@ -1064,8 +1126,14 @@ window.setLanguage = (lang) => {
     const pair = I18N_KEY_MAP[key];
     if (pair) el.textContent = l === 'en' ? pair[1] : pair[0];
   });
+  if (typeof window.syncNewFeatureBadges === 'function') {
+    window.syncNewFeatureBadges();
+  }
   if (document.getElementById('aiIntegrationModal')?.style.display === 'flex') {
     refreshAiIntegrationModalFields();
+  }
+  if (document.getElementById('aiSettingsModal')?.style.display === 'flex' && _aiSettingsCache) {
+    _renderAiSettingsPayload(_aiSettingsCache);
   }
 
   document.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
@@ -1077,6 +1145,11 @@ window.setLanguage = (lang) => {
     const key = el.getAttribute('data-i18n-label');
     const pair = I18N_KEY_MAP[key];
     if (pair) el.label = l === 'en' ? pair[1] : pair[0];
+  });
+  document.querySelectorAll('[data-i18n-title]').forEach(el => {
+    const key = el.getAttribute('data-i18n-title');
+    const pair = I18N_KEY_MAP[key];
+    if (pair) el.title = l === 'en' ? pair[1] : pair[0];
   });
 
   const pairMap = new Map();
@@ -1130,6 +1203,8 @@ window.setLanguage = (lang) => {
     if (pb === 'Gotowy' || pb === 'Ready') provBadge.innerText = l === 'en' ? 'Ready' : 'Gotowy';
   }
   if (currentState) {
+    syncEngineSwitchUI(currentState.spec?.engine || document.getElementById('engineSelect')?.value || 'classic');
+    renderEngineFallbackBadges(currentState.solver_meta || {});
     updateStepperUI(currentState);
     syncBedUI(currentState.spec, currentState.bed_fit, currentState.split_report, currentState.print_report);
     const pr = currentState.print_report || {};
@@ -1247,11 +1322,16 @@ window.setLanguage = (lang) => {
   if (typeof promptDirector !== 'undefined' && promptDirector) {
     promptDirector.refreshLanguage();
   }
+  if (typeof wowFx !== 'undefined' && wowFx) {
+    wowFx.renderNatureAtlas();
+    wowFx.applyWorldIdentity();
+    wowFx.updateCompareCurtainOverlay();
+  }
 };
 
 function init3D() {
   const canvas = document.getElementById('viewport3d');
-  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, stencil: true });
   renderer.setClearColor(0x000000, 0);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -1267,6 +1347,78 @@ function init3D() {
 
   controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
+  let _clickGhostMesh = null;
+  function _ensureClickGhost() {
+    if (_clickGhostMesh || !scene) return _clickGhostMesh;
+    const g = new THREE.Group();
+    const dot = new THREE.Mesh(
+      new THREE.SphereGeometry(2.2, 12, 12),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.72, depthTest: false })
+    );
+    const arrow = new THREE.ArrowHelper(new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 0, 0), 16, 0x22d3ee, 4.5, 3.2);
+    g.add(dot);
+    g.add(arrow);
+    g.userData.arrow = arrow;
+    g.visible = false;
+    scene.add(g);
+    _clickGhostMesh = g;
+    return g;
+  }
+  function _hitNormalToAxis(hit) {
+    if (!hit || !hit.face || !hit.face.normal) return { normal: [0, 0, 1], axis: 'z' };
+    const n = hit.face.normal.clone();
+    const nMat = new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld);
+    n.applyMatrix3(nMat).normalize();
+    const ax = Math.abs(n.x), ay = Math.abs(n.y), az = Math.abs(n.z);
+    const axis = (ax >= ay && ax >= az) ? 'x' : ((ay >= ax && ay >= az) ? 'y' : 'z');
+    return {
+      normal: [Math.round(n.x * 1000) / 1000, Math.round(n.y * 1000) / 1000, Math.round(n.z * 1000) / 1000],
+      axis,
+    };
+  }
+  renderer.domElement.addEventListener('pointermove', (ev) => {
+    const ghost = _clickGhostMesh || (_clickOnMeshActive ? _ensureClickGhost() : null);
+    if (!ghost) return;
+    if (!_clickOnMeshActive || !mainMesh || !camera || !renderer) {
+      ghost.visible = false;
+      return;
+    }
+    const rect = renderer.domElement.getBoundingClientRect();
+    const mouse = new THREE.Vector2(
+      ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+      -((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1
+    );
+    const rc = new THREE.Raycaster();
+    rc.setFromCamera(mouse, camera);
+    const hits = rc.intersectObject(mainMesh, true);
+    if (!hits || !hits.length) { ghost.visible = false; return; }
+    const hit = hits[0];
+    const info = _hitNormalToAxis(hit);
+    ghost.position.copy(hit.point);
+    ghost.userData.arrow.setDirection(new THREE.Vector3(info.normal[0], info.normal[1], info.normal[2]).normalize());
+    ghost.visible = true;
+  });
+  renderer.domElement.addEventListener('click', (ev) => {
+    if (!_clickOnMeshActive || !mainMesh || !camera || !renderer) return;
+    const rect = renderer.domElement.getBoundingClientRect();
+    const mouse = new THREE.Vector2(
+      ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+      -((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1
+    );
+    const rc = new THREE.Raycaster();
+    rc.setFromCamera(mouse, camera);
+    const hits = rc.intersectObject(mainMesh, true);
+    if (!hits || !hits.length) return;
+    const hit = hits[0];
+    const pt = hit.point;
+    const nInfo = _hitNormalToAxis(hit);
+    if (_clickGhostMesh) _clickGhostMesh.visible = false;
+    handleClickOnMeshHit([
+      Math.round(pt.x * 10) / 10,
+      Math.round(pt.y * 10) / 10,
+      Math.round(pt.z * 10) / 10,
+    ], nInfo);
+  });
 
   renderStudio = createRenderStudio({
     THREE,
@@ -1308,6 +1460,42 @@ function init3D() {
   scene.add(bedGroup);
   scene.add(splitGroup);
 
+  wowFx = createWowFxController({
+    THREE,
+    renderer,
+    scene,
+    camera,
+    controls,
+    clipPlane,
+    renderStudio,
+    getMainMesh: () => mainMesh,
+    getGridHelper: () => gridHelper,
+    getDesignScope: () => (typeof manufacturingCtrl !== 'undefined' && manufacturingCtrl ? manufacturingCtrl.getDesignScope() : 'conceptual'),
+    getCurrentState: () => currentState,
+    getViewMode: () => viewMode,
+    getActiveMaterialContext: () => ({
+      colorHex: activeColorHex,
+      materialId: activeMaterialId,
+      materialProcess: activeMaterialProcess,
+      hasVertexColors: Boolean(mainMesh?.geometry?.attributes?.color),
+    }),
+    setBedBoxVisible: (v) => window.setBedBoxVisible?.(v),
+    setMaterialMode: (m) => window.setMaterialMode?.(m),
+    toggleCtScan: (force) => window.toggleCtScan?.(force),
+    toggleHalfCutaway: () => window.toggleHalfCutaway?.(),
+    toggleWolffLines: (force) => window.toggleWolffLines?.(force),
+    isWolffVisible: () => Boolean(typeof morphoLab !== 'undefined' && morphoLab?.isWolffVisible?.()),
+    onSettingsChanged: () => {
+      if (viewMode === 'xray' && mainMesh) {
+        mainMesh.material?.dispose();
+        mainMesh.material = buildMainMaterial(false);
+      }
+    },
+  });
+  wowFx.init();
+  window.syncNewFeatureBadges?.();
+  startSseVersionStream();
+
   initDropZoneAndPaste();
   window.addEventListener('resize', onResize);
   onResize();
@@ -1331,8 +1519,15 @@ function animate() {
   if (morphoLab && typeof morphoLab.tick === 'function') {
     morphoLab.tick(nowSec);
   }
+  if (wowFx && typeof wowFx.tick === 'function') {
+    wowFx.tick(nowSec);
+  }
   controls.update();
-  renderer.render(scene, camera);
+  if (wowFx && typeof wowFx.renderFrame === 'function') {
+    wowFx.renderFrame();
+  } else {
+    renderer.render(scene, camera);
+  }
 }
 
 function getActiveBox() {
@@ -1367,6 +1562,10 @@ function syncViewportBounds(refBox = null) {
   ensureGridSize(maxDim, box.min.z - 2.0);
   if (renderStudio) renderStudio.syncBounds(box, box.min.z - 2.0);
   renderBedBox(currentState?.spec, box);
+  if (wowFx) {
+    wowFx.syncScaleReference(box, currentState?.spec?.loads?.model_scale || 1.0);
+    wowFx.syncCtCapTransform();
+  }
 
   const clipSlider = document.getElementById('clipSlider');
   if (clipSlider) {
@@ -1720,9 +1919,13 @@ function clearSingleMeshes() {
   if (femPreviewMesh) femPreviewMesh.visible = false;
   disposeGroupChildren(splitGroup);
   splitGroup.visible = false;
+  window._loadedAssemblyPartsMap = null;
 }
 
 function buildMainMaterial(useStress) {
+  if (viewMode === 'xray' && wowFx) {
+    return wowFx.buildXrayMaterial();
+  }
   if (renderStudio) {
     return renderStudio.buildMaterial({
       viewMode,
@@ -1801,6 +2004,7 @@ function loadActiveMesh(data, refitAfterLoad = false) {
     mainMesh.visible = true;
     if (refitAfterLoad) fitCameraToMesh();
     else syncViewportBounds();
+    if (wowFx) wowFx.onMeshChanged(mainMesh, getActiveBox(), data?.spec?.loads?.model_scale || 1.0);
     return;
   }
 
@@ -1827,6 +2031,7 @@ function loadActiveMesh(data, refitAfterLoad = false) {
       scene.add(mainMesh);
       if (isFirstLoad || refitAfterLoad) fitCameraToMesh(isFirstLoad);
       else syncViewportBounds();
+      if (wowFx) wowFx.onMeshChanged(mainMesh, getActiveBox(), data?.spec?.loads?.model_scale || 1.0);
     },
     undefined,
     (err) => {
@@ -1890,7 +2095,60 @@ function loadSplitParts(splitReport, refitAfterLoad = false) {
   disposeGroupChildren(splitGroup);
   splitGroup.visible = true;
   const parts = splitReport?.parts || [];
-  if (!parts.length) return;
+  if (!parts.length) {
+    window._loadedAssemblyPartsMap = null;
+    return;
+  }
+
+  const manifest = currentState?.solver_meta?.formwork_report?.demolding_sequence
+    || splitReport?.assembly_manifest
+    || null;
+  const partsMap = { __tendonMeshes: [], __partMeshes: [] };
+  window._loadedAssemblyPartsMap = partsMap;
+
+  if (Array.isArray(manifest?.tendon_paths_mm)) {
+    const tendonRadius = Math.max(0.8, Number(manifest.tendon_radius_mm) || 1.8);
+    for (const path of manifest.tendon_paths_mm) {
+      if (!Array.isArray(path) || path.length < 2) continue;
+      const pts = path
+        .filter((pt) => Array.isArray(pt) && pt.length >= 3)
+        .map((pt) => new THREE.Vector3(Number(pt[0]) || 0, Number(pt[1]) || 0, Number(pt[2]) || 0));
+      if (pts.length < 2) continue;
+      const curve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.2);
+      const tubularSegments = Math.max(24, pts.length * 10);
+      const tubeGeo = new THREE.TubeGeometry(curve, tubularSegments, tendonRadius, 12, false);
+      const tubeMat = new THREE.MeshStandardMaterial({
+        color: 0x34d399,
+        emissive: 0x10b981,
+        emissiveIntensity: 1.3,
+        roughness: 0.25,
+        metalness: 0.2,
+        transparent: true,
+        opacity: 0.92,
+        clippingPlanes: [clipPlane],
+      });
+      const tendonMesh = new THREE.Mesh(tubeGeo, tubeMat);
+      tendonMesh.userData.isTendon = true;
+      splitGroup.add(tendonMesh);
+      partsMap.__tendonMeshes.push(tendonMesh);
+
+      const anchorGeo = new THREE.SphereGeometry(tendonRadius * 1.45, 12, 12);
+      const anchorMat = new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0xd97706,
+        emissiveIntensity: 0.65,
+        roughness: 0.3,
+        metalness: 0.4,
+        clippingPlanes: [clipPlane],
+      });
+      for (const endPt of [pts[0], pts[pts.length - 1]]) {
+        const anchorMesh = new THREE.Mesh(anchorGeo, anchorMat);
+        anchorMesh.position.copy(endPt);
+        anchorMesh.userData.isTendonAnchor = true;
+        splitGroup.add(anchorMesh);
+      }
+    }
+  }
 
   const avgCenter = new THREE.Vector3();
   for (const p of parts) {
@@ -1908,6 +2166,17 @@ function loadSplitParts(splitReport, refitAfterLoad = false) {
   const finishPart = () => {
     settled += 1;
     if (settled === parts.length) {
+      if (manifest && wowFx) {
+        const sliderEl = document.getElementById('wowAssemblySlider');
+        const lblEl = document.getElementById('lblWowAssembly');
+        let pct = sliderEl ? (Number(sliderEl.value) || 0) : 0;
+        if (pct <= 0 && splitExplode) {
+          pct = 65;
+          if (sliderEl) sliderEl.value = '65';
+          if (lblEl) lblEl.textContent = '65%';
+        }
+        wowFx.setAssemblyProgress(pct / 100, manifest, partsMap);
+      }
       if (refitAfterLoad) fitCameraToMesh();
       else syncViewportBounds();
     }
@@ -1934,7 +2203,15 @@ function loadSplitParts(splitReport, refitAfterLoad = false) {
         const pc = p.center_mm || [0, 0, 0];
         const dir = new THREE.Vector3(pc[0] - avgCenter.x, pc[1] - avgCenter.y, pc[2] - avgCenter.z);
         if (dir.lengthSq() > 1e-4) dir.normalize();
-        mesh.position.copy(dir.multiplyScalar(explodeOffset));
+        mesh.userData._restPos = new THREE.Vector3(0, 0, 0);
+        mesh.userData._radialOffsetVec = dir.clone().multiplyScalar(explodeOffset);
+        if (!manifest) {
+          mesh.position.copy(mesh.userData._radialOffsetVec);
+        }
+        for (const k of [p.index, p.index != null ? String(p.index) : null, p.part_id, p.piece_id, p.filename, p.stl_filename, p.name]) {
+          if (k !== null && k !== undefined && k !== '') partsMap[k] = mesh;
+        }
+        partsMap.__partMeshes.push(mesh);
         splitGroup.add(mesh);
         finishPart();
       },
@@ -1996,6 +2273,7 @@ window.setMaterialMode = (mode) => {
   if (currentState && (currentState.active_stage || 4) >= 2) {
     loadActiveView(currentState, false);
   }
+  if (wowFx) wowFx.onViewModeChanged(mode);
 };
 
 window.setRenderPreset = (presetId) => {
@@ -2172,6 +2450,7 @@ window.updateClipAxis = (axis) => {
     if (sl) sl.value = axisMid;
     clipPlane.constant = axisMid;
   }
+  if (wowFx) wowFx.syncCtCapTransform();
 };
 
 let ctScanActive = false;
@@ -2193,6 +2472,7 @@ function stopCtScan(resetToOpen = false) {
       clipPlane.constant = maxVal + 20;
       document.getElementById('btnHalfClip')?.classList.remove('btn-active');
     }
+    if (wowFx) wowFx.syncCtCapTransform();
   }
 }
 
@@ -2211,7 +2491,8 @@ window.toggleCtScan = (forceState = null) => {
     if (!ctScanActive) return;
     const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
     lastTs = now;
-    ctScanPhase += dt * 1.15;
+    const speed = wowFx?.getSettings?.().ctScanSpeed || 1.0;
+    ctScanPhase += dt * 1.15 * speed;
     const sl = document.getElementById('clipSlider');
     if (sl) {
       const minVal = parseFloat(sl.min) ?? -120;
@@ -2222,6 +2503,7 @@ window.toggleCtScan = (forceState = null) => {
       clipPlane.constant = val;
       document.getElementById('btnHalfClip')?.classList.toggle('btn-active', val < maxVal - 0.5);
     }
+    if (wowFx) wowFx.syncCtCapTransform();
     ctScanRafId = requestAnimationFrame(tick);
   };
   ctScanRafId = requestAnimationFrame(tick);
@@ -2236,6 +2518,7 @@ window.updateClipping = (val) => {
     const maxVal = parseFloat(sl.max) || 120;
     btn.classList.toggle('btn-active', parseFloat(val) < maxVal - 0.5);
   }
+  if (wowFx) wowFx.syncCtCapTransform();
 };
 
 window.toggleHalfCutaway = () => {
@@ -2256,6 +2539,7 @@ window.toggleHalfCutaway = () => {
   if (target >= maxVal - 0.5) {
     clipPlane.constant = maxVal + Math.max(20, (maxVal - axisMid) * 0.35);
   }
+  if (wowFx) wowFx.syncCtCapTransform();
 };
 
 window.onPrimaryLoadDirChange = () => {
@@ -3759,6 +4043,7 @@ window.onCharacterChanged = (source = 'bionic') => {
   window.refreshAllMultiSelectLabels();
   notifyPromptDirectorControlsChanged('bio_pattern', pat);
   notifyPromptDirectorControlsChanged('construction_mode', mode);
+  if (wowFx) wowFx.renderNatureAtlas(pat);
   window.scheduleRebuild(false);
 };
 
@@ -3845,7 +4130,9 @@ window.onFormworkChanged = (triggerRebuild = false) => {
   if (body) body.style.display = enabled ? 'flex' : 'none';
   const mode = document.getElementById('fwMode')?.value || 'stay_in_place';
   const moldGrp = document.getElementById('fwMoldGroup');
-  if (moldGrp) moldGrp.style.display = (enabled && mode === 'removable_mold') ? 'flex' : 'none';
+  if (moldGrp) moldGrp.style.display = (enabled && (mode === 'removable_mold' || mode === 'open_top' || mode === 'modular_mold')) ? 'flex' : 'none';
+  const modGrp = document.getElementById('fwModularGroup');
+  if (modGrp) modGrp.style.display = (enabled && mode === 'modular_mold') ? 'flex' : 'none';
 
   const hintEl = document.getElementById('fwMaterialHint');
   if (hintEl && currentState) {
@@ -4076,12 +4363,15 @@ function buildSpecFromControls(skipDimensionRescale = false) {
     });
   }
 
+  spec.engine = (document.getElementById('engineSelect')?.value === 'v2') ? 'v2' : 'classic';
   spec.optimizer = spec.optimizer || {};
   spec.optimizer.method = document.getElementById('optMethod').value;
   spec.optimizer.methods_mix = window.getSelectedOptMethodsMix ? window.getSelectedOptMethodsMix() : [];
   spec.optimizer.target_safety_factor = parseFloat(document.getElementById('rngSafetyFactor')?.value) || 2.0;
   // Final-body check (option B): 'auto' = voxel FEM on the finished mesh after every rebuild.
   spec.optimizer.final_check = document.getElementById('chkFinalCheckAuto')?.checked ? 'auto' : 'off';
+  const fcSolverEl = document.getElementById('finalCheckSolverSelect');
+  if (fcSolverEl && fcSolverEl.value) spec.optimizer.final_check_solver = fcSolverEl.value;
   const rawPert = parseFloat(document.getElementById('rngPerturbStrength')?.value);
   spec.optimizer.perturbation_strength = Number.isFinite(rawPert) ? rawPert : 0.15;
   const rawDrop = parseFloat(document.getElementById('rngSpatialDropout')?.value);
@@ -4200,6 +4490,17 @@ function buildSpecFromControls(skipDimensionRescale = false) {
     parting_clearance_mm: Math.max(0, parseFloat(document.getElementById('fwPartingClearance')?.value ?? '0.25') || 0),
     use_composite_in_fem: !!document.getElementById('chkFwCompositeFem')?.checked,
     applicator_preset: document.getElementById('fwApplicatorPreset')?.value || 'custom',
+    target_mold_pieces: (() => {
+      const raw = document.getElementById('fwTargetMoldPieces')?.value;
+      const n = raw !== undefined && raw !== '' ? parseInt(raw, 10) : NaN;
+      return Number.isFinite(n) && n >= 2 ? n : null;
+    })(),
+    mold_draft_deg: Math.max(0, parseFloat(document.getElementById('fwMoldDraftDeg')?.value ?? '1.5') || 0),
+    modular_collar_taper_deg: Math.max(2, parseFloat(document.getElementById('fwCollarTaperDeg')?.value ?? '6.0') || 6.0),
+    modular_core_plugs: document.getElementById('chkFwModularCorePlugs') ? !!document.getElementById('chkFwModularCorePlugs').checked : true,
+    modular_collar: document.getElementById('chkFwModularCollar') ? !!document.getElementById('chkFwModularCollar').checked : true,
+    modular_locks: document.getElementById('chkFwModularLocks') ? !!document.getElementById('chkFwModularLocks').checked : true,
+    modular_tongue: document.getElementById('chkFwModularTongue') ? !!document.getElementById('chkFwModularTongue').checked : true,
   };
   if (typeof manufacturingCtrl !== 'undefined' && manufacturingCtrl) {
     manufacturingCtrl.applyToSpec(spec);
@@ -4406,15 +4707,37 @@ function syncRealityCalibrationStatus(data, spec) {
 function renderZonesList(spec) {
   const zList = document.getElementById('zonesList');
   if (!zList || !spec) return;
-  const zoneRows = (spec.zones || []).map(z => {
-    const badgeColor = z.role === 'anchor' ? '#10b981' : (z.role === 'ground_contact' ? '#06b6d4' : (z.role === 'load' ? '#f59e0b' : (z.role === 'room_cavity' ? '#3b82f6' : (z.role === 'solid_body' ? '#14b8a6' : (z.role === 'opening' ? '#a78bfa' : '#ef4444')))));
+  const zoneRows = (spec.zones || []).map((z, idx) => {
+    const badgeColor = z.role === 'anchor' ? '#10b981' : (z.role === 'ground_contact' ? '#06b6d4' : (z.role === 'load' ? '#f59e0b' : (z.role === 'room_cavity' ? '#3b82f6' : (z.role === 'solid_body' ? '#14b8a6' : (z.role === 'opening' ? '#a78bfa' : (z.role === 'membrane' ? '#38bdf8' : '#ef4444'))))));
     const centerStr = (z.center || []).map(v => Math.round(v * 10) / 10).join(', ');
+    const isEditing = _editingZoneIdx === idx;
+    const editorHtml = isEditing
+      ? `<div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:3px; margin-top:4px;">
+          <input type="number" step="1" id="editZoneX_${idx}" value="${Number(z.center?.[0] ?? 0)}" title="X mm" />
+          <input type="number" step="1" id="editZoneY_${idx}" value="${Number(z.center?.[1] ?? 0)}" title="Y mm" />
+          <input type="number" step="1" id="editZoneZ_${idx}" value="${Number(z.center?.[2] ?? 0)}" title="Z mm" />
+          <input type="number" step="0.5" min="1" id="editZoneR_${idx}" value="${Number(z.radius ?? 8)}" title="Promień mm" />
+          <input type="number" step="0.5" min="1" id="editZoneH_${idx}" value="${Number(z.height ?? 10)}" title="Wysokość mm" />
+          <select id="editZoneRole_${idx}" title="Rola">
+            ${['anchor','ground_contact','load','keep_out','solid_body','membrane'].map(r => `<option value="${r}" ${z.role === r ? 'selected' : ''}>${r}</option>`).join('')}
+          </select>
+        </div>
+        <div style="display:flex; gap:4px; margin-top:4px;">
+          <button type="button" class="btn btn-primary btn-sm" onclick="applyEditedZone(${idx})">✓ Zastosuj</button>
+          <button type="button" class="btn btn-sm" onclick="cancelEditZone()">Anuluj</button>
+        </div>`
+      : '';
     return `<div class="zone-row" style="border-left:3px solid ${badgeColor};">
       <div class="zone-row-head">
         <span>${escapeHtml(z.name)}</span>
-        <span style="font-size:0.65rem; color:var(--muted);">${escapeHtml((z.role || '').toUpperCase())}</span>
+        <span style="display:flex; align-items:center; gap:3px;">
+          <span style="font-size:0.65rem; color:var(--muted);">${escapeHtml((z.role || '').toUpperCase())}</span>
+          <button type="button" class="btn btn-sm" style="padding:1px 4px; font-size:0.65rem;" onclick="startEditZone(${idx})" title="Edytuj">✏️</button>
+          <button type="button" class="btn btn-sm" style="padding:1px 4px; font-size:0.65rem;" onclick="deleteZoneByIndex(${idx})" title="Usuń">🗑️</button>
+        </span>
       </div>
       <div class="zone-row-meta">[${centerStr}] • r=${Math.round((z.radius || 0) * 10) / 10} mm</div>
+      ${editorHtml}
     </div>`;
   });
   const strokes = spec.strokes || [];
@@ -4580,29 +4903,7 @@ function renderCoreEfficiencyUI(solverMeta) {
   }
 }
 
-function applyStateToUI(data, refitCamera = false) {
-  currentState = data;
-  userEditedDims = false;
-  userEditedMaterial = false;
-  window.hasPendingParamChanges = false;
-  if (typeof window.updateRebuildModeUI === 'function') window.updateRebuildModeUI();
-  if (data.state_version !== undefined) lastSeenStateVersion = data.state_version;
-  const spec = data.spec;
-  const b = spec.bionic || {};
-  const loads = spec.loads || {};
-  const opt = spec.optimizer || {};
-  const pr = data.print_report || {};
-  const sm = data.solver_meta || {};
-
-  const matSel = document.getElementById('materialSelect');
-  if (data.materials) {
-    populatePrimaryMaterialSelect(data.materials, spec.material || 'pla');
-  } else {
-    matSel.value = spec.material || 'pla';
-  }
-  if (data.materials && data.materials[matSel.value]) updateMaterialSpecBar(data.materials[matSel.value]);
-
-function syncQuickProviderSelect() {
+window.syncQuickProviderSelect = function syncQuickProviderSelect() {
   const mainProv = document.getElementById('aiProviderSelect');
   const wizProv = document.getElementById('wizStep1ProviderSelect');
   if (!mainProv || !wizProv) return;
@@ -4618,7 +4919,7 @@ function syncQuickProviderSelect() {
     });
   }
   if (mainProv.value) wizProv.value = mainProv.value;
-}
+};
 
 window.refreshAiProvidersUI = (aiStatus) => {
   if (!aiStatus) return;
@@ -4650,9 +4951,31 @@ window.refreshAiProvidersUI = (aiStatus) => {
     }
     window.onProviderChange();
   }
-  syncQuickProviderSelect();
+  if (typeof window.syncQuickProviderSelect === 'function') window.syncQuickProviderSelect();
   syncCriticSelectFromStatus(aiStatus);
 };
+
+function applyStateToUI(data, refitCamera = false) {
+  currentState = data;
+  userEditedDims = false;
+  userEditedMaterial = false;
+  window.hasPendingParamChanges = false;
+  if (typeof window.updateRebuildModeUI === 'function') window.updateRebuildModeUI();
+  if (data.state_version !== undefined) lastSeenStateVersion = data.state_version;
+  const spec = data.spec;
+  const b = spec.bionic || {};
+  const loads = spec.loads || {};
+  const opt = spec.optimizer || {};
+  const pr = data.print_report || {};
+  const sm = data.solver_meta || {};
+
+  const matSel = document.getElementById('materialSelect');
+  if (data.materials) {
+    populatePrimaryMaterialSelect(data.materials, spec.material || 'pla');
+  } else {
+    matSel.value = spec.material || 'pla';
+  }
+  if (data.materials && data.materials[matSel.value]) updateMaterialSpecBar(data.materials[matSel.value]);
 
   if (data.ai_status) {
     window.refreshAiProvidersUI(data.ai_status);
@@ -4691,6 +5014,13 @@ window.refreshAiProvidersUI = (aiStatus) => {
       prompt: promptEl ? promptEl.value || '' : '',
       archetype: spec.bionic?.archetype || '',
     });
+  }
+  if (wowFx) {
+    const wowScope = spec?.bionic?.design_scope
+      || (typeof manufacturingCtrl !== 'undefined' && manufacturingCtrl ? manufacturingCtrl.getDesignScope() : 'conceptual');
+    wowFx.applyWorldIdentity(wowScope, { userTriggered: false });
+    wowFx.renderNatureAtlas(spec?.bionic?.bio_pattern || '');
+    wowFx.updateCompareCurtainOverlay();
   }
 
   window.syncBackendActivity(data);
@@ -4792,9 +5122,15 @@ window.refreshAiProvidersUI = (aiStatus) => {
     pldWrap.style.display = (pldSel.value === 'custom') ? 'flex' : 'none';
   }
 
+  const engineVal = (spec.engine === 'v2') ? 'v2' : 'classic';
+  const engineEl = document.getElementById('engineSelect');
+  if (engineEl) engineEl.value = engineVal;
+  syncEngineSwitchUI(engineVal);
   document.getElementById('optMethod').value = opt.method || 'simp';
   const fcAutoEl = document.getElementById('chkFinalCheckAuto');
   if (fcAutoEl) fcAutoEl.checked = (opt.final_check === 'auto');
+  const fcSolverEl = document.getElementById('finalCheckSolverSelect');
+  if (fcSolverEl) fcSolverEl.value = opt.final_check_solver || 'auto';
   const targetSf = opt.target_safety_factor ?? 2.0;
   const rngSf = document.getElementById('rngSafetyFactor');
   if (rngSf) rngSf.value = targetSf;
@@ -4948,6 +5284,14 @@ window.refreshAiProvidersUI = (aiStatus) => {
       .join('');
     reinfSel.value = data.reinforcements[curReinf] ? curReinf : 'none';
   }
+  const coatMatSel = document.getElementById('coatMaterialSelect');
+  if (coatMatSel && data.coating_materials) {
+    const curCoatMat = (b.coating && b.coating.material) || coatMatSel.value || 'cu_acid_electroplated';
+    coatMatSel.innerHTML = Object.values(data.coating_materials)
+      .map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`)
+      .join('');
+    coatMatSel.value = data.coating_materials[curCoatMat] ? curCoatMat : 'cu_acid_electroplated';
+  }
   const fw = b.formwork || {};
   const chkFw = document.getElementById('chkFormworkEnabled');
   if (chkFw) chkFw.checked = !!fw.enabled;
@@ -4973,6 +5317,13 @@ window.refreshAiProvidersUI = (aiStatus) => {
   if (document.getElementById('fwMoldStyle')) document.getElementById('fwMoldStyle').value = fw.mold_style || 'contoured';
   if (document.getElementById('fwMoldWallMm')) document.getElementById('fwMoldWallMm').value = fw.mold_wall_mm ?? 8;
   if (document.getElementById('fwPartingClearance')) document.getElementById('fwPartingClearance').value = fw.parting_clearance_mm ?? 0.25;
+  if (document.getElementById('fwTargetMoldPieces')) document.getElementById('fwTargetMoldPieces').value = fw.target_mold_pieces ?? '';
+  if (document.getElementById('fwMoldDraftDeg')) document.getElementById('fwMoldDraftDeg').value = fw.mold_draft_deg ?? 1.5;
+  if (document.getElementById('fwCollarTaperDeg')) document.getElementById('fwCollarTaperDeg').value = fw.modular_collar_taper_deg ?? 6.0;
+  if (document.getElementById('chkFwModularCorePlugs')) document.getElementById('chkFwModularCorePlugs').checked = fw.modular_core_plugs !== false;
+  if (document.getElementById('chkFwModularCollar')) document.getElementById('chkFwModularCollar').checked = fw.modular_collar !== false;
+  if (document.getElementById('chkFwModularLocks')) document.getElementById('chkFwModularLocks').checked = fw.modular_locks !== false;
+  if (document.getElementById('chkFwModularTongue')) document.getElementById('chkFwModularTongue').checked = fw.modular_tongue !== false;
   if (typeof window.onFormworkChanged === 'function') window.onFormworkChanged(false);
 
   document.getElementById('bboxInfo').innerText =
@@ -4995,8 +5346,11 @@ window.refreshAiProvidersUI = (aiStatus) => {
     `<strong>🧬 ${escapeHtml(spec.project_name)}</strong> (${escapeHtml(sm.material_name || spec.material)}, ${escapeHtml(gVal)}g)<br/>` +
     `${escapeHtml(spec.ai_reasoning || spec.description)}<br/><span style="color:var(--highlight-blue);">${escapeHtml(stageDesc)}</span>`;
 
+  renderEngineFallbackBadges(sm);
   const sfVal = sm.safety_factor;
   const sfUnreliable = Boolean(sm.coarse_sf_unreliable) && sm.sf_source !== 'final_body';
+  const fcBox = document.getElementById('finalCheckBox');
+  if (fcBox) fcBox.classList.toggle('fc-creator-alert', Boolean(sm.coarse_sf_unreliable));
   const sfBadge = document.getElementById('safetyBadge');
   if (sfBadge) {
     if (sfUnreliable) {
@@ -5673,7 +6027,7 @@ window.onProviderChange = () => {
       btnRefine.textContent = '🔧 Zmień Obecny';
     }
   }
-  syncQuickProviderSelect();
+  if (typeof window.syncQuickProviderSelect === 'function') window.syncQuickProviderSelect();
   if (typeof promptDirector !== 'undefined' && promptDirector && typeof promptDirector.refreshWizardMeta === 'function') {
     promptDirector.refreshWizardMeta();
   }
@@ -6158,7 +6512,7 @@ function showAgToast(message, variant = 'ok', durationMs = 5000) {
     clearTimeout(agToastTimer);
     agToastTimer = null;
   }
-  el.className = `ag-toast${variant === 'warn' ? ' ag-toast-warn' : ''}`;
+  el.className = `ag-toast${variant === 'warn' ? ' ag-toast-warn' : (variant === 'err' ? ' ag-toast-err' : '')}`;
   el.textContent = message;
   void el.offsetWidth;
   el.classList.add('show');
@@ -7088,8 +7442,75 @@ function renderFinalCheck(sm) {
   const eModeInfo = (fc.e_mode && fc.e_mode.applied && fc.e_mode.applied !== 'short')
     ? `<div class="fc-muted">E (${escapeHtml(fc.e_mode.applied)}): ${escapeHtml(fc.e_mode.E_used_mpa)} MPa</div>`
     : '';
+  let coatingInfo = '';
+  if (fc.coating && typeof fc.coating === 'object') {
+    const ct = fc.coating;
+    const outPct = Number(ct.wrinkling_points_out_of_range_pct ?? 0);
+    const wrinkText = ct.wrinkling_sf !== undefined && ct.wrinkling_sf !== null
+      ? ` • ${isEn ? 'wrinkling' : 'pofałdowanie'} ${f2(ct.wrinkling_sf)}` +
+        (outPct > 0
+          ? ` (${isEn ? 'in range' : 'w zakresie'}: ${f2(ct.wrinkling_sf_in_range)}, ${outPct.toFixed(0)}% ${isEn ? 'out of Allen range' : 'poza zakresem Allena'})`
+          : '')
+      : '';
+    const coatMassG = Number(ct.coating_mass_g);
+    const totalMassNote = (fc.scale && fc.scale.real_scale && Number.isFinite(Number(fc.real_mass_kg)) && Number.isFinite(coatMassG))
+      ? ` • ${isEn ? 'total mass' : 'masa całkowita'}: ${(Number(fc.real_mass_kg) + coatMassG / 1000).toFixed(2)} kg`
+      : (Number.isFinite(coatMassG) ? ` • ${coatMassG.toFixed(1)} g` : '');
+    const coatWarn = Array.isArray(ct.warnings) && ct.warnings.length
+      ? `<div class="fc-muted">⚠️ ${escapeHtml(ct.warnings.join(' | '))}</div>`
+      : '';
+    coatingInfo =
+      `<div class="fc-muted">${isEn ? 'Coating' : 'Powłoka'}: SF <strong>${f2(ct.sf_coating)}</strong>` +
+      (ct.tau_interface_max_mpa != null ? ` • τ<sub>max</sub> ${Number(ct.tau_interface_max_mpa).toFixed(2)} MPa` : '') +
+      (ct.delamination_ok === false ? ' ❌ delamination' : (ct.delamination_ok === true ? ' ✅' : '')) +
+      wrinkText + totalMassNote + `</div>` + coatWarn;
+  }
+  const vmRefNote = fc.strength_criterion === 'tsai_wu' ? ' <span class="fc-muted">(ref.)</span>' : '';
+  let orthotropicInfo = '';
+  if (fc.orthotropic && typeof fc.orthotropic === 'object') {
+    const ort = fc.orthotropic;
+    if (ort.error) {
+      orthotropicInfo = `<div class="fc-muted">⚠️ ${isEn ? 'Orthotropic' : 'Ortotropia'}: ${escapeHtml(ort.error)}</div>`;
+    } else {
+      const delamRisk = ort.delamination_risk_pct !== undefined && ort.delamination_risk_pct !== null
+        ? ` • ${isEn ? 'delamination risk' : 'ryzyko delaminacji'} ${Number(ort.delamination_risk_pct).toFixed(1)}%`
+        : '';
+      const ortIcon = ort.ok === false ? '❌' : (ort.ok === true ? '✅' : 'ℹ️');
+      orthotropicInfo =
+        `<div class="fc-muted">${ortIcon} Tsai-Wu: <strong>${f2(ort.sf_tsai_wu_p98)}</strong> / ${target.toFixed(1)}×` +
+        (ort.sf_tsai_wu_max_excl != null ? ` (min ${f2(ort.sf_tsai_wu_max_excl)})` : '') +
+        `${delamRisk}</div>`;
+    }
+  }
+  let bucklingInfo = '';
+  if (fc.buckling && typeof fc.buckling === 'object') {
+    const bk = fc.buckling;
+    const bkTarget = Number(bk.target ?? target);
+    const bkIcon = bk.ok === true ? '✅' : (bk.ok === false ? '❌' : '⚠️');
+    const lamStr = bk.lambda_crit !== undefined && bk.lambda_crit !== null && Number.isFinite(Number(bk.lambda_crit))
+      ? f2(bk.lambda_crit)
+      : (isEn ? 'inconclusive' : 'nierozstrzygnięte');
+    const bkWarn = bk.error || bk.warning ? ` (${escapeHtml(bk.error || bk.warning)})` : '';
+    bucklingInfo =
+      `<div class="fc-muted">${bkIcon} ${isEn ? 'Buckling' : 'Wyboczenie'} λ<sub>crit</sub>: ` +
+      `<strong>${lamStr}</strong> / ${bkTarget.toFixed(1)}×${bkWarn}</div>`;
+  }
+  let fatigueInfo = '';
+  if (fc.fatigue && typeof fc.fatigue === 'object') {
+    const ft = fc.fatigue;
+    const ftSf = ft.sf_goodman_p98 ?? fc.fatigue_sf_p98;
+    const ftTarget = Number(ft.target ?? target);
+    const ftIcon = ft.ok === true ? '✅' : (ft.ok === false ? '❌' : 'ℹ️');
+    const cyc = Number(ft.n_cycles);
+    const cycStr = Number.isFinite(cyc) && cyc > 0
+      ? (cyc >= 1e6 ? `${(cyc / 1e6).toFixed(0)}M` : (cyc >= 1e3 ? `${(cyc / 1e3).toFixed(0)}k` : String(cyc)))
+      : '';
+    fatigueInfo =
+      `<div class="fc-muted">${ftIcon} ${isEn ? 'Fatigue' : 'Zmęczenie'}${cycStr ? ` (${cycStr})` : ''}: ` +
+      `SF <strong>${f2(ftSf)}</strong> / ${ftTarget.toFixed(1)}×</div>`;
+  }
   box.innerHTML =
-    `<div class="fc-main">${ok ? '✅' : '❌'} ${L.title}: <strong>${f2(fc.sf_p98)}</strong> / ${target.toFixed(1)}× ` +
+    `<div class="fc-main">${ok ? '✅' : '❌'} ${L.title}: <strong>${f2(fc.sf_p98)}</strong>${vmRefNote} / ${target.toFixed(1)}× ` +
     `<span class="fc-muted">(${L.est} ${f2(coarse)})</span></div>` +
     `<div>${L.worst}: <strong>${f2(fc.sf_max_excl)}</strong> ${L.at} [${escapeHtml(hs)}] mm</div>` +
     `<div>${L.path}: <strong>${fc.load_path_ok ? L.ok : L.broken}</strong>` +
@@ -7098,6 +7519,10 @@ function renderFinalCheck(sm) {
     climateInfo +
     supportDofsInfo +
     eModeInfo +
+    coatingInfo +
+    orthotropicInfo +
+    bucklingInfo +
+    fatigueInfo +
     (Array.isArray(fc.not_modelled) && fc.not_modelled.length ? `<div>⚠️ ${isEn ? 'not modelled' : 'nie uwzględniono'}: ${escapeHtml(fc.not_modelled.join(', '))}</div>` : '') +
     (fc.support_warning ? `<div>⚠️ ${escapeHtml(fc.support_warning)}</div>` : '') +
     (fc.warning ? `<div>⚠️ ${escapeHtml(fc.warning)}</div>` : '') +
@@ -7108,6 +7533,680 @@ function renderFinalCheck(sm) {
     `<div class="fc-muted">h ${escapeHtml(fc.h_mm)} mm • ${escapeHtml(fc.elements)} el. • ${escapeHtml(fc.time_s)} s` +
     (sm.sf_source === 'final_body' ? ` • ${L.src}` : '') + `</div>`;
 }
+
+// D10 contract: ok=False always takes precedence; ok=None is 'unassessed' (grey/yellow, NEVER green).
+// Warning codes must be read from checks.windows_reliability.code, never parsed from warning text.
+window.classifyCoatingAuditStatus = function classifyCoatingAuditStatus(audit) {
+  const isEn = window.currentLang === 'en';
+  const relCode = audit?.checks?.windows_reliability?.code || null;
+  if (!audit || typeof audit !== 'object') {
+    return { level: 'unassessed', label: isEn ? 'Not assessed' : 'Nieocenione', color: 'var(--warn-text, #f59e0b)', code: null };
+  }
+  if (audit.ok === false) {
+    return { level: 'bad', label: isEn ? 'Failed' : 'Niezgodny', color: 'var(--bad-text, #ef4444)', code: relCode };
+  }
+  if (audit.ok === null || audit.ok === undefined) {
+    return {
+      level: 'unassessed',
+      label: relCode === 'WINDOWS_OFF_AXIS'
+        ? (isEn ? 'Not assessed (off-axis)' : 'Nieocenione (ukośne ścianki)')
+        : (isEn ? 'Not assessed' : 'Nieocenione'),
+      color: 'var(--warn-text, #f59e0b)',
+      code: relCode,
+    };
+  }
+  if (audit.resolution_ok === false) {
+    return { level: 'warn', label: isEn ? 'Passed (coarse grid)' : 'OK (zgrubna siatka)', color: 'var(--warn-text, #f59e0b)', code: relCode };
+  }
+  return { level: 'ok', label: isEn ? 'Passed' : 'Zgodny', color: 'var(--ok-text, #10b981)', code: relCode };
+};
+
+// Automatic per-release NEW badges: synced from /api/health (major.minor match keeps 1.4.0 badges on 1.4.x).
+window.BIOTOP_CURRENT_FEATURE_RELEASE = '1.5.1';
+window.syncNewFeatureBadges = function syncNewFeatureBadges(releaseTag = window.BIOTOP_CURRENT_FEATURE_RELEASE) {
+  const isEn = window.currentLang === 'en';
+  const activeTag = String(releaseTag || '').trim();
+  const activeMinor = activeTag.split('.').slice(0, 2).join('.');
+  document.querySelectorAll('[data-new-in]').forEach((el) => {
+    el.querySelectorAll('.new-feature-badge[data-auto-badge="1"]').forEach((b) => b.remove());
+    const itemTag = String(el.getAttribute('data-new-in') || '').trim();
+    const itemMinor = itemTag.split('.').slice(0, 2).join('.');
+    if (activeTag && (itemTag === activeTag || (activeMinor && itemMinor === activeMinor))) {
+      const badge = document.createElement('span');
+      badge.className = 'new-feature-badge';
+      badge.setAttribute('data-auto-badge', '1');
+      badge.title = isEn ? `New in v${itemTag}` : `Nowość w wersji ${itemTag}`;
+      badge.textContent = isEn ? '✨ NEW' : '✨ NOWOŚĆ';
+      el.appendChild(badge);
+    }
+  });
+};
+
+let _lastCoatingAuditPayload = null;
+let _lastDeformationField = null;
+let _breathingActive = false;
+
+window.onCoatingProcessChanged = function onCoatingProcessChanged() {
+  const proc = document.getElementById('coatProcessSelect')?.value || 'electroplating';
+  const dipWrap = document.getElementById('coatDipModeWrap');
+  if (dipWrap) dipWrap.style.display = proc === 'dip_coating' ? 'block' : 'none';
+};
+
+window.runCoatingAuditFromUI = async function runCoatingAuditFromUI() {
+  const box = document.getElementById('coatingAuditResult');
+  const proc = document.getElementById('coatProcessSelect')?.value || 'electroplating';
+  const matId = document.getElementById('coatMaterialSelect')?.value || 'cu_acid_electroplated';
+  const tNom = Math.max(0.005, parseFloat(document.getElementById('coatThicknessMm')?.value) || 0.05);
+  const dipMode = document.getElementById('coatDipModeSelect')?.value || 'dip_strut_coat';
+  const params = { material: matId, t_nom_mm: tNom };
+  if (proc === 'dip_coating') params.dip_mode = dipMode;
+  if (box) { box.style.display = 'block'; box.innerHTML = '⏳ Audyt powłoki w toku...'; }
+  try {
+    const resp = await apiFetch('/api/coating/audit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ process: proc, params }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    _lastCoatingAuditPayload = data;
+    const st = window.classifyCoatingAuditStatus(data);
+    const warns = Array.isArray(data.warnings) && data.warnings.length
+      ? `<div style="color:var(--warn-text, #f59e0b); margin-top:4px;">⚠️ ${escapeHtml(data.warnings.slice(0, 3).join(' | '))}</div>`
+      : '';
+    const mapBtns = [];
+    if (data.maps?.vertex?.coating_thickness_ratio) {
+      mapBtns.push('<button type="button" class="btn btn-sm" onclick="applyLastCoatingMap(\'coating_thickness\')">🗺️ Grubość Faradaya</button>');
+    }
+    if (data.maps?.vertex?.spray_visibility_ratio) {
+      mapBtns.push('<button type="button" class="btn btn-sm" onclick="applyLastCoatingMap(\'spray_visibility\')">🎯 Cień natrysku</button>');
+    }
+    if (data.maps?.vertex?.r_min_mm) {
+      mapBtns.push('<button type="button" class="btn btn-sm" onclick="applyLastCoatingMap(\'r_min\')">📐 Mapa R_min</button>');
+    }
+    if (box) {
+      box.style.display = 'block';
+      box.innerHTML =
+        `<div style="font-weight:700; color:${st.color};">${escapeHtml(st.label)}` +
+        (st.code ? ` <code>${escapeHtml(st.code)}</code>` : '') +
+        ` • ${escapeHtml(String(data.time_s ?? '-'))} s</div>` +
+        warns +
+        (mapBtns.length ? `<div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:6px;">${mapBtns.join('')}</div>` : '');
+    }
+  } catch (err) {
+    if (box) { box.style.display = 'block'; box.innerHTML = `❌ ${escapeHtml(err.message || String(err))}`; }
+  }
+};
+
+window.applyLastCoatingMap = function applyLastCoatingMap(mode) {
+  if (!_lastCoatingAuditPayload || !wowFx || !mainMesh) return;
+  const vmap = _lastCoatingAuditPayload.maps?.vertex || {};
+  const enc = mode === 'spray_visibility' ? vmap.spray_visibility_ratio
+    : (mode === 'r_min' ? vmap.r_min_mm : vmap.coating_thickness_ratio);
+  const arr = wowFx.decodeFloat32B64(enc);
+  if (arr) wowFx.applyVertexScalarMap(mainMesh, arr, mode);
+};
+
+window.applyCoatingModifierFromUI = async function applyCoatingModifierFromUI(modifier) {
+  const box = document.getElementById('coatingAuditResult');
+  if (box) { box.style.display = 'block'; box.innerHTML = `⏳ Stosuję ${escapeHtml(modifier)}...`; }
+  try {
+    const resp = await apiFetch('/api/coating/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modifier, params: {} }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    const bodyWarn = (data.bodies_after !== undefined && data.bodies_before !== undefined && data.bodies_after !== data.bodies_before)
+      ? `<div style="color:var(--bad-text, #ef4444); margin-top:4px;">⚠️ Uwaga: liczba brył zmieniła się z ${data.bodies_before} na ${data.bodies_after}!</div>`
+      : '';
+    if (box) {
+      box.innerHTML = `<div>✅ Zastosowano <strong>${escapeHtml(modifier)}</strong></div>${bodyWarn}` +
+        (data.warning ? `<div style="color:var(--warn-text, #f59e0b);">⚠️ ${escapeHtml(data.warning)}</div>` : '');
+    }
+    if (typeof loadActiveView === 'function') await loadActiveView(true);
+  } catch (err) {
+    if (box) { box.style.display = 'block'; box.innerHTML = `❌ ${escapeHtml(err.message || String(err))}`; }
+  }
+};
+
+function getFinalCheckExtraOptions() {
+  const opts = {};
+  const printAxis = document.getElementById('selFcPrintAxis')?.value || '';
+  if (printAxis) opts.orthotropic_print_axis = printAxis;
+  if (document.getElementById('chkFcBuckling')?.checked) opts.buckling_modes = 3;
+  const fatVal = document.getElementById('selFcFatigue')?.value || '';
+  if (fatVal && Number.isFinite(Number(fatVal)) && Number(fatVal) > 0) {
+    opts.fatigue_cycles = Number(fatVal);
+  }
+  return opts;
+}
+
+window.runFinalCheckWithCoatingAndDeformation = async function runFinalCheckWithCoatingAndDeformation() {
+  const box = document.getElementById('coatingAuditResult');
+  const proc = document.getElementById('coatProcessSelect')?.value || 'electroplating';
+  const matId = document.getElementById('coatMaterialSelect')?.value || 'cu_acid_electroplated';
+  const tNom = Math.max(0.005, parseFloat(document.getElementById('coatThicknessMm')?.value) || 0.05);
+  if (box) { box.style.display = 'block'; box.innerHTML = '⏳ MES z powłoką + pole deformacji...'; }
+  try {
+    const resp = await apiFetch('/api/final_check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        coating: { material_id: matId, process: proc, t_nom_mm: tNom },
+        export_deformation_field: true,
+        ...getFinalCheckExtraOptions(),
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    const fc = data.final_check || {};
+    _lastDeformationField = fc.deformation_field || null;
+    if (data.state && typeof applyStateToUI === 'function') applyStateToUI(data.state);
+    if (box) {
+      box.style.display = 'block';
+      box.innerHTML = `<div>✅ MES powłoki gotowy • SF powłoki: <strong>${fc.coating?.sf_coating ?? '-'}</strong></div>` +
+        (_lastDeformationField ? '<button type="button" class="btn btn-sm" style="margin-top:6px;" onclick="toggleBreathingDeformation()">🫁 Pokaż/Ukryj Oddychającą Konstrukcję</button>' : '');
+    }
+  } catch (err) {
+    if (box) { box.style.display = 'block'; box.innerHTML = `❌ ${escapeHtml(err.message || String(err))}`; }
+  }
+};
+
+window.toggleBreathingDeformation = function toggleBreathingDeformation() {
+  if (!wowFx || !mainMesh) return;
+  _breathingActive = !_breathingActive;
+  if (!_breathingActive || !_lastDeformationField) {
+    _breathingActive = false;
+    wowFx.setBreathingDeformation(mainMesh, null, { enabled: false });
+    return;
+  }
+  wowFx.setBreathingDeformation(mainMesh, _lastDeformationField, { mode: 'static', scale: 25, enabled: true });
+};
+
+let _fetchStateInFlight = null;
+let _fetchStateQueued = false;
+async function fetchState(refitCamera = false, opts = {}) {
+  const force = Boolean(opts && opts.force);
+  if (!force && isBusyAction) return null;
+  if (_fetchStateInFlight) {
+    _fetchStateQueued = true;
+    return _fetchStateInFlight;
+  }
+  _fetchStateInFlight = (async () => {
+    try {
+      const stRes = await apiFetch('/api/state');
+      if (!stRes.ok) return null;
+      const stData = await stRes.json();
+      if (!force && isBusyAction) return stData;
+      const sameProject = currentState?.spec?.project_name === stData.spec?.project_name;
+      if (
+        !force &&
+        window.hasPendingParamChanges &&
+        !window.autoRebuildEnabled &&
+        sameProject &&
+        !stData.active_operation &&
+        stData.active_stage === currentState?.active_stage
+      ) {
+        if (stData.state_version !== undefined) lastSeenStateVersion = stData.state_version;
+        return stData;
+      }
+      applyStateToUI(stData, Boolean(refitCamera) || !sameProject);
+      return stData;
+    } catch (_e) {
+      return null;
+    } finally {
+      _fetchStateInFlight = null;
+      if (_fetchStateQueued) {
+        _fetchStateQueued = false;
+        setTimeout(() => {
+          if (!isBusyAction) fetchState(false);
+        }, 120);
+      }
+    }
+  })();
+  return _fetchStateInFlight;
+}
+window.fetchState = fetchState;
+
+let _sseSource = null;
+function startSseVersionStream() {
+  if (typeof EventSource === 'undefined' || _sseSource) return;
+  try {
+    _sseSource = new EventSource('/api/events');
+    _sseSource.addEventListener('version', (ev) => {
+      try {
+        const msg = JSON.parse(ev.data || '{}');
+        const seenVer = lastSeenStateVersion ?? currentState?.state_version ?? 0;
+        if (typeof msg.state_version === 'number' && msg.state_version > seenVer) {
+          fetchState(false);
+        }
+      } catch (_e) {}
+    });
+    _sseSource.onerror = () => {
+      try { _sseSource?.close(); } catch (_e) {}
+      _sseSource = null;
+    };
+  } catch (_e) {
+    _sseSource = null;
+  }
+}
+
+// --- Editable zones & Click-on-Mesh raycaster (Tor A2) ---
+let _editingZoneIdx = -1;
+let _clickOnMeshActive = false;
+
+window.startEditZone = function startEditZone(idx) {
+  _editingZoneIdx = idx;
+  if (currentState?.spec) renderZonesList(currentState.spec);
+};
+window.cancelEditZone = function cancelEditZone() {
+  _editingZoneIdx = -1;
+  if (currentState?.spec) renderZonesList(currentState.spec);
+};
+window.applyEditedZone = function applyEditedZone(idx) {
+  if (!currentState?.spec?.zones?.[idx]) return;
+  const z = currentState.spec.zones[idx];
+  z.center = [
+    parseFloat(document.getElementById(`editZoneX_${idx}`)?.value) || 0,
+    parseFloat(document.getElementById(`editZoneY_${idx}`)?.value) || 0,
+    parseFloat(document.getElementById(`editZoneZ_${idx}`)?.value) || 0,
+  ];
+  z.radius = Math.max(1, parseFloat(document.getElementById(`editZoneR_${idx}`)?.value) || z.radius || 8);
+  z.height = Math.max(1, parseFloat(document.getElementById(`editZoneH_${idx}`)?.value) || z.height || 10);
+  const roleSel = document.getElementById(`editZoneRole_${idx}`)?.value;
+  if (roleSel) z.role = roleSel;
+  _editingZoneIdx = -1;
+  renderZonesList(currentState.spec);
+  if (typeof window.scheduleRebuild === 'function') window.scheduleRebuild(false);
+};
+window.deleteZoneByIndex = function deleteZoneByIndex(idx) {
+  if (!currentState?.spec?.zones) return;
+  currentState.spec.zones.splice(idx, 1);
+  _editingZoneIdx = -1;
+  renderZonesList(currentState.spec);
+  if (typeof window.scheduleRebuild === 'function') window.scheduleRebuild(false);
+};
+window.addNewZoneInline = function addNewZoneInline() {
+  if (!currentState?.spec) return;
+  if (!Array.isArray(currentState.spec.zones)) currentState.spec.zones = [];
+  const role = document.getElementById('clickOnMeshRoleSelect')?.value || 'anchor';
+  const n = currentState.spec.zones.length + 1;
+  currentState.spec.zones.push({
+    name: `${role}_${n}`,
+    role,
+    shape: 'cylinder',
+    center: [0, 0, 0],
+    radius: 8,
+    hole_radius: 0,
+    height: 10,
+    axis: 'z',
+    force_vector: role === 'load' ? [0, 0, -250] : [0, 0, 0],
+  });
+  _editingZoneIdx = currentState.spec.zones.length - 1;
+  renderZonesList(currentState.spec);
+};
+window.toggleClickOnMeshMode = function toggleClickOnMeshMode() {
+  _clickOnMeshActive = !_clickOnMeshActive;
+  const btn = document.getElementById('btnClickOnMeshZone');
+  if (btn) btn.classList.toggle('btn-active', _clickOnMeshActive);
+};
+function handleClickOnMeshHit(pt, normalInfo = null) {
+  const role = document.getElementById('clickOnMeshRoleSelect')?.value || 'anchor';
+  const axis = (normalInfo && normalInfo.axis) ? normalInfo.axis : 'z';
+  const nVec = (normalInfo && Array.isArray(normalInfo.normal)) ? normalInfo.normal : [0, 0, 1];
+  if (role === 'custom_cut') {
+    const axEl = document.getElementById('customCutAxisSelect');
+    const offEl = document.getElementById('inpCustomCutOffsetMm');
+    const axIdx = axis === 'x' ? 0 : (axis === 'y' ? 1 : 2);
+    if (axEl) axEl.value = axis;
+    if (offEl) offEl.value = String(pt[axIdx]);
+    _clickOnMeshActive = false;
+    document.getElementById('btnClickOnMeshZone')?.classList.remove('btn-active');
+    return;
+  }
+  if (!currentState?.spec) return;
+  if (!Array.isArray(currentState.spec.zones)) currentState.spec.zones = [];
+  const n = currentState.spec.zones.length + 1;
+  // Orient load force inward along negative surface normal when clicking a face
+  const forceVec = role === 'load'
+    ? [Math.round(-nVec[0] * 250), Math.round(-nVec[1] * 250), Math.round(-nVec[2] * 250)]
+    : [0, 0, 0];
+  currentState.spec.zones.push({
+    name: `${role}_${n}`,
+    role,
+    shape: 'cylinder',
+    center: pt,
+    radius: 8,
+    hole_radius: 0,
+    height: 10,
+    axis,
+    force_vector: forceVec,
+  });
+  renderZonesList(currentState.spec);
+  if (typeof showAgToast === 'function') {
+    showAgToast(`Dodano strefę ${role}_${n} (oś ${axis.toUpperCase()} po normalnej)`, 'ok', 2800);
+  }
+  if (typeof window.scheduleRebuild === 'function') window.scheduleRebuild(false);
+}
+
+// --- S3: AI Connection Test, Vision Warning, Pause & Steer, Best-So-Far & 2D Annotator ---
+window.updateAiVisionWarning = function updateAiVisionWarning(providerMeta) {
+  const banner = document.getElementById('aiVisionWarnBanner');
+  if (!banner) return;
+  const noVision = providerMeta && providerMeta.supports_vision === false;
+  banner.style.display = noVision ? 'block' : 'none';
+  if (noVision) {
+    banner.textContent = `⚠️ Wybrany silnik (${providerMeta.id || 'AI'}) nie obsługuje obrazów (Vision) — krytyk 4 rzutów użyje wyłącznie metryk liczbowych.`;
+  }
+};
+
+// Auto-update Vision warning banner whenever provider selector changes
+if (typeof document !== 'undefined') {
+  const _bindVisionWarn = () => {
+    ['aiProviderSelect', 'quickProviderSelect'].forEach((selId) => {
+      const el = document.getElementById(selId);
+      if (!el || el.dataset.visionWarnBound) return;
+      el.dataset.visionWarnBound = '1';
+      el.addEventListener('change', () => {
+        const prov = el.value;
+        const st = (typeof aiProvidersStatus !== 'undefined' && aiProvidersStatus && aiProvidersStatus[prov])
+          || (currentState && currentState.ai_status && currentState.ai_status[prov])
+          || null;
+        if (st) window.updateAiVisionWarning({ id: prov, supports_vision: st.supports_vision });
+      });
+    });
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _bindVisionWarn);
+  else setTimeout(_bindVisionWarn, 0);
+}
+
+window.testAiConnectionFromSettings = async function testAiConnectionFromSettings() {
+  const isEn = window.currentLang === 'en';
+  const sel = document.getElementById('aiProviderSelect') || document.getElementById('quickProviderSelect');
+  const prov = sel?.value || 'claude_cli';
+  const out = document.getElementById('aiConnectionTestResult');
+  if (out) { out.style.display = 'inline-block'; out.textContent = isEn ? `⏳ Testing ${prov}…` : `⏳ Testuję ${prov}…`; }
+  try {
+    const r = await apiFetch('/api/ai/test_connection', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: prov }),
+    });
+    const d = await r.json();
+    if (out) out.textContent = d.message || (d.ok ? 'OK' : (isEn ? 'Error' : 'Błąd'));
+    window.updateAiVisionWarning({ id: prov, supports_vision: d.supports_vision });
+    if (typeof showAgToast === 'function') showAgToast(d.message || prov, d.ok ? 'ok' : 'warn', 4000);
+  } catch (e) {
+    if (out) out.textContent = `❌ ${isEn ? 'Test failed' : 'Błąd testu'}: ${e.message}`;
+  }
+};
+
+window.pauseActiveAiJob = async function pauseActiveAiJob() {
+  const id = window._activeAiJobId || (typeof activeAiJobId !== 'undefined' ? activeAiJobId : null);
+  if (!id) return;
+  await fetch(`/api/ai/job/${encodeURIComponent(id)}/pause`, { method: 'POST' });
+  const steerRow = document.getElementById('aiSteerRow');
+  if (steerRow) steerRow.style.display = 'flex';
+  const pBtn = document.getElementById('btnPauseAiJob');
+  const rBtn = document.getElementById('btnResumeAiJob');
+  if (pBtn) pBtn.style.display = 'none';
+  if (rBtn) rBtn.style.display = 'inline-block';
+  if (typeof showAgToast === 'function') showAgToast('⏸ Wstrzymano pętlę — dopisz wskazówkę lub wznów', 'warn', 3500);
+};
+
+window.resumeActiveAiJob = async function resumeActiveAiJob() {
+  const id = window._activeAiJobId || (typeof activeAiJobId !== 'undefined' ? activeAiJobId : null);
+  if (!id) return;
+  await fetch(`/api/ai/job/${encodeURIComponent(id)}/resume`, { method: 'POST' });
+  const pBtn = document.getElementById('btnPauseAiJob');
+  const rBtn = document.getElementById('btnResumeAiJob');
+  if (pBtn) pBtn.style.display = 'inline-block';
+  if (rBtn) rBtn.style.display = 'none';
+};
+
+window.steerActiveAiJob = async function steerActiveAiJob() {
+  const id = window._activeAiJobId || (typeof activeAiJobId !== 'undefined' ? activeAiJobId : null);
+  const inp = document.getElementById('inpAiSteer');
+  const txt = (inp?.value || '').trim();
+  if (!id || !txt) return;
+  await fetch(`/api/ai/job/${encodeURIComponent(id)}/steer`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ instruction: txt, resume: true }),
+  });
+  if (inp) inp.value = '';
+  const pBtn = document.getElementById('btnPauseAiJob');
+  const rBtn = document.getElementById('btnResumeAiJob');
+  if (pBtn) pBtn.style.display = 'inline-block';
+  if (rBtn) rBtn.style.display = 'none';
+  if (typeof showAgToast === 'function') showAgToast('🧭 Wysłano wskazówkę do kolejnej iteracji', 'ok', 3200);
+};
+
+window.restoreBestAiJob = async function restoreBestAiJob() {
+  const id = window._activeAiJobId || (typeof activeAiJobId !== 'undefined' ? activeAiJobId : null);
+  if (!id) return;
+  try {
+    const r = await fetch(`/api/ai/job/${encodeURIComponent(id)}/restore_best`, { method: 'POST' });
+    const d = await r.json();
+    if (d.ok) {
+      if (typeof fetchState === 'function') await fetchState();
+      if (typeof showAgToast === 'function') showAgToast(`⭐ Przywrócono Best-So-Far (iteracja ${d.best_iteration || '?'})`, 'ok', 3500);
+    }
+  } catch (e) {
+    if (typeof showAgToast === 'function') showAgToast(`Błąd przywracania: ${e.message}`, 'warn', 3500);
+  }
+};
+
+window.openRefAnnotatorModal = function openRefAnnotatorModal() {
+  let modal = document.getElementById('refAnnotatorModal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'refAnnotatorModal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(5,9,18,0.78);display:flex;align-items:center;justify-content:center;';
+    modal.innerHTML = `
+      <div style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:14px;width:min(680px,95vw);color:#e2e8f0;font-family:system-ui,sans-serif;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <strong>🎨 Szkicownik Adnotacji 2D (dla modelu Vision)</strong>
+          <button type="button" id="btnCloseAnnotator" class="btn btn-sm">✕</button>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+          <button type="button" data-ann-color="#22c55e" class="btn btn-sm ann-col-btn">🟢 Kotwienie (anchor)</button>
+          <button type="button" data-ann-color="#ef4444" class="btn btn-sm ann-col-btn">🔴 Siła (load)</button>
+          <button type="button" data-ann-color="#3b82f6" class="btn btn-sm ann-col-btn">🔵 Strefa keep_out</button>
+          <button type="button" id="btnAnnClear" class="btn btn-sm">Wyczyść</button>
+          <button type="button" id="btnAnnApplyPrompt" class="btn btn-primary btn-sm" style="margin-left:auto;">Dopisz legendę do promptu</button>
+        </div>
+        <canvas id="refAnnotatorCanvas" width="640" height="360" style="width:100%;height:auto;background:#090d16;border:1px solid #334155;border-radius:8px;cursor:crosshair;touch-action:none;"></canvas>
+      </div>`;
+    document.body.appendChild(modal);
+    let drawColor = '#22c55e', drawing = false;
+    const cv = modal.querySelector('#refAnnotatorCanvas');
+    const cctx = cv.getContext('2d');
+    const counts = { '#22c55e': 0, '#ef4444': 0, '#3b82f6': 0 };
+    modal.querySelectorAll('.ann-col-btn').forEach(btn => {
+      btn.onclick = () => { drawColor = btn.dataset.annColor; };
+    });
+    const ptOf = (e) => {
+      const r = cv.getBoundingClientRect();
+      return [(e.clientX - r.left) * (cv.width / r.width), (e.clientY - r.top) * (cv.height / r.height)];
+    };
+    cv.addEventListener('pointerdown', (e) => {
+      drawing = true;
+      counts[drawColor] = (counts[drawColor] || 0) + 1;
+      const [x, y] = ptOf(e);
+      cctx.strokeStyle = drawColor;
+      cctx.lineWidth = 4;
+      cctx.lineCap = 'round';
+      cctx.beginPath();
+      cctx.moveTo(x, y);
+    });
+    cv.addEventListener('pointermove', (e) => {
+      if (!drawing) return;
+      const [x, y] = ptOf(e);
+      cctx.lineTo(x, y);
+      cctx.stroke();
+    });
+    window.addEventListener('pointerup', () => { drawing = false; });
+    modal.querySelector('#btnAnnClear').onclick = () => {
+      cctx.clearRect(0, 0, cv.width, cv.height);
+      counts['#22c55e'] = 0; counts['#ef4444'] = 0; counts['#3b82f6'] = 0;
+    };
+    modal.querySelector('#btnCloseAnnotator').onclick = () => { modal.style.display = 'none'; };
+    modal.querySelector('#btnAnnApplyPrompt').onclick = () => {
+      const pEl = document.getElementById('aiPromptInput');
+      if (pEl) {
+        const note = `\n[Adnotacje 2D: zielone=${counts['#22c55e']} (kotwienia anchor), czerwone=${counts['#ef4444']} (wektory sił load), niebieskie=${counts['#3b82f6']} (keep_out)]`;
+        pEl.value = (pEl.value || '') + note;
+      }
+      modal.style.display = 'none';
+      if (typeof showAgToast === 'function') showAgToast('Dodano legendę adnotacji 2D do promptu', 'ok', 2800);
+    };
+  }
+  modal.style.display = 'flex';
+};
+
+window.toggleTensegrityDualPreview = function toggleTensegrityDualPreview(forceOn = null) {
+  const map = window._loadedAssemblyPartsMap;
+  if (!map || !Array.isArray(map.__tendonMeshes)) {
+    if (typeof showAgToast === 'function') showAgToast('Brak ścieżek cięgien TPU w aktywnym modelu', 'warn', 2800);
+    return false;
+  }
+  const next = forceOn !== null ? !!forceOn : !(window._tensegrityGhostOn);
+  window._tensegrityGhostOn = next;
+  map.__tendonMeshes.forEach(m => {
+    if (m && m.material) {
+      m.visible = true;
+      m.material.transparent = true;
+      m.material.opacity = next ? 0.85 : 0.35;
+      m.material.needsUpdate = true;
+    }
+  });
+  return next;
+};
+
+// --- Architectural statics creators & geometry audit UI (Tor A2) ---
+window.runArchCreatorFromUI = async function runArchCreatorFromUI(kind) {
+  const box = document.getElementById('archCreatorResult');
+  const map = {
+    arch: ['/api/architectural/arch_support', {}],
+    shell: ['/api/architectural/shell_formfind', { span_mm: 160, rise_mm: 40, thickness_mm: 6 }],
+    tree: ['/api/architectural/tree_support', {}],
+  };
+  const entry = map[kind];
+  if (!entry) return;
+  if (box) { box.style.display = 'block'; box.innerHTML = '⏳ Generuję układ statyczny...'; }
+  try {
+    const resp = await fetch(entry[0], {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entry[1]),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    if (data.state && typeof applyStateToUI === 'function') applyStateToUI(data.state);
+    else if (typeof fetchState === 'function') await fetchState();
+    if (box) box.innerHTML = `✅ Wygenerowano: <strong>${escapeHtml(kind)}</strong>`;
+  } catch (err) {
+    if (box) { box.style.display = 'block'; box.innerHTML = `❌ ${escapeHtml(err.message || String(err))}`; }
+  }
+};
+window.runGeometryAuditFromUI = async function runGeometryAuditFromUI() {
+  const box = document.getElementById('archCreatorResult');
+  if (box) { box.style.display = 'block'; box.innerHTML = '⏳ Audyt ciągłości geometrii...'; }
+  try {
+    const resp = await apiFetch('/api/audit/geometry', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    const aud = data.audit || data;
+    if (box) box.innerHTML = `🔍 Audyt: <strong>${aud.ok ? 'OK' : 'Wymaga uwagi'}</strong> • składowe: ${escapeHtml(String(aud.components_count ?? aud.n_components ?? '-'))}`;
+  } catch (err) {
+    if (box) { box.style.display = 'block'; box.innerHTML = `❌ ${escapeHtml(err.message || String(err))}`; }
+  }
+};
+window.runPlateStressMapFromUI = async function runPlateStressMapFromUI() {
+  const box = document.getElementById('archCreatorResult');
+  if (box) { box.style.display = 'block'; box.innerHTML = '⏳ Mapa naprężeń płyty...'; }
+  try {
+    const resp = await apiFetch('/api/plate_stress_map');
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    if (box) box.innerHTML = `🗺️ Mapa gotowa` + (data.png_url ? ` • <a href="${escapeHtml(data.png_url)}" target="_blank">Otwórz PNG</a>` : '');
+  } catch (err) {
+    if (box) { box.style.display = 'block'; box.innerHTML = `❌ ${escapeHtml(err.message || String(err))}`; }
+  }
+};
+
+// --- WOW Wave 2: Living Morphogenesis, D8/D9 Assembly Slider & Story Reel (.webm) ---
+let _morphoAnimHandle = null;
+window.playLivingMorphogenesis = async function playLivingMorphogenesis() {
+  if (!wowFx || !mainMesh) return;
+  if (_morphoAnimHandle) { cancelAnimationFrame(_morphoAnimHandle); _morphoAnimHandle = null; }
+  try {
+    const resp = await apiFetch('/api/morpho/growth_phase');
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    const phase = wowFx.decodeFloat32B64(data.growth_phase);
+    if (!phase) return;
+    const t0 = performance.now();
+    const dur = 4200;
+    const step = (now) => {
+      const p = Math.min(1, (now - t0) / dur);
+      wowFx.setMorphogenesisPhase(mainMesh, phase, p);
+      if (p < 1) _morphoAnimHandle = requestAnimationFrame(step);
+      else _morphoAnimHandle = null;
+    };
+    _morphoAnimHandle = requestAnimationFrame(step);
+  } catch (_e) {}
+};
+window.recordWowStoryReel = async function recordWowStoryReel() {
+  if (!wowFx || !renderer?.domElement) return;
+  const aspect = document.getElementById('wowReelAspectSelect')?.value || '16:9';
+  const btn = document.getElementById('btnWowStoryReel');
+  if (btn) btn.textContent = '⏺ 6s...';
+  try {
+    await wowFx.recordStoryReel(renderer.domElement, { aspect, durationSec: 6 });
+  } catch (err) {
+    alert(err.message || String(err));
+  } finally {
+    if (btn) btn.textContent = '🎬 .webm';
+  }
+};
+window.onWowAssemblySlider = function onWowAssemblySlider(val) {
+  const pct = Math.max(0, Math.min(100, Number(val) || 0));
+  const lbl = document.getElementById('lblWowAssembly');
+  if (lbl) lbl.textContent = `${pct}%`;
+  const manifest = currentState?.solver_meta?.formwork_report?.demolding_sequence
+    || currentState?.split_report?.assembly_manifest
+    || null;
+  if (
+    currentState?.split_report?.parts?.length > 1
+    && (!window._loadedAssemblyPartsMap || splitGroup.children.length === 0)
+  ) {
+    splitExplode = true;
+    document.getElementById('btnExplodeSplit')?.classList.add('btn-active');
+    if (mainMesh) mainMesh.visible = false;
+    loadSplitParts(currentState.split_report, false);
+    return;
+  }
+  if (wowFx && manifest && window._loadedAssemblyPartsMap) {
+    wowFx.setAssemblyProgress(pct / 100, manifest, window._loadedAssemblyPartsMap);
+  } else if (window._loadedAssemblyPartsMap?.__partMeshes?.length) {
+    const scale = (pct / 100) * 1.4;
+    for (const m of window._loadedAssemblyPartsMap.__partMeshes) {
+      const rv = m.userData?._radialOffsetVec;
+      const rest = m.userData?._restPos;
+      if (rv && rest) {
+        m.position.set(
+          rest.x + rv.x * scale,
+          rest.y + rv.y * scale,
+          rest.z + rv.z * scale,
+        );
+      }
+    }
+  }
+};
 
 let _pendingInvalidImport = null;
 
@@ -7170,6 +8269,94 @@ window.forceComputeDespiteValidationErrors = async () => {
   await window.triggerParametricRebuild();
 };
 
+function syncEngineSwitchUI(engine) {
+  const norm = (engine === 'v2') ? 'v2' : 'classic';
+  const isEn = window.currentLang === 'en';
+  document.querySelectorAll('.engine-switch-btn[data-engine]').forEach((btn) => {
+    const active = btn.getAttribute('data-engine') === norm;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+  const hint = norm === 'v2'
+    ? (isEn
+      ? 'v2 (beta): faster for beams, frames, trusses; lower RAM only when v2 also computes the mesh (solid_slicer outer body uses v2 even for gyroid/schwarz_d/voronoi infill; formwork_fill, hollow_shell / hollow_wall_mm, and geometric TPMS / organic patterns fall back to Classic mesh).'
+      : 'v2 (beta): szybszy dla belek, ram i kratownic; mniej RAM tylko wtedy, gdy siatkę też liczy v2 (w solid_slicer bryła zewnętrzna idzie na v2 nawet przy gyroid/schwarz_d/voronoi; szalunek formwork_fill, skorupa hollow_shell / hollow_wall_mm oraz geometryczne TPMS i wzory organiczne wracają siatką na Classic).')
+    : (isEn
+      ? 'Classic: proven default for all shapes and 3D printing export.'
+      : 'Classic: sprawdzony domyślny dla wszystkich kształtów i eksportu do druku 3D.');
+  document.querySelectorAll('[data-engine-hint]').forEach((el) => {
+    el.textContent = hint;
+  });
+}
+window.syncEngineSwitchUI = syncEngineSwitchUI;
+
+window.setComputeEngine = (engine) => {
+  const norm = (engine === 'v2') ? 'v2' : 'classic';
+  const el = document.getElementById('engineSelect');
+  const prev = el ? el.value : 'classic';
+  if (el) el.value = norm;
+  syncEngineSwitchUI(norm);
+  if (prev !== norm) scheduleRebuild();
+};
+
+function renderEngineFallbackBadges(sm) {
+  const isEn = window.currentLang === 'en';
+  const femUsed = sm?.engine_fem_used || '';
+  const sdfUsed = sm?.engine_sdf_used || '';
+  const hasEngineInfo = Boolean(sm && (femUsed || sdfUsed || sm.engine_used));
+  const statusEl = document.getElementById('rightEngineComputedStatus');
+  if (statusEl) {
+    if (hasEngineInfo) {
+      let computedTxt = '';
+      if (femUsed === 'v2' && sdfUsed === 'v2') {
+        computedTxt = isEn
+          ? 'Computed: v2 (MG + sparse SDF)'
+          : 'Policzono: v2 (MG + siatka blokowa)';
+      } else if (femUsed === 'v2' && sdfUsed !== 'v2') {
+        computedTxt = isEn
+          ? 'Computed: FEM v2 + Classic mesh'
+          : 'Policzono: MES v2 + siatka Classic';
+      } else if (femUsed !== 'v2' && sdfUsed === 'v2') {
+        computedTxt = isEn
+          ? 'Computed: Classic FEM + sparse SDF'
+          : 'Policzono: MES Classic + siatka blokowa';
+      } else {
+        computedTxt = isEn ? 'Computed: Classic' : 'Policzono: Classic';
+      }
+      statusEl.textContent = computedTxt;
+      statusEl.style.display = 'block';
+    } else {
+      statusEl.textContent = '';
+      statusEl.style.display = 'none';
+    }
+  }
+  const show = Boolean(sm && sm.engine_requested === 'v2' && sm.engine_fallback_used);
+  const partialSdfFallback = Boolean(show && femUsed === 'v2' && sdfUsed !== 'v2');
+  const reason = isEn
+    ? (sm?.engine_fallback_reason_en || sm?.engine_fallback_reason || '')
+    : (sm?.engine_fallback_reason || '');
+  const label = show
+    ? (partialSdfFallback
+      ? (isEn
+        ? (reason ? `FEM v2, Classic mesh — ${reason}` : 'FEM v2, Classic mesh')
+        : (reason ? `MES v2, siatka Classic — ${reason}` : 'MES v2, siatka Classic'))
+      : (isEn
+        ? (reason ? `computed with Classic engine — ${reason}` : 'computed with Classic engine')
+        : (reason ? `policzone silnikiem Classic — ${reason}` : 'policzone silnikiem Classic')))
+    : '';
+  ['engineFallbackBadge', 'rightEngineFallbackBadge'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (show) {
+      el.textContent = label;
+      el.style.display = id === 'rightEngineFallbackBadge' ? 'inline-block' : 'inline-flex';
+    } else {
+      el.textContent = '';
+      el.style.display = 'none';
+    }
+  });
+}
+
 window.onToggleFinalCheckAuto = async (checked) => {
   const mode = checked ? 'auto' : 'off';
   if (currentState?.spec?.optimizer) {
@@ -7190,10 +8377,45 @@ window.runFinalCheck = async () => {
   const isEn = window.currentLang === 'en';
   if (btn) { btn.disabled = true; btn.dataset.label = btn.innerText; btn.innerText = isEn ? '⏳ Checking…' : '⏳ Liczę…'; }
   try {
-    const data = await postJson('/api/final_check', {}, isEn ? 'Final-body check failed' : 'Błąd sprawdzania gotowej bryły');
+    const data = await postJson('/api/final_check', getFinalCheckExtraOptions(), isEn ? 'Final-body check failed' : 'Błąd sprawdzania gotowej bryły');
     if (data && data.state) applyStateToUI(data.state, false);
   } finally {
     if (btn) { btn.disabled = false; btn.innerText = btn.dataset.label || '🧪 Sprawdź gotową bryłę'; }
+  }
+};
+
+window.renderFourViewPreview = async () => {
+  const btn = document.getElementById('btnRenderPreviewSheet');
+  const isEn = window.currentLang === 'en';
+  const useGrid = Boolean(document.getElementById('chkPreviewGrid')?.checked);
+  const url = useGrid
+    ? '/api/preview_render?annotate_engineering_grid=true'
+    : '/api/preview_render';
+  if (btn) {
+    btn.disabled = true;
+    btn.dataset.label = btn.innerText;
+    btn.innerText = isEn ? '⏳ Rendering…' : '⏳ Renderuję…';
+  }
+  try {
+    const resp = await apiFetch(url, { method: 'POST' });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    const imgUrl = safeUrl(data.preview_url);
+    if (imgUrl) {
+      const title = useGrid
+        ? (isEn ? '4-View Engineering Sheet (Grid & Zones)' : 'Rzut 4-widokowy (Siatka pomiarowa i strefy)')
+        : (isEn ? '4-View 3D Preview' : 'Rzut 4-widokowy 3D');
+      openPreviewLightbox(imgUrl, title);
+    }
+    return data;
+  } catch (err) {
+    showAgToast(`❌ ${err?.message || err}`, 'err', 4500);
+    return null;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerText = btn.dataset.label || (isEn ? '📐 4-View Sheet' : '📐 Podgląd 4 rzutów');
+    }
   }
 };
 
@@ -7254,16 +8476,32 @@ window.runSplitForBed = async () => {
   const rawClearance = parseFloat(document.getElementById('inpSeamClearance')?.value ?? '0.20');
   const seamClearance = Number.isFinite(rawClearance) ? rawClearance : 0.20;
   const stressGuided = document.getElementById('chkStressGuided')?.checked !== false;
-  showLoading(`Etap 4: Bioniczny podział pod stół (${splitStyle}, luz ${seamClearance.toFixed(2)} mm)...`);
+  const splitTrigger = document.getElementById('splitTriggerSelect')?.value || 'bed_overflow';
+  const rawMods = parseInt(document.getElementById('inpTargetModules')?.value || '5', 10);
+  const targetModules = (splitTrigger === 'intentional_modular' && Number.isFinite(rawMods)) ? Math.max(2, Math.min(15, rawMods)) : null;
+  const d8Styles = new Set(['voussoir_wedge', 'osteomorphic_tia', 'condyle_tendon', 'tapered_dovetail', 'branch_bayonet']);
+  const joineryTarget = d8Styles.has(splitStyle) ? (document.getElementById('joineryTargetSelect')?.value || 'direct_print') : null;
+  showLoading(`Etap 4: Bioniczny podział (${splitStyle}, luz ${seamClearance.toFixed(2)} mm)...`);
   try {
-    const data = await postJson('/api/stage/print_prep', {
+    const payload = {
       spec,
       split_for_bed: true,
       add_dowel_pins: pins,
       split_style: splitStyle,
       seam_clearance_mm: seamClearance,
       stress_guided: stressGuided,
-    }, 'Błąd podziału modelu');
+      split_trigger: splitTrigger,
+    };
+    if (targetModules !== null) payload.target_modules = targetModules;
+    if (joineryTarget !== null) payload.joinery_target = joineryTarget;
+    const ccAxis = document.getElementById('customCutAxisSelect')?.value || '';
+    const ccOffRaw = document.getElementById('inpCustomCutOffsetMm')?.value;
+    if (ccAxis) {
+      payload.custom_cut_axis = ccAxis;
+      const offNum = ccOffRaw !== undefined && ccOffRaw !== '' ? parseFloat(ccOffRaw) : 0;
+      if (Number.isFinite(offNum)) payload.custom_cut_offset_mm = offNum;
+    }
+    const data = await postJson('/api/stage/print_prep', payload, 'Błąd podziału modelu');
     showBedBox = true;
     document.getElementById('btnToggleBed').classList.add('btn-active');
     if (data.split_report?.parts?.length > 1) {
@@ -7944,10 +9182,36 @@ window.undoSpecChange = () => historyMgr.undo();
 window.redoSpecChange = () => historyMgr.redo();
 window.setDesignScope = (scope, trig = true) => {
   manufacturingCtrl.setDesignScope(scope, trig);
-  syncQuickProviderSelect();
+  if (typeof window.syncQuickProviderSelect === 'function') window.syncQuickProviderSelect();
+  if (wowFx) wowFx.applyWorldIdentity(scope, { userTriggered: true });
   if (typeof promptDirector !== 'undefined' && promptDirector && typeof promptDirector.refreshWizardMeta === 'function') {
     promptDirector.refreshWizardMeta();
   }
+};
+window.onWowDesignScopeChanged = (scope) => {
+  if (wowFx) wowFx.applyWorldIdentity(scope, { userTriggered: true });
+};
+window.updateWowFxSetting = (key, val) => wowFx?.updateSettings({ [key]: val });
+window.applyWowPreset = (presetId) => wowFx?.applyWowPreset?.(presetId);
+window.resetWowFxToAuto = () => wowFx?.resetToAuto();
+window.toggleCompareCurtain = (force = null) => {
+  if (!wowFx) return;
+  const cur = wowFx.getSettings().compareEnabled;
+  wowFx.updateSettings({ compareEnabled: force === null ? !cur : Boolean(force) });
+};
+window.toggleScaleRef = () => {
+  if (!wowFx) return;
+  const off = wowFx.getSettings().scaleRefMode === 'off';
+  wowFx.updateSettings({ scaleRefMode: off ? 'auto' : 'off' });
+};
+window.setUiDensityMode = (mode) => wowFx?.applyUiDensityMode(mode);
+window.selectNatureAtlasPattern = (patternId) => {
+  const sel = document.getElementById('bioPattern');
+  if (sel) {
+    sel.value = patternId;
+    if (typeof window.onCharacterChanged === 'function') window.onCharacterChanged('bionic');
+  }
+  wowFx?.renderNatureAtlas(patternId);
 };
 window.setPrintStructureMode = (mode, trig = true) => manufacturingCtrl.setPrintStructureMode(mode, trig);
 window.setInternalCoreMode = (mode, trig = true, preserveMixCheckboxes = false) => manufacturingCtrl.setInternalCoreMode(mode, trig, preserveMixCheckboxes);
@@ -7971,21 +9235,49 @@ window.importProjectJsonFile = (input) => projectMgr.importProjectJsonFile(input
 window.shutdownBiotopServer = async () => {
   const isEn = window.currentLang === 'en';
   const ok = confirm(isEn
-    ? 'Are you sure you want to shut down the BIOTOP server?'
-    : 'Czy na pewno chcesz zamknąć serwer BIOTOP?');
+    ? 'Close BioTop Studio? Unsaved changes and running calculations will be lost.'
+    : 'Zamknąć BioTop Studio? Niezapisane zmiany i trwające obliczenia przepadną.');
   if (!ok) return;
-  window.logActivity(isEn ? 'Shutting down BIOTOP server...' : 'Zamykanie serwera BIOTOP...', 'warn');
   try {
-    await apiFetch('/api/server/shutdown', { method: 'POST' });
-  } catch (_e) {}
-  const rBox = document.getElementById('aiReasoningBox');
-  if (rBox) {
-    rBox.innerHTML = isEn
-      ? '⏻ <strong>BIOTOP server has been stopped.</strong> You can close this browser tab or start it again via the BIOTOP icon on Desktop.'
-      : '⏻ <strong>Serwer BIOTOP został zamknięty.</strong> Możesz zamknąć tę kartę przeglądarki lub uruchomić go ponownie ikoną BIOTOP na Pulpicie.';
-  }
-  window.logActivity(isEn ? 'Server stopped' : 'Serwer zatrzymany', 'cancelled');
+    const res = await apiFetch('/api/server/shutdown', { method: 'POST' });
+    if (!res.ok) {
+      showAgToast(isEn ? `❌ BioTop could not be closed (${res.status})` : `❌ Nie udało się zamknąć BioTopu (${res.status})`, 'err');
+      return;
+    }
+  } catch (_e) { /* the server may be gone before it answers */ }
+  _showStoppedScreen(isEn);
 };
+
+// The browser only lets a page close a tab that it opened itself, so when close() is ignored the whole view,
+// including the 3D model, is replaced with a clear "closed" screen and every timer and render loop is stopped.
+function _showStoppedScreen(isEn) {
+  window.requestAnimationFrame = () => 0;
+  for (let id = Number(setTimeout(() => {}, 0)); id > 0; id -= 1) {
+    clearTimeout(id);
+    clearInterval(id);
+  }
+  document.title = isEn ? 'BioTop Studio is closed' : 'BioTop Studio zamknięty';
+  const box = document.createElement('main');
+  box.id = 'biotopStoppedScreen';
+  box.setAttribute('role', 'status');
+  box.style.cssText = 'position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:24px; text-align:center;';
+  const icon = document.createElement('img');
+  icon.src = document.querySelector('link[rel~="icon"]')?.href || '';
+  icon.alt = '';
+  icon.width = 72;
+  const title = document.createElement('h1');
+  title.style.cssText = 'margin:0; font-size:1.6rem;';
+  title.textContent = document.title;
+  const text = document.createElement('p');
+  text.style.cssText = 'margin:0; max-width:34rem; line-height:1.5;';
+  text.textContent = isEn
+    ? 'You can close this tab. To work again, start BioTop Studio with its icon.'
+    : 'Możesz zamknąć tę kartę. Aby wrócić do pracy, uruchom BioTop Studio jego ikoną.';
+  box.append(icon, title, text);
+  icon.addEventListener('error', () => icon.remove());
+  document.body.replaceChildren(box);
+  window.close();
+}
 
 window.openSubscriptionModal = async (refine = undefined) => {
   const prompt = document.getElementById('aiPromptInput')?.value.trim() || 'Zaprojektuj lekki wspornik bioniczny';
@@ -9966,13 +11258,17 @@ const _AI_SETTINGS_KEY_FIELDS = [
   'GROK_BRIDGE_DIR',
 ];
 
+let _aiSettingsCache = null;
+
 function _renderAiSettingsPayload(data) {
   if (!data) return;
   const isEn = window.currentLang === 'en';
   const subList = document.getElementById('aiSettingsSubList');
+  _aiSettingsCache = data;
   if (subList) {
     subList.innerHTML = '';
     for (const eng of (data.subscription_engines || [])) {
+      if (eng.optional_hidden) continue;
       const card = document.createElement('div');
       card.className = `ai-settings-sub-card${eng.available ? ' is-ready' : ''}`;
       const badgeCls = eng.available ? 'ai-settings-status-pill ok' : 'ai-settings-status-pill';
@@ -9980,15 +11276,23 @@ function _renderAiSettingsPayload(data) {
       const copyLabel = isEn ? 'Copy' : 'Kopiuj';
       card.innerHTML =
         `<div class="ai-settings-sub-top">` +
-        `<span>${eng.available ? '🟢' : '⚠️'} ${escapeHtml(eng.title || eng.id)}</span>` +
-        `<span class="${badgeCls}">${escapeHtml(eng.badge || '')}</span>` +
+        `<span>${eng.available ? '🟢' : '⚪'} ${escapeHtml(eng.title || eng.id)}</span>` +
+        `<span class="${badgeCls}">${escapeHtml((isEn ? eng.badge_en : eng.badge) || eng.badge || '')}</span>` +
         `</div>` +
         `<div class="ai-settings-sub-hint">${escapeHtml(hint)}</div>` +
         (eng.binary ? `<div class="ai-settings-sub-hint" style="font-family:monospace;">${escapeHtml(eng.binary)}</div>` : '') +
         (eng.login_cmd
           ? `<div class="ai-settings-sub-cmd"><code>${escapeHtml(eng.login_cmd)}</code>` +
             `<button type="button" class="btn btn-sm" data-copy-cmd="${escapeHtml(eng.login_cmd)}">${copyLabel}</button></div>`
+          : '') +
+        (eng.action === 'connect_agent'
+          ? `<button type="button" class="btn btn-sm${eng.available ? '' : ' btn-primary'}" data-connect-agent>` +
+            `${isEn ? '🤖 Connect Antigravity' : '🤖 Połącz Antigravity'}</button>`
           : '');
+      card.querySelector('[data-connect-agent]')?.addEventListener('click', () => {
+        window.closeAiSettingsModal();
+        window.openAiIntegrationModal();
+      });
       const copyBtn = card.querySelector('[data-copy-cmd]');
       if (copyBtn) {
         copyBtn.addEventListener('click', async () => {
@@ -10001,6 +11305,12 @@ function _renderAiSettingsPayload(data) {
       }
       subList.appendChild(card);
     }
+  }
+
+  const bridgeRow = document.getElementById('aiSettingsBridgeRow');
+  if (bridgeRow) {
+    const bridge = (data.subscription_engines || []).find((e) => e.id === 'grok_bridge');
+    bridgeRow.style.display = (bridge?.optional_hidden && !data.api_keys?.GROK_BRIDGE_DIR?.configured) ? 'none' : '';
   }
 
   const envEl = document.getElementById('aiSettingsEnvPath');
@@ -10089,7 +11399,7 @@ window.saveAiSettingsKeys = async () => {
       assistProvidersData = res.assistant_providers;
       _populateCopilotProviderSelect();
     }
-    showAgToast(isEn ? '✅ Saved to .env and refreshed AI engines!' : '✅ Zapisano w .env i odświeżono silniki AI!');
+    showAgToast(isEn ? '✅ Saved to .env and refreshed AI models!' : '✅ Zapisano w .env i odświeżono modele AI!');
   } catch (err) {
     showAgToast(`❌ ${isEn ? 'Save error' : 'Błąd zapisu'}: ${err?.message || err}`, 'err');
   } finally {
@@ -10183,6 +11493,10 @@ apiFetch('/api/health').then(r => (r.ok ? r.json() : null)).then(h => {
     const label = h.version_info?.display || (h.version ? `v${h.version}` : '');
     if (label) verEl.textContent = label;
     if (h.version_info?.tooltip) verEl.title = h.version_info.tooltip;
+  }
+  if (h?.version) {
+    window.BIOTOP_CURRENT_FEATURE_RELEASE = String(h.version);
+    window.syncNewFeatureBadges?.(h.version);
   }
   if (h?.tools && typeof window.syncExternalCadToolsAvailability === 'function') {
     window.syncExternalCadToolsAvailability(h.tools);

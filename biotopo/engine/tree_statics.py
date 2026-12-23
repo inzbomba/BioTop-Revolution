@@ -576,7 +576,7 @@ def generate_equilibrium_tree_support_spec(
 
 
 # =============================================================================================================
-# pkt 55: several crown levels on one trunk, tubular trunk with a shaft, clearance zones (opt-in, new function)
+# several crown levels on one trunk, tubular trunk with a shaft, clearance zones (opt-in, new function)
 # =============================================================================================================
 def _size_tube_member(
     axial_force_n: float,
@@ -682,7 +682,7 @@ def generate_multilevel_tree_support_spec(
     node_search_steps: int = 24,
     scale_model_mode: bool = False,
 ) -> Tuple[BionicSpec, Dict[str, Any]]:
-    """Tree supports with several crowns on one trunk (e.g. floor slab + roof), pkt 55. Model mm, like the 1-level
+    """Tree supports with several crowns on one trunk (e.g. floor slab + roof). Model mm, like the 1-level
     generator; forces and sizing at real scale.
 
     levels             bottom -> top: {name, z_mm (slab mid-plane), size_xy_mm (lx, ly), thickness_mm,

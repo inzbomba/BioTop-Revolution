@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
 import tomllib
@@ -16,6 +18,7 @@ if str(REPO_ROOT) not in sys.path:
 
 import biotopo
 import biotopo.hardware as hw_mod
+import biotopo.web.app as web_app
 from biotopo.engine.preview_renderer import _load_font
 from biotopo.engine.topo_solver import get_fem_resolution, get_grid_resolution
 from biotopo.models import PRESETS
@@ -99,6 +102,33 @@ def test_api_health_and_schema_expose_hardware_and_auto() -> None:
         assert "AI_ASSISTANTS_GUIDE_EN.md" in info["ai_guide_path_en"]
         assert "biotopo-studio" in info["mcp_config"]["mcpServers"]
         assert info["agent_prompt_pl"] and info["agent_prompt_en"]
+        mcp_json = json.dumps(info["mcp_config"], indent=2, ensure_ascii=False)
+        assert mcp_json in info["agent_prompt_pl"]
+        assert mcp_json in info["agent_prompt_en"]
+
+
+def test_mcp_config_starts_server_from_foreign_directory(tmp_path) -> None:
+    """The copied MCP config must work when the agent starts it outside the app directory."""
+    with TestClient(web_app.app) as client:
+        server = client.get("/api/ai/integration-info").json()["mcp_config"]["mcpServers"]["biotopo-studio"]
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env.update(server["env"])
+    probe = subprocess.run(
+        [server["command"], *server["args"], "--help"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert probe.returncode == 0, probe.stderr
+
+
+def test_mcp_config_uses_console_python_on_windows(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(web_app.sys, "executable", str(tmp_path / "pythonw.exe"))
+    with TestClient(web_app.app) as client:
+        server = client.get("/api/ai/integration-info").json()["mcp_config"]["mcpServers"]["biotopo-studio"]
+    assert server["command"] == str(tmp_path / "python.exe")
 
 
 def test_bilingual_start_doctor_webui_and_readme_en() -> None:

@@ -1,0 +1,4 @@
+{
+  "name": "biotopo-studio",
+  "description": "BioTop Studio MCP 2.0 server with interactive 3D WebGL MCP App (CT Scan, RTG Fresnel, Wolff stress lines), two-scale FEM, final_check 1:1, and DfAM/CAD export."
+}

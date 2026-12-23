@@ -1024,7 +1024,7 @@ def compute_recommended_wall_mm(
     if fw.mode == "peel_away":
         # Peel-away needs to be thick enough to hold shape yet thin enough to crack along V-groove
         rec_wall = max(min_print_wall, min(3.6, pressure_wall))
-    elif fw.mode == "removable_mold":
+    elif fw.mode in ("removable_mold", "modular_mold"):
         rec_wall = max(4.5, float(fw.mold_wall_mm), pressure_wall * 1.6)
     else:
         rec_wall = max(min_print_wall, pressure_wall)
@@ -1129,6 +1129,9 @@ def compute_formwork_engineering_report(
     if fw.mode == "removable_mold":
         steps.append("1. Wydrukuj połówki formy A i B (PETG/ASA, 4–5 obrysów), wyszlifuj i nałóż rozdzielacz (wosk/PVA).")
         steps.append("2. Złóż połówki na kołki pozycjonujące i ściśnij ściskami stolarskimi lub śrubami.")
+    elif fw.mode == "modular_mold":
+        steps.append("1. Wydrukuj sektory formy, wkładki rdzeniowe oraz obejmę klinową (keystone collar) z paczki modular_mold_bundle.zip.")
+        steps.append("2. Złóż elementy wg kolejności assembly_order z demolding_sequence.json i zaciśnij obejmę samoklinującą.")
     elif fw.mode == "peel_away":
         steps.append("1. Wydrukuj jednorazowy szalunek z nacięciem V-groove (zalecany PETG/HIPS/PVB, uszczelnij łączenia taśmą).")
         steps.append("2. Wnętrze warto natrzeć cienką warstwą rozdzielacza woskowego przed zalaniem.")
@@ -1165,6 +1168,8 @@ def compute_formwork_engineering_report(
 
     if fw.mode == "removable_mold":
         steps.append(f"5. Po utwardzeniu ({fill.cure_hours:.0f} h) rozłóż połówki formy i usuń nadlewki wlewowe.")
+    elif fw.mode == "modular_mold":
+        steps.append(f"5. Po utwardzeniu ({fill.cure_hours:.0f} h) zdejmij najpierw obejmę klinową i rozformuj sektory wg kroków demolding_sequence.json.")
     elif fw.mode == "peel_away":
         steps.append(f"5. Po pełnym związaniu ({fill.cure_hours:.0f} h) rozłam skorupę wzdłuż bruzdy V-groove.")
     else:

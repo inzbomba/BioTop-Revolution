@@ -41,6 +41,9 @@ def get_grid_resolution(
         ny = max(16, int(round(by / voxel_mm)))
         nz = max(16, int(round(bz / voxel_mm)))
         max_vox_cap = 8_000_000
+        from biotopo.engine.compute_backend import apply_voxel_budget_cap
+
+        _, max_vox_cap = apply_voxel_budget_cap(max_vox_cap, max_vox_cap)
         if nx * ny * nz > max_vox_cap:
             scale_f = (float(nx * ny * nz) / float(max_vox_cap)) ** (1.0 / 3.0)
             voxel_mm *= scale_f
@@ -65,6 +68,10 @@ def get_grid_resolution(
     elif profile == "high_end_workstation":
         budget = int(min(4_800_000, budget * 1.35))
         max_axis = min(500, int(max_axis * 1.15))
+
+    from biotopo.engine.compute_backend import apply_voxel_budget_cap
+
+    budget, _ = apply_voxel_budget_cap(budget, budget)
 
     vol_bbox = max(bx * by * bz, 1000.0)
     voxel_mm = (vol_bbox / budget) ** (1.0 / 3.0)
@@ -216,6 +223,26 @@ def compute_fem_domain_bounds(
             ctr = 0.5 * (gmin + gmax)
             out_bounds.append((ctr - 0.5 * span, ctr + 0.5 * span))
     return (out_bounds[0], out_bounds[1], out_bounds[2])
+
+
+def compute_clip_envelope(
+    spec: BionicSpec,
+) -> Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]:
+    """User envelope for hard clipping and the bbox_exceeded audit: always exactly `bounding_box_mm` in size.
+
+    Position follows the FEM domain (explicit min/center, centered, bottom-origin or shifted). When the geometry is
+    larger than the envelope the FEM domain grows, but the envelope must not: it stays bottom-origin or centered.
+    """
+    out: List[Tuple[float, float]] = []
+    for (lo, hi), size in zip(compute_fem_domain_bounds(spec), spec.bounding_box_mm):
+        b_len = max(float(size), 1.0)
+        if (hi - lo) <= b_len + 1e-3:
+            out.append((float(lo), float(hi)))
+        elif lo >= -2.5:  # oversized geometry standing on the zero plane (1.5 mm tolerance + 1 mm domain margin)
+            out.append((0.0, b_len))
+        else:
+            out.append((-0.5 * b_len, 0.5 * b_len))
+    return (out[0], out[1], out[2])
 
 
 def _is_pocket_cutout_stroke(st: OrganicStroke) -> bool:
@@ -879,7 +906,7 @@ def _eval_shell_stroke_sdf(
     Z: np.ndarray,
     stroke: OrganicStroke,
 ) -> np.ndarray:
-    """Evaluate smooth mid-surface heightfield shell SDF: |z - z_mid(x,y)| * cos(slope) - t/2 (pkt 58/67/72)."""
+    """Evaluate smooth mid-surface heightfield shell SDF: |z - z_mid(x,y)| * cos(slope) - t/2."""
     sd = getattr(stroke, "shell_data", None) or {}
     grid = sd.get("grid") or {}
     x0 = float(grid.get("x0_mm", 0.0))
@@ -930,7 +957,7 @@ def _eval_wall_stroke_sdf(
     Z: np.ndarray,
     stroke: OrganicStroke,
 ) -> np.ndarray:
-    """Evaluate planar wall/panel SDF with polygon or raster mask openings extruded along plane normal (pkt 77)."""
+    """Evaluate planar wall/panel SDF with polygon or raster mask openings extruded along plane normal."""
     wd = getattr(stroke, "wall_data", None) or {}
     origin = np.asarray(wd.get("origin_mm", (0.0, 0.0, 0.0)), dtype=np.float64)
     u_ax = np.asarray(wd.get("u", (1.0, 0.0, 0.0)), dtype=np.float64)
@@ -3296,12 +3323,15 @@ def run_fem_analysis_and_optimization(
     spec: BionicSpec,
     _initial_x_3d: Optional[np.ndarray] = None,
     _fast_ga_eval: bool = False,
+    cancel_event: Optional[Any] = None,
 ) -> Tuple[FEMResult, Tuple[int, int, int]]:
     """
     Build and solve a real 3D Hex8 Linear Elastic FEM Topology Optimization problem
     incorporating Material properties (E, nu, density, yield), Gravity (g * dir * dynamic_factor),
     Snow load (kPa), Wind pressure (kPa), and Point Load vectors (N) / stress constraints.
     """
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("Obliczenia MES zostały anulowane przez użytkownika.")
     ga_report: Optional[Dict[str, Any]] = None
     if getattr(spec.optimizer, "genetic_enabled", False) and not _fast_ga_eval:
         from biotopo.engine.genetic import run_genetic_topology_evolution
@@ -3349,13 +3379,16 @@ def run_fem_analysis_and_optimization(
     dyn = max(0.1, spec.loads.dynamic_factor)
 
     is_arch = is_architectural_or_room_spec(spec)
+    has_room_cavs = any(z.role == "room_cavity" for z in spec.zones)
+    has_structural_zones = any(z.role in ("anchor", "ground_contact", "load") for z in spec.zones)
+    use_arch_shell = is_arch and (has_room_cavs or (not has_explicit_stroke_skeleton(spec) and not has_structural_zones))
     solid_bodies = [z for z in spec.zones if z.role == "solid_body"]
     plate_strokes_all = [st for st in (spec.strokes or []) if st.kind == "plate"]
     is_pure_sculpt = spec.bionic.archetype == "organic_sculpt"
     ground_zones_all = get_ground_contact_zones(spec)
     body_sdf: Optional[np.ndarray] = None
 
-    if is_arch:
+    if use_arch_shell:
         # Architectural shell: rooms are void, inner dome liner is solid, outer envelope is design
         room_zones, arch_openings_fem, common_floor_z = resolve_architecture_zones(spec)
         inner_cav = np.full_like(X, 1e6, dtype=np.float32)
@@ -3938,6 +3971,8 @@ def run_fem_analysis_and_optimization(
         initial_x=initial_x_1d,
         symmetry=tuple(getattr(spec.optimizer, "symmetry", []) or ()),
         fixed_dofs=fixed_dofs_arr,
+        cancel_event=cancel_event,
+        engine=str(getattr(spec, "engine", "classic") or "classic"),
     )
 
     opt = TopologyOptimizer(prob, preview_every=0)
@@ -4296,7 +4331,19 @@ def build_fem_metrics(
                 f"Jawne krzywe strokes ({n_pos_st} elementów) sterują geometrią pierwotną bezpośrednio; archetyp '{arch_name}' nie moduluje współczynników gusset/taper w trybie szkieletu krzywych."
             )
 
+    eng_req = str(stats.get("engine_requested", getattr(spec, "engine", "classic") or "classic"))
+    eng_fem_used = str(stats.get("engine_fem_used", "classic"))
+    eng_fem_fb = stats.get("engine_fem_fallback_reason")
+    eng_fb_used = bool(eng_req == "v2" and eng_fem_used == "classic")
+
     return {
+        "engine_requested": eng_req,
+        "engine_fem_used": eng_fem_used,
+        "engine_fem_fallback_reason": eng_fem_fb,
+        "engine_used": "v2" if (eng_req == "v2" and eng_fem_used == "v2") else "classic",
+        "engine_fallback_used": eng_fb_used,
+        "engine_fallback_reason": eng_fem_fb if eng_fb_used else None,
+        "engine_fallback_reason_en": eng_fem_fb if eng_fb_used else None,
         "fem_grid": [fnx, fny, fnz],
         "fem_elem_mm": round(elem_mm, 2),
         "fem_iterations": fem_res.iterations,

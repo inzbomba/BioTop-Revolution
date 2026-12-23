@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 import json
+import logging
 import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 import numpy as np
 from scipy.ndimage import gaussian_filter, map_coordinates
 from skimage.measure import marching_cubes
@@ -15,11 +18,16 @@ from biotopo.engine.bionic_advanced import (
     _is_cellular_foam_material,
     render_plate_stress_map_top,
 )
+from biotopo.engine.gpu_kernels_wgpu import gpu_capsule_sdf_field, is_wgpu_compute_ready
+from biotopo.engine.narrow_band_sdf import evaluate_narrow_band_sdf, has_numba
+from biotopo.engine.sparse_block_sdf import extract_sdf_mesh
 from biotopo.engine.formwork import (
+    MOLD_BUILDER_MODES,
     apply_drain_holes_brep,
     apply_formwork_brep_finish,
     apply_formwork_shell_sdf,
     apply_universal_hollow_shell_sdf,
+    build_casting_mold,
     build_open_top_mold,
     build_removable_mold,
     collect_cavity_drain_points,
@@ -33,8 +41,12 @@ from biotopo.engine.precision import (
 from biotopo.formwork_materials import compute_formwork_engineering_report
 from biotopo.engine.topo_solver import (
     _capsule_arch_sdf,
+    _deflect_midpoint_around_obstacles,
     _eval_segment_capsules,
     _grid_axes_if_regular,
+    _is_exact_thickness_solid_body,
+    _is_pocket_cutout_stroke,
+    _load_zone_adds_boss,
     _point_hits_keepout,
     _stroke_passes_above_flat_top,
     _stroke_samples,
@@ -42,12 +54,15 @@ from biotopo.engine.topo_solver import (
     apply_effective_load_direction,
     bionic_solid_body_sdf,
     build_bionic_member_gussets_sdf,
+    build_fem_metrics,
     build_ground_contact_pads_sdf,
     build_skeletal_truss_sdf,
+    compute_clip_envelope,
     compute_fem_domain_bounds,
     compute_tight_active_bounds,
     effective_spatial_freedom,
     evaluate_ground_contact_stress_grid,
+    evaluate_strokes_sdf,
     get_effective_structural_material,
     get_grid_resolution,
     has_explicit_stroke_skeleton,
@@ -67,6 +82,44 @@ from biotopo.models import (
     get_ground_contact_zones,
     get_ground_plane_z,
 )
+
+
+def _eval_arch_union_narrow_band(
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    voxel_mm: float,
+    arch_specs: List[Tuple[np.ndarray, np.ndarray, np.ndarray, float, float, float, int, float]],
+    blend_k: float,
+) -> np.ndarray:
+    """Evaluate a smooth union of tapered capsule arches using two-level Narrow-Band SDF on regular grids."""
+    if not arch_specs:
+        return np.full(X.shape, 1e6, dtype=np.float32)
+
+    def _eval_coords(cx: np.ndarray, cy: np.ndarray, cz: np.ndarray) -> np.ndarray:
+        acc = np.full(cx.shape, 1e6, dtype=np.float32)
+        for p0, p1, off, r0, r1, r_min, n_seg, flare in arch_specs:
+            arch = _capsule_arch_sdf(
+                cx, cy, cz, p0, p1, off, r0, r1, min_radius_mm=r_min, n_segments=n_seg, flare_amp=flare
+            ).astype(np.float32, copy=False)
+            acc = _smooth_union(acc, arch, k=blend_k)
+        return acc.astype(np.float32, copy=False)
+
+    axes = _grid_axes_if_regular(X, Y, Z)
+    if axes is not None and X.size >= 32_768:
+        min_r_all = min(float(item[5]) for item in arch_specs)
+        st_nb = 3 if min_r_all >= 2.0 * float(voxel_mm) else 2
+        far_v = float(min(5e4, max(36.0, float(blend_k) * 5.0, float(voxel_mm) * 8.0)))
+
+        def _nb_fn(pts_xyz: np.ndarray) -> np.ndarray:
+            return _eval_coords(pts_xyz[:, 0], pts_xyz[:, 1], pts_xyz[:, 2])
+
+        nb_sdf, _ = evaluate_narrow_band_sdf(
+            _nb_fn, _nb_fn, axes[0], axes[1], axes[2], stride=st_nb, band_voxels=3, far_value=far_v
+        )
+        return nb_sdf.astype(np.float32, copy=False)
+
+    return _eval_coords(X, Y, Z)
 
 
 def _compute_flair_gain(bionic_flair: float) -> float:
@@ -106,11 +159,64 @@ def _nyquist_safe_scale(
     return max(float(scale_mm), min_periods_vox * float(voxel_mm), float(max_dim_mm) * 0.022, 4.4)
 
 
-def _domain_mid(X: np.ndarray, Y: np.ndarray, Z: np.ndarray) -> Tuple[float, float, float]:
+# D19 Lipschitz upper bounds per SDF pattern (measured max slope × 1.25 safety margin).
+SDF_PATTERN_LIPSCHITZ: Dict[str, float] = {
+    "solid": 1.0,
+    "octet_truss": 1.25,
+    "auxetic": 1.25,
+    "trabecular_bone": 1.7,
+    "voronoi_truss": 1.7,
+    "gyroid": 3.0,
+    "schwarz_p": 3.0,
+    "schwarz_d": 3.0,
+    "neovius": 3.0,
+    "spinodoid": 4.5,
+    "honeycomb_diatom": 5.5,
+    "bamboo_nodes": 5.5,
+    "plant_venation": 5.5,
+    "arboreal_canopy": 6.0,
+    "euplectella_glass": 5.5,
+    "nautilus_spiral": 10.5,
+    "bouligand_helicoid": 10.5,
+}
+
+_TPMS_PATTERNS = frozenset(("gyroid", "schwarz_p", "schwarz_d", "neovius"))
+
+
+def declare_sdf_lipschitz(
+    pattern: str,
+    *,
+    rib_amp_mm: float = 0.0,
+    scale_mm: float = 8.0,
+    base_lipschitz: float = 1.0,
+) -> float:
+    """Return a conservative declared Lipschitz constant for a pattern or surface relief."""
+    pat = str(pattern or "solid").strip().lower()
+    pat_l = float(SDF_PATTERN_LIPSCHITZ.get(pat, 6.0))
+    if float(rib_amp_mm) > 0.0:
+        relief_l = float(base_lipschitz) + 1.25 * 1.08 * float(rib_amp_mm) * (7.2 / max(float(scale_mm), 2.0))
+        return round(max(float(base_lipschitz), relief_l), 3)
+    return round(max(float(base_lipschitz), pat_l), 3)
+
+
+def _domain_mid(
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    domain_mid: Optional[Tuple[float, float, float]] = None,
+) -> Tuple[float, float, float]:
+    if domain_mid is not None:
+        return (float(domain_mid[0]), float(domain_mid[1]), float(domain_mid[2]))
+    if X.ndim == 3 and X.shape[0] > 0 and X.shape[1] > 0 and X.shape[2] > 0:
+        return (
+            0.5 * float(X[0, 0, 0] + X[-1, 0, 0]),
+            0.5 * float(Y[0, 0, 0] + Y[0, -1, 0]),
+            0.5 * float(Z[0, 0, 0] + Z[0, 0, -1]),
+        )
     return (
-        0.5 * float(X[0, 0, 0] + X[-1, 0, 0]),
-        0.5 * float(Y[0, 0, 0] + Y[0, -1, 0]),
-        0.5 * float(Z[0, 0, 0] + Z[0, 0, -1]),
+        0.5 * float(np.min(X) + np.max(X)),
+        0.5 * float(np.min(Y) + np.max(Y)),
+        0.5 * float(np.min(Z) + np.max(Z)),
     )
 
 
@@ -295,14 +401,22 @@ def _arboreal_canopy_field(
     centers: List[Tuple[float, float, float]],
     voxel_mm: float = 1.0,
     max_dim_mm: float = 120.0,
+    domain_mid: Optional[Tuple[float, float, float]] = None,
+    z_bounds: Optional[Tuple[float, float]] = None,
 ) -> np.ndarray:
     """
     Symmetric 3D Arboreal Canopy / Bifurcating Y-Limb Field in [0, 1]:
     thick sinuous primary boughs lower down, bifurcating diagonally into upper crown filigree with clear open gaps.
     """
-    mx, my, mz = _domain_mid(X, Y, Z)
-    zmin = float(Z[0, 0, 0])
-    zmax = float(Z[0, 0, -1])
+    mx, my, mz = _domain_mid(X, Y, Z, domain_mid=domain_mid)
+    if z_bounds is not None:
+        zmin, zmax = float(z_bounds[0]), float(z_bounds[1])
+    elif Z.ndim == 3 and Z.shape[2] > 0:
+        zmin = float(Z[0, 0, 0])
+        zmax = float(Z[0, 0, -1])
+    else:
+        zmin = float(np.min(Z))
+        zmax = float(np.max(Z))
     zspan = max(12.0, zmax - zmin)
     h_frac = np.clip((Z - zmin) / zspan, 0.0, 1.0)
 
@@ -717,6 +831,7 @@ _ALL_SINGLE_PATTERNS = {
     "schwarz_d",
     "spinodoid",
     "auxetic",
+    "octet_truss",
     "honeycomb_diatom",
     "nautilus_spiral",
     "euplectella_glass",
@@ -766,6 +881,10 @@ def _eval_single_surface_relief_field(
         )
     if pattern == "auxetic":
         return _auxetic_field(X, Y, Z, scale_mm, voxel_mm, max_dim_mm)
+    if pattern == "octet_truss":
+        eff_scale = _nyquist_safe_scale(scale_mm, voxel_mm, max_dim_mm)
+        d_oct = _octet_truss_sdf(X, Y, Z, eff_scale, voxel_mm, max_dim_mm, max(voxel_mm * 0.9, eff_scale * 0.08))
+        return np.clip(1.0 - np.maximum(d_oct, 0.0) / max(eff_scale * 0.25, 1.0), 0.0, 1.0).astype(np.float32)
     if pattern == "honeycomb_diatom":
         return _honeycomb_diatom_field(X, Y, Z, scale_mm, centers, voxel_mm, max_dim_mm)
     if pattern == "nautilus_spiral":
@@ -1297,11 +1416,17 @@ def _octet_truss_sdf(
     voxel_mm: float,
     max_dim_mm: float,
     strut_r_mm: float | np.ndarray,
+    *,
+    sr_ref: Optional[float] = None,
 ) -> np.ndarray:
     """Analytic 3D XYZ + all 6 FCC/Octet diagonals spaceframe strut SDF in signed mm."""
-    sr_ref = float(np.median(strut_r_mm)) if isinstance(strut_r_mm, np.ndarray) else float(strut_r_mm)
+    sr_ref_val = (
+        float(sr_ref)
+        if sr_ref is not None
+        else (float(np.median(strut_r_mm)) if isinstance(strut_r_mm, np.ndarray) else float(strut_r_mm))
+    )
     eff_scale = _nyquist_safe_scale(
-        max(float(scale_mm) * 1.75, sr_ref * 8.0),
+        max(float(scale_mm) * 1.75, sr_ref_val * 8.0),
         voxel_mm,
         max_dim_mm,
         min_periods_vox=7.5,
@@ -2303,13 +2428,11 @@ def _build_sculpt_skeletal_truss_sdf(
                     shaft_pts.append(p_m)
 
             keep_outs = [z for z in spec_eff.zones if z.role == "keep_out"]
+            brace_arch_specs: List[Tuple[np.ndarray, np.ndarray, np.ndarray, float, float, float, int, float]] = []
             for p_sh in shaft_pts[:6]:
                 if float(np.linalg.norm(hub_pt - p_sh)) > 12.0:
                     off_b = np.array([0.0, 0.0, 0.08 * float(np.linalg.norm(hub_pt - p_sh))], dtype=np.float32)
-                    strut = _capsule_arch_sdf(
-                        X, Y, Z, p_sh, hub_pt, off_b, r_br * 0.96, r_br, min_radius_mm=r_br * 0.78, n_segments=7, flare_amp=0.10
-                    )
-                    braces = _smooth_union(braces, strut, k=max(1.5, seam_k * 0.7))
+                    brace_arch_specs.append((p_sh, hub_pt, off_b, r_br * 0.96, r_br, r_br * 0.78, 7, 0.10))
 
             # Cross-bracing on left & right leg pairs (strictly mid-leg, never near floor feet)
             left_pts = [p for p in shaft_pts if float(p[0]) < float(seat_pt[0]) - 5.0]
@@ -2320,10 +2443,8 @@ def _build_sculpt_skeletal_truss_sdf(
                     p_rear, p_front = side_pts_sorted[0], side_pts_sorted[-1]
                     if float(np.linalg.norm(p_front - p_rear)) > 14.0:
                         off_s = np.array([0.0, 0.0, 4.0], dtype=np.float32)
-                        strut_s = _capsule_arch_sdf(
-                            X, Y, Z, p_rear, p_front, off_s, r_br * 0.88, r_br * 0.88, min_radius_mm=r_br * 0.72, n_segments=6, flare_amp=0.06
-                        )
-                        braces = _smooth_union(braces, strut_s, k=max(1.5, seam_k * 0.7))
+                        brace_arch_specs.append((p_rear, p_front, off_s, r_br * 0.88, r_br * 0.88, r_br * 0.72, 6, 0.06))
+            braces = _eval_arch_union_narrow_band(X, Y, Z, voxel_mm, brace_arch_specs, blend_k=max(1.5, seam_k * 0.7))
 
             # Keep braces safely behind/under occupant clearance and clear of floor/cutouts
             floor_clear = (float(z_floor) + float(voxel_mm) * 2.5) - Z
@@ -3141,10 +3262,10 @@ def _apply_hyper_spatial_expansion(
                 )
             return off_vec.astype(np.float32)
 
-        spatial_cage = np.full(X.shape, 1e6, dtype=np.float32)
         k_sp = max(2.2, tube_r * 0.85, voxel_mm * 1.4)
         mid_hubs: List[np.ndarray] = []
         upper_hubs: List[np.ndarray] = []
+        cage_arch_specs: List[Tuple[np.ndarray, np.ndarray, np.ndarray, float, float, float, int, float]] = []
 
         for sgn_x in (-1.0, 1.0):
             # 1) Lateral outrigger flying buttress from lower leg / plinth to upper shoulder flank
@@ -3167,11 +3288,7 @@ def _apply_hyper_spatial_expansion(
             off_outrigger = _safe_midpoint_offset(
                 p_low, p_mid, np.array([sgn_x * fly_reach * 0.96, dorsal_sign_y * fly_reach * 0.28, -fly_reach * 0.08], dtype=np.float32)
             )
-            arch_out = _capsule_arch_sdf(
-                X, Y, Z, p_low, p_mid, off_outrigger, tube_r * 1.05, tube_r * 0.96,
-                min_radius_mm=tube_r * 0.78, n_segments=12, flare_amp=0.14,
-            )
-            spatial_cage = _smooth_union(spatial_cage, arch_out, k=k_sp)
+            cage_arch_specs.append((p_low, p_mid, off_outrigger, tube_r * 1.05, tube_r * 0.96, tube_r * 0.78, 12, 0.14))
             apex_out = 0.5 * (p_low + p_mid) + 0.5 * off_outrigger
             mid_hubs.append(apex_out)
 
@@ -3179,31 +3296,19 @@ def _apply_hyper_spatial_expansion(
             off_dorsal = _safe_midpoint_offset(
                 p_mid, p_top, np.array([sgn_x * fly_reach * 0.56, dorsal_sign_y * fly_reach * 0.95, fly_reach * 0.16], dtype=np.float32)
             )
-            arch_dor = _capsule_arch_sdf(
-                X, Y, Z, p_mid, p_top, off_dorsal, tube_r * 0.96, tube_r * 0.88,
-                min_radius_mm=tube_r * 0.75, n_segments=12, flare_amp=0.14,
-            )
-            spatial_cage = _smooth_union(spatial_cage, arch_dor, k=k_sp)
+            cage_arch_specs.append((p_mid, p_top, off_dorsal, tube_r * 0.96, tube_r * 0.88, tube_r * 0.75, 12, 0.14))
             apex_dor = 0.5 * (p_mid + p_top) + 0.5 * off_dorsal
             upper_hubs.append(apex_dor)
 
             # 3) Diagonal truss strut linking lateral outrigger apex directly to dorsal cathedral rib apex
             if eff_spatial > 0.35 and float(np.linalg.norm(apex_dor - apex_out)) > 10.0:
                 off_tie = np.array([sgn_x * fly_reach * 0.22, dorsal_sign_y * fly_reach * 0.26, 0.0], dtype=np.float32)
-                rib_tie = _capsule_arch_sdf(
-                    X, Y, Z, apex_out, apex_dor, off_tie, tube_r * 0.82, tube_r * 0.82,
-                    min_radius_mm=tube_r * 0.70, n_segments=10, flare_amp=0.08,
-                )
-                spatial_cage = _smooth_union(spatial_cage, rib_tie, k=k_sp)
+                cage_arch_specs.append((apex_out, apex_dor, off_tie, tube_r * 0.82, tube_r * 0.82, tube_r * 0.70, 10, 0.08))
 
         # 4) Dorsal cross-vault crown hoop connecting left & right soaring wings behind the backrest
         if len(upper_hubs) == 2 and float(np.linalg.norm(upper_hubs[1] - upper_hubs[0])) > 12.0:
             off_crown = np.array([0.0, dorsal_sign_y * fly_reach * 0.48, fly_reach * 0.22], dtype=np.float32)
-            crown_arch = _capsule_arch_sdf(
-                X, Y, Z, upper_hubs[0], upper_hubs[1], off_crown, tube_r * 0.84, tube_r * 0.84,
-                min_radius_mm=tube_r * 0.72, n_segments=10, flare_amp=0.08,
-            )
-            spatial_cage = _smooth_union(spatial_cage, crown_arch, k=k_sp)
+            cage_arch_specs.append((upper_hubs[0], upper_hubs[1], off_crown, tube_r * 0.84, tube_r * 0.84, tube_r * 0.72, 10, 0.08))
 
         if len(mid_hubs) == 2 and eff_spatial > 0.45 and float(np.linalg.norm(mid_hubs[1] - mid_hubs[0])) > 12.0:
             # Rear waist tension hoop connecting lateral outriggers cleanly behind the lumbar spine
@@ -3212,11 +3317,8 @@ def _apply_hyper_spatial_expansion(
             )
             for apex_m in mid_hubs:
                 off_m = np.array([0.0, dorsal_sign_y * fly_reach * 0.30, 0.0], dtype=np.float32)
-                waist_rib = _capsule_arch_sdf(
-                    X, Y, Z, apex_m, p_rear_center, off_m, tube_r * 0.78, tube_r * 0.82,
-                    min_radius_mm=tube_r * 0.68, n_segments=8, flare_amp=0.06,
-                )
-                spatial_cage = _smooth_union(spatial_cage, waist_rib, k=k_sp)
+                cage_arch_specs.append((apex_m, p_rear_center, off_m, tube_r * 0.78, tube_r * 0.82, tube_r * 0.68, 8, 0.06))
+        spatial_cage = _eval_arch_union_narrow_band(X, Y, Z, voxel_mm, cage_arch_specs, blend_k=k_sp)
     else:
         reach = max_dim * (0.04 + 0.11 * eff_spatial)
         arch_profile = np.maximum(np.sin(np.pi * np.clip((u_span - 0.03) / 0.94, 0.0, 1.0)), 0.0) ** 0.80
@@ -3322,6 +3424,9 @@ def _build_anchor_flange_sdf(
             if len(anc_pts) == 2 or dist_ij < max_dim * 0.95:
                 paired.add((min(i, j), max(i, j)))
 
+    seg_a_list: List[np.ndarray] = []
+    seg_b_list: List[np.ndarray] = []
+    seg_r_list: List[float] = []
     for i, j in sorted(paired):
         r_bar = max(
             voxel_mm * 1.45,
@@ -3330,8 +3435,30 @@ def _build_anchor_flange_sdf(
         )
         mid_ij = 0.5 * (anc_pts[i] + anc_pts[j])
         if not _point_hits_keepout(mid_ij, keep_outs, pad_mm=r_bar + 1.5):
-            bar_sdf = _eval_segment_capsules(X, Y, Z, [(anc_pts[i], r_bar), (anc_pts[j], r_bar)])
-            flange_sdf = np.minimum(flange_sdf, bar_sdf)
+            seg_a_list.append(anc_pts[i])
+            seg_b_list.append(anc_pts[j])
+            seg_r_list.append(float(r_bar))
+
+    if seg_a_list:
+        seg_a = np.asarray(seg_a_list, dtype=np.float32)
+        seg_b = np.asarray(seg_b_list, dtype=np.float32)
+        seg_r = np.asarray(seg_r_list, dtype=np.float32)
+
+        def _eval_flange(pts_xyz: np.ndarray) -> np.ndarray:
+            return gpu_capsule_sdf_field(pts_xyz, seg_a, seg_b, seg_r)[0]
+
+        axes = _grid_axes_if_regular(X, Y, Z)
+        if axes is not None and X.size >= 32_768 and not is_wgpu_compute_ready():
+            min_rb = float(np.min(seg_r))
+            st_nb = 4 if min_rb >= 2.5 * voxel_mm else (3 if min_rb >= 1.8 * voxel_mm else 2)
+            far_v = float(min(5e4, max(32.0, float(shell_mm) * 4.5, float(voxel_mm) * 8.0)))
+            flange_sdf, _ = evaluate_narrow_band_sdf(
+                _eval_flange, _eval_flange, axes[0], axes[1], axes[2], stride=st_nb, band_voxels=3, far_value=far_v
+            )
+            flange_sdf = flange_sdf.astype(np.float32, copy=False)
+        else:
+            pts_all = np.column_stack((X.ravel(), Y.ravel(), Z.ravel())).astype(np.float32)
+            flange_sdf = _eval_flange(pts_all).reshape(X.shape).astype(np.float32, copy=False)
 
     if np.any(flange_sdf < 1e5):
         (bx0, bx1), (by0, by1), (bz0, bz1) = compute_fem_domain_bounds(spec_eff)
@@ -3347,6 +3474,65 @@ def _build_anchor_flange_sdf(
             flange_sdf = np.maximum(flange_sdf, -zone_sdf(X, Y, Z, ko, use_hole=False))
 
     return flange_sdf
+
+
+def _apply_keep_out_sdf(
+    spec: BionicSpec,
+    sdf: np.ndarray,
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    voxel_mm: float,
+    exact_booleans: bool,
+    force_full_cut: bool = False,
+) -> np.ndarray:
+    """Enforce keep_out cavities strictly at the SDF level (full cut when voxel-only or forced, else inset pilot cut)."""
+    pilot_pad = max(1.0, float(voxel_mm) * 1.25)
+    for z in spec.zones:
+        if z.role != "keep_out":
+            continue
+        if z.shape == "polygon" and exact_booleans and not force_full_cut:
+            # Exact B-Rep polygon boolean in precision.apply_precision_cad_finish handles arbitrary polygons cleanly
+            continue
+        if force_full_cut or not exact_booleans:
+            ko_sdf = zone_sdf(X, Y, Z, z, use_hole=False)
+            sdf = np.maximum(sdf, -ko_sdf)
+        elif z.radius > pilot_pad * 1.6 and z.height > pilot_pad * 2.5:
+            hr_pilot = max(0.25, float(z.hole_radius) - pilot_pad) if z.hole_radius > 0.2 else 0.0
+            ko_pilot = z.model_copy(
+                update={
+                    "radius": max(0.5, float(z.radius) - pilot_pad),
+                    "hole_radius": hr_pilot,
+                    "height": max(1.0, float(z.height) - 2.0 * pilot_pad),
+                }
+            )
+            sdf = np.maximum(sdf, -zone_sdf(X, Y, Z, ko_pilot, use_hole=False))
+    return sdf.astype(np.float32)
+
+
+def _apply_support_and_load_pads_sdf(
+    spec: BionicSpec,
+    sdf: np.ndarray,
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    voxel_mm: float,
+    bbox_sdf: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Union anchor/ground_contact/load pads at the SDF level AFTER bbox and keep_out cuts."""
+    pad_zones = [z for z in spec.zones if z.role in ("anchor", "ground_contact", "load")]
+    if not pad_zones:
+        return sdf
+    pad_k = max(1.2, float(voxel_mm) * 0.9)
+    for bz in pad_zones:
+        pad_d = zone_sdf(X, Y, Z, bz, use_hole=False)
+        if bbox_sdf is not None:
+            pad_d = np.maximum(pad_d, bbox_sdf)
+        sdf = _smooth_union(sdf, pad_d, k=pad_k)
+    if bbox_sdf is not None:
+        # Keep smooth-union fillets strictly inside bounding_box_mm when clipping is enabled
+        sdf = np.maximum(sdf, bbox_sdf)
+    return sdf.astype(np.float32)
 
 
 def _apply_mechanical_or_organic_sdf(
@@ -4005,28 +4191,11 @@ def _apply_mechanical_or_organic_sdf(
                     sdf[sl_c] = _smooth_subtract(d_sub_c, sdf[sl_c], k=cut_smooth_k)
 
     # Clear keep_out cavities (full cut if voxel-only; inset pilot cut before B-Rep CAD so struts don't stub into holes)
-    pilot_pad = max(1.0, float(voxel_mm) * 1.25)
     for z in spec.zones:
         if not exact_booleans and z.role in ("anchor", "ground_contact", "load") and z.shape == "cylinder" and 0.2 < z.hole_radius < z.radius - 0.5:
             hole_sdf = zone_sdf(X, Y, Z, z.model_copy(update={"height": z.height + 16.0}), use_hole=True)
             sdf = np.maximum(sdf, -hole_sdf)
-        elif z.role == "keep_out":
-            if not exact_booleans:
-                ko_sdf = zone_sdf(X, Y, Z, z, use_hole=False)
-                sdf = np.maximum(sdf, -ko_sdf)
-            elif z.shape == "polygon":
-                # Exact B-Rep polygon boolean in precision.apply_precision_cad_finish handles arbitrary polygons cleanly
-                pass
-            elif z.radius > pilot_pad * 1.6 and z.height > pilot_pad * 2.5:
-                hr_pilot = max(0.25, float(z.hole_radius) - pilot_pad) if z.hole_radius > 0.2 else 0.0
-                ko_pilot = z.model_copy(
-                    update={
-                        "radius": max(0.5, float(z.radius) - pilot_pad),
-                        "hole_radius": hr_pilot,
-                        "height": max(1.0, float(z.height) - 2.0 * pilot_pad),
-                    }
-                )
-                sdf = np.maximum(sdf, -zone_sdf(X, Y, Z, ko_pilot, use_hole=False))
+    sdf = _apply_keep_out_sdf(spec, sdf, X, Y, Z, voxel_mm, exact_booleans=exact_booleans, force_full_cut=False)
 
     return sdf.astype(np.float32)
 
@@ -4677,7 +4846,7 @@ def _clamp_flat_top_mesh_vertices(
     spec: BionicSpec,
     voxel_mm: float,
 ) -> None:
-    """Hard-clamp post-smoothing vertices inside flat_top plate footprints down to the top plane (pkt 49)."""
+    """Hard-clamp post-smoothing vertices inside flat_top plate footprints down to the top plane."""
     flat_plates = [st for st in spec.strokes if st.kind == "plate" and bool(getattr(st, "flat_top", False))]
     if not flat_plates or len(mesh.vertices) == 0:
         return
@@ -5118,6 +5287,600 @@ def _compute_enclosed_cavity_volume_cm3(
     return round(max(0.0, float(percolation_audit.get("trapped_void_volume_cm3", 0.0))), 2)
 
 
+def _classify_sdf_v2_eligibility(
+    work_spec: BionicSpec,
+    *,
+    design_scope: str,
+    print_mode: str,
+    orig_core_mode: str,
+    orig_core_mix: List[str],
+    orig_core_expansion: float,
+    orig_avian_reinf: float,
+    orig_epiphysis_grad: bool,
+    orig_enclosed_infill: bool,
+    use_arch_shell: bool,
+    max_xphys: float = 0.0,
+) -> Tuple[bool, float, int, Optional[str], Optional[str]]:
+    """Classify whether `work_spec` can run on the low-RAM pointwise Sparse Block SDF (v2) path.
+
+    Returns ``(eligible, lipschitz, band_voxels, reason_pl, reason_en)``.
+    """
+    b = work_spec.bionic
+    pat = str(b.bio_pattern or "solid").strip().lower()
+    patterns_mix = list(getattr(b, "bio_patterns_mix", []) or [])
+    is_mix_or_auto = (pat in ("auto_supreme", "hybrid_mix")) or (len(patterns_mix) >= 2)
+    porosity = float(getattr(b, "trabecular_porosity", 0.42) or 0.0)
+    fw_cfg = getattr(b, "formwork", None)
+
+    if use_arch_shell:
+        return False, declare_sdf_lipschitz(pat), 2, "powłoka architektoniczna / relief", "architectural shell / relief"
+    if (fw_cfg is not None and fw_cfg.enabled) or float(getattr(b, "hollow_wall_mm", 0.0) or 0.0) > 0.05 or (
+        design_scope == "print_3d" and print_mode in ("hollow_shell", "formwork_fill")
+    ):
+        return False, 1.0, 2, "szalunek lub cienkościenna skorupa", "formwork or hollow shell"
+
+    is_solid_slicer = (design_scope == "print_3d" and print_mode == "solid_slicer")
+    b_core_fill_mat = str(getattr(b, "core_fill_material", "same") or "same").strip().lower()
+    b_foam_fiber = float(getattr(b, "foam_fiber_reinforcement", 0.0) or 0.0)
+    b_has_composite_core = b_core_fill_mat not in ("", "same", "none")
+    core_active = (not is_solid_slicer) and (
+        orig_core_mode not in ("auto", "monolithic_solid")
+        or len(orig_core_mix) >= 2
+        or orig_core_expansion > 0.01
+        or orig_avian_reinf > 0.01
+        or orig_epiphysis_grad
+        or b_has_composite_core
+        or b_foam_fiber > 0.01
+        or (design_scope == "print_3d" and print_mode == "bionic_infill" and orig_enclosed_infill)
+    )
+    if core_active:
+        return False, declare_sdf_lipschitz(pat), 2, "wewnętrzny rdzeń / ekspansja rdzenia", "internal core / core expansion"
+
+    adv_active = bool(getattr(b, "murray_vascular_channels", False)) or bool(
+        getattr(b, "tensegrity_dual_material", False)
+    ) or any(
+        float(getattr(b, attr, 0.0) or 0.0) > 0.01
+        for attr in (
+            "mattheck_bio_fillet",
+            "multiscale_hierarchy",
+            "stress_streamline_ribs",
+            "organic_warp_strength",
+            "bionic_fenestration",
+        )
+    )
+    if adv_active:
+        return False, declare_sdf_lipschitz(pat), 2, "zaawansowane modyfikatory organiczne", "advanced organic modifiers"
+
+    if str(b.archetype or "") == "organic_sculpt":
+        return False, declare_sdf_lipschitz(pat), 2, "rzeźbienie organiczne z maską", "organic sculpting with hard mask"
+
+    spec_eff = apply_effective_load_direction(work_spec)
+    active_modes = resolve_active_construction_modes(spec_eff)
+    body_modes = _select_diverse_modes([m for m in active_modes if m != "hyper_spatial"] or ["hyper_spatial"], max_count=5)
+    eff_spatial_arg = effective_spatial_freedom(spec_eff, active_modes)
+    has_mode_hint = any(getattr(st, "mode_hint", None) for st in (work_spec.strokes or ()))
+    if len(body_modes) >= 2 or eff_spatial_arg > 0.12 or has_mode_hint:
+        return False, declare_sdf_lipschitz(pat), 2, "miks trybów / ekspansja przestrzenna", "multi-mode blend / spatial expansion"
+
+    mode0 = body_modes[0]
+    if mode0 not in ("solid_shell", "skeletal_truss", "openwork_lattice"):
+        return (
+            False,
+            declare_sdf_lipschitz(pat),
+            2,
+            f"relief / rzeźbienie maską ({mode0})",
+            f"relief / hard-mask sculpting ({mode0})",
+        )
+
+    if mode0 == "solid_shell":
+        if (pat == "solid" and not is_mix_or_auto) or porosity < 0.05:
+            if any(st.kind == "plate" and bool(getattr(st, "flat_top", False)) for st in (work_spec.strokes or ())):
+                return False, 1.0, 2, "płyta flat_top (gradient 3D)", "flat_top plate (3D gradient)"
+            if has_explicit_stroke_skeleton(work_spec):
+                pos_st = [st for st in (work_spec.strokes or ()) if st.kind != "cutout"]
+                min_flat = min(
+                    (
+                        min(
+                            float(getattr(st, "flatten_y", 1.0) or 1.0),
+                            float(getattr(st, "flatten_z", 1.0) or 1.0),
+                        )
+                        for st in pos_st
+                    ),
+                    default=1.0,
+                )
+                has_dish = any(float(getattr(st, "dish_depth_mm", 0.0) or 0.0) > 0.01 for st in pos_st)
+                if has_dish or min_flat < 0.35:
+                    return (
+                        False,
+                        round(1.0 / max(min_flat, 0.04), 2),
+                        2,
+                        "silnie spłaszczone wstęgi / profil ergonomiczny (Classic)",
+                        "strongly flattened ribbons / ergonomic profile (Classic)",
+                    )
+                l_decl = round(max(1.85, min(2.35, 1.08 / max(min_flat, 0.45))), 2)
+                band_v = max(2, int(np.ceil(l_decl)))
+                return True, l_decl, band_v, None, None
+            return True, 2.2, 3, None, None
+        l_decl = declare_sdf_lipschitz(pat)
+        if pat in _TPMS_PATTERNS:
+            return False, l_decl, int(np.ceil(l_decl)), f"pole TPMS ({pat}, L={l_decl})", f"TPMS field ({pat}, L={l_decl})"
+        return False, l_decl, int(np.ceil(l_decl)), f"wzór organiczny / relief ({pat})", f"organic pattern / relief ({pat})"
+
+    if mode0 == "skeletal_truss":
+        if has_explicit_stroke_skeleton(work_spec):
+            return (
+                False,
+                1.8,
+                2,
+                "szkielet z pociągnięć + kratownica szkieletowa (Classic)",
+                "stroke skeleton + skeletal truss (Classic)",
+            )
+        if float(max_xphys) > 0.72:
+            return (
+                False,
+                2.0,
+                2,
+                "twarda maska mostków MES (skeletal_truss)",
+                "hard FEM bridge mask (skeletal_truss)",
+            )
+        return True, 1.8, 2, None, None
+
+    # openwork_lattice
+    if has_explicit_stroke_skeleton(work_spec):
+        l_decl = max(2.0, declare_sdf_lipschitz(pat))
+        return (
+            False,
+            l_decl,
+            max(2, int(np.ceil(l_decl))),
+            "szkielet z pociągnięć + krata ażurowa (Classic)",
+            "stroke skeleton + openwork lattice (Classic)",
+        )
+    if pat in ("octet_truss", "auxetic") and not is_mix_or_auto:
+        l_decl = max(2.0, declare_sdf_lipschitz(pat))
+        return True, l_decl, max(2, int(np.ceil(l_decl))), None, None
+    l_decl = declare_sdf_lipschitz(pat)
+    if pat in _TPMS_PATTERNS:
+        return False, l_decl, int(np.ceil(l_decl)), f"pole TPMS ({pat}, L={l_decl})", f"TPMS field ({pat}, L={l_decl})"
+    return False, l_decl, int(np.ceil(l_decl)), f"wzór organiczny ({pat})", f"organic pattern ({pat})"
+
+
+def _build_pointwise_v2_sdf_evaluator(
+    work_spec: BionicSpec,
+    fem_res: Any,
+    fem_dims: Tuple[int, int, int],
+    bounds: Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]],
+    xs: np.ndarray,
+    ys: np.ndarray,
+    zs: np.ndarray,
+    voxel_mm: float,
+    dx: float,
+    dy: float,
+    dz: float,
+):
+    """Build a deterministic pointwise ``(N,3)->(N,)`` SDF callback for D19 Sparse Block SDF v2."""
+    from scipy.ndimage import distance_transform_edt as _edt
+
+    spec_eff = apply_effective_load_direction(work_spec)
+    mat = get_effective_structural_material(spec_eff)
+    fnx, fny, fnz = fem_dims
+    nx, ny, nz = len(xs), len(ys), len(zs)
+    (xmin, xmax), (ymin, ymax), (zmin, zmax) = bounds
+
+    # Tiny FEM-resolution fields (typically < 100 KB total)
+    xphys_3d = fem_res.xphys.reshape((fnx, fny, fnz)).astype(np.float32)
+    vm_3d = fem_res.vm_stress.reshape((fnx, fny, fnz)).astype(np.float32)
+    active_fem_3d = (xphys_3d > 0.20).astype(np.float32)
+    vm_s_num = gaussian_filter(vm_3d * active_fem_3d, sigma=0.75)
+    vm_s_den = gaussian_filter(active_fem_3d, sigma=0.75)
+    vm_3d = np.where(vm_s_den > 0.05, vm_s_num / np.maximum(vm_s_den, 1e-4), vm_3d).astype(np.float32)
+
+    fem_bounds = (getattr(fem_res, "solver_stats", None) or {}).get("fem_bounds") or compute_fem_domain_bounds(spec_eff)
+    (fx0_f, fx1_f), (fy0_f, fy1_f), (fz0_f, fz1_f) = fem_bounds
+    fbx_f, fby_f, fbz_f = fx1_f - fx0_f, fy1_f - fy0_f, fz1_f - fz0_f
+    fem_elem_mm = max(fbx_f / max(fnx, 1), fby_f / max(fny, 1), fbz_f / max(fnz, 1))
+    bx, by, bz = spec_eff.bounding_box_mm
+    max_dim = max(bx, by, bz)
+
+    fem_metrics = build_fem_metrics(spec_eff, fem_res, fnx, fny, fnz)
+    load_shares = {
+        c["name"]: float(c.get("load_share_pct", 0.0)) / 100.0
+        for c in fem_metrics.get("ground_contacts", [])
+        if c.get("name")
+    }
+
+    pattern = str(spec_eff.bionic.bio_pattern or "solid").strip().lower()
+    active_modes = resolve_active_construction_modes(spec_eff)
+    body_modes = _select_diverse_modes([m for m in active_modes if m != "hyper_spatial"] or ["hyper_spatial"], max_count=5)
+    mode0 = body_modes[0]
+    scale_mm = float(spec_eff.bionic.trabecular_scale_mm)
+    porosity = float(spec_eff.bionic.trabecular_porosity)
+    target_sf = float(getattr(spec_eff.optimizer, "target_safety_factor", 2.0))
+    stress_limit = getattr(spec_eff.optimizer, "stress_limit_mpa", None)
+    sigma_design = (
+        float(stress_limit) / max(target_sf, 0.5)
+        if stress_limit is not None
+        else mat.allowable_mpa / max(target_sf, 0.5)
+    )
+    sf_scale = float(np.clip((target_sf / 2.0) ** 0.25, 0.85, 1.38))
+    sf_scale_env = float(np.clip(0.88 + 0.075 * target_sf, 0.90, 1.45))
+    shell_mm = max(voxel_mm * 1.45, float(spec_eff.bionic.cortical_shell_mm) * sf_scale, max_dim * 0.008)
+    seam_k = max(1.4, voxel_mm * 1.25)
+    boss_k = max(2.2, min(shell_mm * 1.15, max(3.0, voxel_mm * 2.5)))
+    exact_booleans = bool(getattr(spec_eff.bionic, "exact_cad_booleans", True))
+    clip_bbox_enabled = bool(getattr(spec_eff.bionic, "clip_to_bounding_box", False))
+    clip_env = compute_clip_envelope(spec_eff) if clip_bbox_enabled else ((0.0, 0.0),) * 3
+    ground_zones = get_ground_contact_zones(spec_eff)
+    solid_bodies = [z for z in spec_eff.zones if z.role == "solid_body"]
+    has_stroke_skel = has_explicit_stroke_skeleton(spec_eff)
+    pos_strokes_all = [st for st in spec_eff.strokes if st.kind != "cutout"]
+    cut_strokes_global = [st for st in spec_eff.strokes if st.kind == "cutout" and not getattr(st, "applies_to", None)]
+    plate_sts_boss = [st for st in spec_eff.strokes if st.kind == "plate" and len(st.points) >= 1]
+    smooth_iters_spec = int(getattr(spec_eff.bionic, "smoothing_iterations", 0) or 0)
+    blend_sb_k = max(1.2 * float(voxel_mm), float(spec_eff.bionic.organic_blend_radius) * 0.85)
+    flair = float(np.clip(getattr(spec_eff.bionic, "bionic_flair", 0.55), 0.0, 1.0))
+
+    # Build exact full-res FEM+EDT envelope SDF in 16-plane X-slabs (no X/Y/Z/IX/IY/IZ allocation!)
+    fem_sdf_hr: Optional[np.ndarray] = None
+    struct_drive_hr: Optional[np.ndarray] = None
+    if not has_stroke_skel:
+        ix_1d = (xs - fx0_f) / max(fbx_f, 1.0) * fnx - 0.5
+        iy_1d = (ys - fy0_f) / max(fby_f, 1.0) * fny - 0.5
+        iz_1d = (zs - fz0_f) / max(fbz_f, 1.0) * fnz - 0.5
+        rho_hr = np.empty((nx, ny, nz), dtype=np.float32)
+        vm_hr = np.empty((nx, ny, nz), dtype=np.float32)
+        slab = 16
+        for i0 in range(0, nx, slab):
+            i1 = min(i0 + slab, nx)
+            IXs, IYs, IZs = np.meshgrid(ix_1d[i0:i1], iy_1d, iz_1d, indexing="ij")
+            cs = np.array([IXs, IYs, IZs], dtype=np.float32)
+            del IXs, IYs, IZs
+            rho_hr[i0:i1] = map_coordinates(xphys_3d, cs, order=1, mode="constant", cval=0.0)
+            v_num = map_coordinates(vm_3d * active_fem_3d, cs, order=1, mode="constant", cval=0.0)
+            v_den = map_coordinates(active_fem_3d, cs, order=1, mode="constant", cval=0.0)
+            vm_hr[i0:i1] = np.where(
+                v_den > 0.15,
+                v_num / np.maximum(v_den, 1e-4),
+                map_coordinates(vm_3d, cs, order=1, mode="nearest"),
+            )
+            del cs, v_num, v_den
+
+        pre_sigma = float(np.clip((fem_elem_mm / max(voxel_mm, 0.35)) * 0.38, 1.25, 3.2))
+        np.clip(rho_hr, 0.0, 1.0, out=rho_hr)
+        rho_hr = gaussian_filter(rho_hr, sigma=pre_sigma).astype(np.float32, copy=False)
+        np.maximum(vm_hr, 0.0, out=vm_hr)
+        act_vm = (vm_hr > 1e-5).astype(np.float32)
+        sig_vm = max(1.0, pre_sigma * 0.85)
+        vm_den_s = gaussian_filter(act_vm, sigma=sig_vm)
+        vm_num_s = gaussian_filter(vm_hr * act_vm, sigma=sig_vm)
+        del act_vm
+        vm_hr = np.where(vm_den_s > 0.03, vm_num_s / np.maximum(vm_den_s, 1e-4), vm_hr).astype(np.float32, copy=False)
+        del vm_den_s, vm_num_s
+
+        if mode0 in ("openwork_lattice", "skeletal_truss"):
+            s_rat_drv = np.clip(vm_hr / max(sigma_design, 1e-3), 0.0, 2.5)
+            struct_drive_hr = np.clip(np.maximum(rho_hr, 0.45 * s_rat_drv), 0.0, 1.25).astype(np.float32)
+            del s_rat_drv
+
+        iso_level = float(np.clip(0.40 - (target_sf - 2.0) * 0.025, 0.28, 0.46))
+        solid_m_hr = rho_hr >= iso_level
+        del rho_hr
+        fem_sdf_hr = _edt(~solid_m_hr, sampling=(dx, dy, dz)).astype(np.float32)
+        fem_sdf_hr -= _edt(solid_m_hr, sampling=(dx, dy, dz)).astype(np.float32)
+        del solid_m_hr
+        s_rat_env = np.clip(vm_hr / max(float(spec_eff.optimizer.stress_limit_mpa or (mat.allowable_mpa / max(1.0, target_sf))), 0.25), 0.0, 2.5)
+        del vm_hr
+        fem_sdf_hr -= (np.clip(s_rat_env - 0.65, 0.0, 2.0) * max(1.4, voxel_mm * 1.55)).astype(np.float32)
+        del s_rat_env
+        post_sigma = float(np.clip(1.25 * ((fem_elem_mm / max(voxel_mm, 0.4)) ** 0.25), 1.2, 2.3))
+        fem_sdf_hr = gaussian_filter(fem_sdf_hr, sigma=post_sigma).astype(np.float32, copy=False)
+
+    # Precompute spine arch specs for non-stroke brackets
+    anchors = [z for z in spec_eff.zones if z.role in ("anchor", "ground_contact")]
+    loads = [z for z in spec_eff.zones if z.role == "load"]
+    keep_outs = [z for z in spec_eff.zones if z.role == "keep_out"]
+    blend_k_env = max(3.5, float(spec_eff.bionic.cortical_shell_mm) * 3.2, max_dim * 0.025)
+    min_strut_r_env = max(2.0 * voxel_mm, float(spec_eff.bionic.cortical_shell_mm) * 1.15, max_dim * 0.015, 2.5) * sf_scale_env
+    spine_arches: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, float, float]] = []
+    if not has_stroke_skel:
+        g_vec = np.array(spec_eff.loads.gravity_dir, dtype=np.float32) * float(spec_eff.loads.gravity_g)
+        w_rad = np.radians(spec_eff.loads.wind_dir_deg)
+        w_vec = np.array([np.cos(w_rad), np.sin(w_rad), 0.0], dtype=np.float32) * float(spec_eff.loads.wind_kpa * 40.0)
+        for anc in anchors:
+            p_anc = np.array(anc.center, dtype=np.float32)
+            for ld in loads:
+                p_ld = np.array(ld.center, dtype=np.float32)
+                span_vec = p_ld - p_anc
+                span_len = float(np.linalg.norm(span_vec)) + 1e-5
+                f_vec = np.array(ld.force_vector, dtype=np.float32) * float(spec_eff.loads.dynamic_factor) + g_vec * 35.0 + w_vec
+                f_norm = float(np.linalg.norm(f_vec))
+                f_dir = f_vec / f_norm if f_norm > 1e-3 else np.array([0.0, 0.0, -1.0], dtype=np.float32)
+                ortho = f_dir - np.dot(f_dir, span_vec / span_len) * (span_vec / span_len)
+                on = float(np.linalg.norm(ortho))
+                ortho = ortho / on if on > 1e-3 else np.array([0.0, 0.0, 1.0], dtype=np.float32)
+                load_scale = float(np.clip(1.0 + 0.08 * np.log1p(f_norm / max(mat.yield_mpa, 5.0)), 0.85, 1.45))
+                r_a = max(min_strut_r_env, anc.radius * 0.56 * load_scale)
+                r_l = max(min_strut_r_env, ld.radius * 0.56 * load_scale)
+                arch_amp = max(7.0, (0.18 + 0.025 * min(spec_eff.loads.gravity_g, 5.0)) * span_len)
+                r_c_top = max(r_a, r_l, min_strut_r_env)
+                r_c_bot = max(r_a * 0.92, r_l * 0.92, min_strut_r_env)
+                z_bot_floor = fz0_f + r_c_bot * 0.85
+                if anc.role == "ground_contact" or (anc.axis == "z" and (anc.center[2] - anc.height * 0.5) <= (fz0_f + 0.18 * fbz_f)):
+                    z_bot_floor = max(z_bot_floor, anc.center[2] - anc.height * 0.5 + r_c_bot * 0.45)
+                if ld.role == "ground_contact" or (ld.axis == "z" and (ld.center[2] - ld.height * 0.5) <= (fz0_f + 0.18 * fbz_f)):
+                    z_bot_floor = max(z_bot_floor, ld.center[2] - ld.height * 0.5 + r_c_bot * 0.45)
+                z_top_ceil = fz1_f - r_c_top * 0.85
+
+                def _clamp_off(off_v: np.ndarray, r_tube: float) -> np.ndarray:
+                    ov = np.array(off_v, dtype=np.float32)
+                    mp = 0.5 * (p_anc + p_ld)
+                    ap = mp + 0.5 * ov
+                    if ap[0] < fx0_f + r_tube:
+                        ov[0] = 2.0 * (fx0_f + r_tube - mp[0])
+                    elif ap[0] > fx1_f - r_tube:
+                        ov[0] = 2.0 * (fx1_f - r_tube - mp[0])
+                    if ap[1] < fy0_f + r_tube:
+                        ov[1] = 2.0 * (fy0_f + r_tube - mp[1])
+                    elif ap[1] > fy1_f - r_tube:
+                        ov[1] = 2.0 * (fy1_f - r_tube - mp[1])
+                    if ap[2] < z_bot_floor:
+                        ov[2] = 2.0 * (z_bot_floor - mp[2])
+                    elif ap[2] > z_top_ceil:
+                        ov[2] = 2.0 * (z_top_ceil - mp[2])
+                    return ov
+
+                ot = _clamp_off(_deflect_midpoint_around_obstacles(p_anc, p_ld, -ortho * arch_amp, keep_outs), r_c_top)
+                ob = _clamp_off(_deflect_midpoint_around_obstacles(p_anc, p_ld, ortho * (arch_amp * 0.9), keep_outs), r_c_bot)
+                spine_arches.append((p_anc, p_ld, ot, ob, r_a, r_l, min_strut_r_env))
+
+    # Precompute anchor flange segments for openwork_lattice
+    flange_segs: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
+    if mode0 == "openwork_lattice" and len(anchors) >= 2:
+        anc_pts = [np.array(a.center, dtype=np.float32) for a in anchors]
+        paired: set[Tuple[int, int]] = set()
+        for i in range(len(anc_pts)):
+            dists = sorted((float(np.linalg.norm(anc_pts[i] - anc_pts[j])), j) for j in range(len(anc_pts)) if j != i)
+            for dist_ij, j in dists[:2]:
+                if len(anc_pts) == 2 or dist_ij < max_dim * 0.95:
+                    paired.add((min(i, j), max(i, j)))
+        sa_l, sb_l, sr_l = [], [], []
+        for i, j in sorted(paired):
+            r_bar = max(voxel_mm * 1.45, shell_mm * 1.15, min(min(float(anchors[i].radius), float(anchors[j].radius)) * 0.55, shell_mm * 1.85))
+            if not _point_hits_keepout(0.5 * (anc_pts[i] + anc_pts[j]), keep_outs, pad_mm=r_bar + 1.5):
+                sa_l.append(anc_pts[i])
+                sb_l.append(anc_pts[j])
+                sr_l.append(float(r_bar))
+        if sa_l:
+            flange_segs = (np.asarray(sa_l, dtype=np.float32), np.asarray(sb_l, dtype=np.float32), np.asarray(sr_l, dtype=np.float32))
+
+    # Precompute deterministic sr_ref for octet_truss (so eff_scale matches Classic & is batch-invariant)
+    min_strut_r_lat = max(voxel_mm * 1.2, 1.05)
+    base_strut_r_lat = max(min_strut_r_lat, min(shell_mm * 0.88, max_dim * 0.025) * (1.12 - porosity * 0.45) * sf_scale)
+    octet_sr_ref = float(base_strut_r_lat * (0.74 + 0.56 * 0.5))
+    if mode0 == "openwork_lattice" and pattern == "octet_truss":
+        if struct_drive_hr is not None:
+            octet_sr_ref = float(np.median(base_strut_r_lat * (0.74 + 0.56 * struct_drive_hr)))
+        else:
+            s_rat_f = np.clip(vm_3d / max(sigma_design, 1e-3), 0.0, 2.5)
+            drv_f = np.clip(np.maximum(xphys_3d, 0.45 * s_rat_f), 0.0, 1.25)
+            octet_sr_ref = float(np.median(base_strut_r_lat * (0.74 + 0.56 * drv_f)))
+
+    boss_zones: List[FunctionalZone] = []
+    for z in spec_eff.zones:
+        if z.role in ("anchor", "load"):
+            if z.role == "load":
+                flag = getattr(z, "add_solid_boss", None)
+                if flag is False:
+                    continue
+                if flag is None and plate_sts_boss and float(getattr(z, "hole_radius", 0.0)) <= 0.0:
+                    cx_a = np.array([float(z.center[0])], dtype=np.float32)
+                    cy_a = np.array([float(z.center[1])], dtype=np.float32)
+                    cz_a = np.array([float(z.center[2])], dtype=np.float32)
+                    z_reach = max(float(z.radius), float(z.height) * 0.5, 1.0)
+                    if any(float(_stroke_sdf_single(cx_a, cy_a, cz_a, pst)[0]) <= z_reach + 1.5 for pst in plate_sts_boss):
+                        continue
+            boss_zones.append(z)
+
+    border_eps_lip = np.float32(0.5 * min(dx, dy, dz))
+    x0_b, x1_b = np.float32(xs[0]), np.float32(xs[-1])
+    y0_b, y1_b = np.float32(ys[0]), np.float32(ys[-1])
+    z0_b, z1_b = np.float32(zs[0]), np.float32(zs[-1])
+
+    def _sample_fem_drive(px: np.ndarray, py: np.ndarray, pz: np.ndarray) -> np.ndarray:
+        if struct_drive_hr is not None:
+            hr_pts = np.vstack((
+                (px - x0_b) / max(dx, 1e-5),
+                (py - y0_b) / max(dy, 1e-5),
+                (pz - z0_b) / max(dz, 1e-5),
+            ))
+            return map_coordinates(struct_drive_hr, hr_pts, order=1, mode="nearest").astype(np.float32)
+        ix = (px - fx0_f) / max(fbx_f, 1.0) * fnx - 0.5
+        iy = (py - fy0_f) / max(fby_f, 1.0) * fny - 0.5
+        iz = (pz - fz0_f) / max(fbz_f, 1.0) * fnz - 0.5
+        c_pts = np.vstack((ix, iy, iz))
+        rho = map_coordinates(xphys_3d, c_pts, order=1, mode="constant", cval=0.0).astype(np.float32)
+        v_num = map_coordinates(vm_3d * active_fem_3d, c_pts, order=1, mode="constant", cval=0.0)
+        v_den = map_coordinates(active_fem_3d, c_pts, order=1, mode="constant", cval=0.0)
+        vm = np.where(
+            v_den > 0.15,
+            v_num / np.maximum(v_den, 1e-4),
+            map_coordinates(vm_3d, c_pts, order=1, mode="nearest"),
+        ).astype(np.float32)
+        sr = np.clip(vm / max(sigma_design, 1e-3), 0.0, 2.5)
+        return np.clip(np.maximum(rho, 0.45 * sr), 0.0, 1.25).astype(np.float32)
+
+    def _eval_envelope(px: np.ndarray, py: np.ndarray, pz: np.ndarray, struct_drive: np.ndarray) -> np.ndarray:
+        if has_stroke_skel:
+            stroke_blend_k = float(
+                np.clip(spec_eff.bionic.organic_blend_radius * (0.45 + 0.35 * flair), max(1.2, voxel_mm * 0.9), 4.2)
+            )
+            targeted_cuts = [st for st in spec_eff.strokes if st.kind == "cutout" and getattr(st, "applies_to", None)]
+            env = (
+                evaluate_strokes_sdf(
+                    px, py, pz, pos_strokes_all + targeted_cuts, blend_k=stroke_blend_k, allow_dish=False,
+                    voxel_mm=voxel_mm, smoothing_iterations=smooth_iters_spec,
+                )
+                if pos_strokes_all
+                else np.full(px.shape, 1e6, dtype=np.float32)
+            )
+            for sb in solid_bodies:
+                if _is_exact_thickness_solid_body(sb):
+                    env = np.minimum(env, zone_sdf(px, py, pz, sb, use_hole=False))
+                else:
+                    env = _smooth_union(env, bionic_solid_body_sdf(px, py, pz, sb, spec_eff), k=stroke_blend_k)
+            zone_k = max(1.4, min(stroke_blend_k, 2.8))
+            plate_strokes_sk = [st for st in pos_strokes_all if st.kind == "plate"]
+            for zn in spec_eff.zones:
+                if zn.role in ("anchor", "ground_contact") or (zn.role == "load" and _load_zone_adds_boss(zn, plate_strokes_sk)):
+                    env = _smooth_union(env, zone_sdf(px, py, pz, zn, use_hole=False), k=zone_k)
+            if ground_zones:
+                gp_d, zg = build_ground_contact_pads_sdf(px, py, pz, spec_eff, voxel_mm, load_shares=load_shares)
+                env = _smooth_union(env, gp_d, k=max(1.5, min(stroke_blend_k * 0.55, voxel_mm * 1.35)))
+                if zg is not None:
+                    env = np.maximum(env, np.float32(zg) - pz)
+            for cst in cut_strokes_global:
+                env = np.maximum(env, -_stroke_sdf_single(px, py, pz, cst))
+            for ko in keep_outs:
+                env = np.maximum(env, -zone_sdf(px, py, pz, ko, use_hole=False))
+            return env.astype(np.float32)
+
+        assert fem_sdf_hr is not None
+        hr_pts = np.vstack((
+            (px - x0_b) / max(dx, 1e-5),
+            (py - y0_b) / max(dy, 1e-5),
+            (pz - z0_b) / max(dz, 1e-5),
+        ))
+        env = map_coordinates(fem_sdf_hr, hr_pts, order=1, mode="nearest").astype(np.float32)
+        if spine_arches:
+            sp_d = np.full(px.shape, 1e6, dtype=np.float32)
+            for p_anc, p_ld, ot, ob, r_a, r_l, msr in spine_arches:
+                st_t = _capsule_arch_sdf(px, py, pz, p_anc, p_ld, ot, r_a, r_l, msr)
+                st_b = _capsule_arch_sdf(px, py, pz, p_anc, p_ld, ob, r_a * 0.92, r_l * 0.92, msr)
+                sp_d = _smooth_union(sp_d, _smooth_union(st_t, st_b, k=blend_k_env), k=blend_k_env)
+            env = _smooth_union(env, sp_d, k=max(3.5, voxel_mm * 3.0))
+        for sb in solid_bodies:
+            if _is_exact_thickness_solid_body(sb):
+                env = np.minimum(env, zone_sdf(px, py, pz, sb, use_hole=False))
+            else:
+                env = _smooth_union(env, bionic_solid_body_sdf(px, py, pz, sb, spec_eff), k=blend_sb_k)
+        if pos_strokes_all:
+            env = _smooth_union(
+                env,
+                evaluate_strokes_sdf(px, py, pz, pos_strokes_all, blend_k=blend_sb_k, voxel_mm=voxel_mm, smoothing_iterations=smooth_iters_spec),
+                k=blend_sb_k,
+            )
+        for cst in cut_strokes_global:
+            env = np.maximum(env, -_stroke_sdf_single(px, py, pz, cst))
+        for ko in keep_outs:
+            cz = ko.model_copy(
+                update={
+                    "radius": ko.radius + max(min_strut_r_env * 1.4, 4.5),
+                    "height": min(ko.height * 0.75, max_dim * 0.6),
+                }
+            )
+            near_e = np.maximum(zone_sdf(px, py, pz, cz, use_hole=False), env - 10.0)
+            env = _smooth_union(env, near_e, k=blend_k_env * 0.65)
+        if ground_zones:
+            gp_d, zg = build_ground_contact_pads_sdf(px, py, pz, spec_eff, voxel_mm, load_shares=load_shares)
+            env = _smooth_union(env, gp_d, k=max(1.5, min(blend_sb_k * 0.55, voxel_mm * 1.35)))
+            if zg is not None:
+                env = np.maximum(env, np.float32(zg) - pz)
+        return env.astype(np.float32)
+
+    def fine_eval_fn(pts: np.ndarray) -> np.ndarray:
+        p32 = np.asarray(pts, dtype=np.float32)
+        px, py, pz = p32[:, 0], p32[:, 1], p32[:, 2]
+        if px.size == 0:
+            return np.empty(0, dtype=np.float32)
+
+        struct_drive = _sample_fem_drive(px, py, pz)
+        env = _eval_envelope(px, py, pz, struct_drive)
+
+        if mode0 == "skeletal_truss":
+            sdf = build_skeletal_truss_sdf(
+                spec_eff, px, py, pz, voxel_mm, rho_fem=struct_drive, strut_scale=0.98 * sf_scale, chords_only=False
+            )
+        elif mode0 == "openwork_lattice":
+            strut_r_pt = (base_strut_r_lat * (0.74 + 0.56 * struct_drive)).astype(np.float32)
+            if pattern == "octet_truss":
+                lattice = _octet_truss_sdf(px, py, pz, scale_mm, voxel_mm, max_dim, strut_r_pt, sr_ref=octet_sr_ref)
+            else:
+                lattice = _open_auxetic_sdf(px, py, pz, scale_mm, voxel_mm, max_dim, strut_r_pt, porosity=porosity, rho_fem=struct_drive)
+            for bz_z in spec_eff.zones:
+                if bz_z.role in ("anchor", "ground_contact", "load"):
+                    bd = zone_sdf(px, py, pz, bz_z, use_hole=False)
+                    lattice = lattice + np.maximum(0.0, 0.8 - bd) * 1.5
+            smooth_clip_k = max(2.2, voxel_mm * 2.0, shell_mm * 0.85)
+            lattice_body = _smooth_intersect(env, lattice, k=smooth_clip_k)
+            rim_chords = build_skeletal_truss_sdf(
+                spec_eff, px, py, pz, voxel_mm, rho_fem=None, strut_scale=0.72 * sf_scale, chords_only=True
+            )
+            rim_bounded = np.maximum(rim_chords, env - shell_mm * 1.2)
+            if flange_segs is not None:
+                sa, sb_s, sr = flange_segs
+                flange_d = gpu_capsule_sdf_field(p32, sa, sb_s, sr)[0].astype(np.float32)
+                cx_d, hx_d = 0.5 * (fx0_f + fx1_f), 0.5 * (fx1_f - fx0_f)
+                cy_d, hy_d = 0.5 * (fy0_f + fy1_f), 0.5 * (fy1_f - fy0_f)
+                cz_d, hz_d = 0.5 * (fz0_f + fz1_f), 0.5 * (fz1_f - fz0_f)
+                dbox = np.maximum(np.maximum(np.abs(px - cx_d) - hx_d, np.abs(py - cy_d) - hy_d), np.abs(pz - cz_d) - hz_d)
+                flange_d = np.maximum(flange_d, dbox)
+                for ko in keep_outs:
+                    flange_d = np.maximum(flange_d, -zone_sdf(px, py, pz, ko, use_hole=False))
+                rim_bounded = np.minimum(rim_bounded, flange_d)
+            sdf = _smooth_union(lattice_body, rim_bounded, k=max(2.2, shell_mm * 1.05))
+        else:
+            sdf = env
+
+        for bz_z in boss_zones:
+            sdf = _smooth_union(sdf, zone_sdf(px, py, pz, bz_z, use_hole=False), k=boss_k)
+
+        if ground_zones:
+            gp_d, zg = build_ground_contact_pads_sdf(px, py, pz, spec_eff, voxel_mm, load_shares=load_shares)
+            if zg is not None:
+                sdf = _smooth_union(sdf, gp_d, k=max(1.4, min(seam_k, voxel_mm * 1.25)))
+                sdf = np.maximum(sdf, np.float32(zg) - pz)
+
+        cut_smooth_k = min(max(1.1, float(voxel_mm) * 1.05), 2.4)
+        for cst in cut_strokes_global:
+            sdf = _smooth_subtract(_stroke_sdf_single(px, py, pz, cst), sdf, k=cut_smooth_k)
+
+        if not exact_booleans:
+            for z in spec_eff.zones:
+                if z.role in ("anchor", "ground_contact", "load") and z.shape == "cylinder" and 0.2 < z.hole_radius < z.radius - 0.5:
+                    hole_d = zone_sdf(px, py, pz, z.model_copy(update={"height": z.height + 16.0}), use_hole=True)
+                    sdf = np.maximum(sdf, -hole_d)
+        sdf = _apply_keep_out_sdf(spec_eff, sdf, px, py, pz, voxel_mm, exact_booleans=exact_booleans, force_full_cut=False)
+
+        bbox_d = None
+        if clip_bbox_enabled:
+            (cx0, cx1), (cy0, cy1), (cz0, cz1) = clip_env
+            bbox_d = np.maximum.reduce([
+                np.abs(px - np.float32(0.5 * (cx0 + cx1))) - np.float32(0.5 * (cx1 - cx0)),
+                np.abs(py - np.float32(0.5 * (cy0 + cy1))) - np.float32(0.5 * (cy1 - cy0)),
+                np.abs(pz - np.float32(0.5 * (cz0 + cz1))) - np.float32(0.5 * (cz1 - cz0)),
+            ]).astype(np.float32)
+            sdf = np.maximum(sdf, bbox_d)
+        if keep_outs:
+            sdf = _apply_keep_out_sdf(spec_eff, sdf, px, py, pz, voxel_mm, exact_booleans=exact_booleans, force_full_cut=False)
+        if clip_bbox_enabled:
+            sdf = _apply_support_and_load_pads_sdf(spec_eff, sdf, px, py, pz, voxel_mm, bbox_sdf=bbox_d)
+
+        # 1-Lipschitz positive boundary seal so Sparse Block SDF stays watertight without slope spikes
+        d_wall = np.minimum.reduce([px - x0_b, x1_b - px, py - y0_b, y1_b - py, pz - z0_b, z1_b - pz])
+        sdf = np.maximum(sdf, border_eps_lip - d_wall)
+        return sdf.astype(np.float32)
+
+    def _env_eval_fn(pts: np.ndarray) -> np.ndarray:
+        p32 = np.asarray(pts, dtype=np.float32)
+        if p32.size == 0:
+            return np.empty(0, dtype=np.float32)
+        px, py, pz = p32[:, 0], p32[:, 1], p32[:, 2]
+        return _eval_envelope(px, py, pz, _sample_fem_drive(px, py, pz))
+
+    fine_eval_fn.eval_envelope = _env_eval_fn  # type: ignore[attr-defined]
+
+    return fine_eval_fn, fem_metrics, vm_3d, fem_bounds, fnx, fny, fnz
+
+
 def generate_bionic_mesh(
     spec: BionicSpec,
     output_dir: Path,
@@ -5228,6 +5991,12 @@ def generate_bionic_mesh(
     else:
         eff_print_wall_mm = max(1.2, float(work_spec.bionic.nozzle_mm) * 3.0)
 
+    from biotopo.print3d.reality_bridge import resolve_active_reality_calibration
+
+    rc_cal = resolve_active_reality_calibration(work_spec)
+    if rc_cal.get("active") and abs(float(rc_cal.get("calibrated_wall_offset_mm", 0.0))) > 1e-4:
+        eff_print_wall_mm = max(0.4, eff_print_wall_mm + float(rc_cal["calibrated_wall_offset_mm"]))
+
     if design_scope == "conceptual" and orig_core_mode != "auto" and not bool(getattr(work_spec.bionic.formwork, "enabled", False)):
         if orig_core_mode == "monolithic_solid":
             work_spec.bionic.construction_mode = "solid_shell"
@@ -5329,7 +6098,7 @@ def generate_bionic_mesh(
         )
     fw_cfg = getattr(work_spec.bionic, "formwork", None)
     if fw_cfg is not None and fw_cfg.enabled:
-        if fw_cfg.mode in ("removable_mold", "open_top"):
+        if fw_cfg.mode in MOLD_BUILDER_MODES:
             fw_pad = float(fw_cfg.mold_wall_mm) + 6.0
         elif fw_cfg.dimension_reference == "inner":
             fw_pad = float(fw_cfg.wall_mm) + 6.0
@@ -5352,40 +6121,38 @@ def generate_bionic_mesh(
     dy = float(ys[1] - ys[0])
     dz = float(zs[1] - zs[0])
 
-    X, Y, Z = np.meshgrid(xs, ys, zs, indexing="ij")
-    rho_fem, envelope_sdf, vm_highres, fem_metrics, principal_dir_field = solve_bionic_topology(
-        work_spec, X, Y, Z, voxel_mm, cached_fem=cached_fem, bounds=bounds, return_principal_field=True
-    )
-
     is_arch = is_architectural_or_room_spec(work_spec)
     has_room_cavs = any(z.role == "room_cavity" for z in work_spec.zones)
-    arch_wall_mm = 2.4
-    arch_openings: Optional[List[FunctionalZone]] = None
-    arch_floor_z: Optional[float] = None
+    has_structural_zones = any(z.role in ("anchor", "ground_contact", "load") for z in work_spec.zones)
+    use_arch_shell = is_arch and (has_room_cavs or (not has_explicit_stroke_skeleton(work_spec) and not has_structural_zones))
 
+    engine_requested = "v2" if str(getattr(spec, "engine", "classic") or "classic").strip().lower() == "v2" else "classic"
+    engine_sdf_used = "classic"
+    engine_sdf_path = "dense"
+    engine_sdf_fallback_reason: Optional[str] = None
+    engine_sdf_fallback_reason_en: Optional[str] = None
+    engine_sdf_lipschitz: Optional[float] = None
+    engine_sdf_guard: Optional[Dict[str, Any]] = None
+    engine_sdf_guard_time_s: Optional[float] = None
+    v2_mesh_ready = False
+    v2_vm_3d: Optional[np.ndarray] = None
+    v2_fem_bounds: Optional[Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]] = None
+    v2_fem_dims: Optional[Tuple[int, int, int]] = None
+    verts = None
+    faces = None
+    vm_highres: Optional[np.ndarray] = None
     sdf_extra_meta: Dict[str, Any] = {}
-    if is_arch and (has_room_cavs or not has_explicit_stroke_skeleton(work_spec)):
-        sdf, arch_wall_mm, arch_openings, arch_floor_z = _build_bionic_architecture_sdf(
-            work_spec, X, Y, Z, voxel_mm, rho_fem, principal_dir_field=principal_dir_field
-        )
-    else:
-        load_shares = {
-            c["name"]: float(c.get("load_share_pct", 0.0)) / 100.0
-            for c in fem_metrics.get("ground_contacts", [])
-            if c.get("name")
-        }
-        sdf = _apply_mechanical_or_organic_sdf(
-            work_spec, X, Y, Z, voxel_mm, rho_fem, envelope_sdf, vm_highres=vm_highres,
-            load_shares=load_shares, meta_out=sdf_extra_meta, principal_dir_field=principal_dir_field,
-        )
-
     vascular_report: Optional[Dict[str, Any]] = None
-    if bool(getattr(work_spec.bionic, "murray_vascular_channels", False)):
-        from biotopo.engine.vascular import build_murray_vascular_sdf
-
-        sdf, vascular_report = build_murray_vascular_sdf(work_spec, X, Y, Z, sdf, voxel_mm)
-
-    # --- Advanced Bionic & Organic Features (1-5) ---
+    tensegrity_report: Optional[Dict[str, Any]] = None
+    fw_ctx: Optional[Dict[str, Any]] = None
+    hollow_ctx: Optional[Dict[str, Any]] = None
+    exact_sdf_for_mold: Optional[np.ndarray] = None
+    drain_pts_for_brep: List[Tuple[Tuple[float, float, float], str]] = []
+    effective_core_mode = orig_core_mode
+    core_efficiency: Optional[Dict[str, Any]] = None
+    streamlines_traced = 0
+    fenestration_applied = False
+    _fen_reason = None
     b_bio_fillet = float(np.clip(getattr(work_spec.bionic, "mattheck_bio_fillet", 0.0) or 0.0, 0.0, 1.0))
     b_multiscale = float(np.clip(getattr(work_spec.bionic, "multiscale_hierarchy", 0.0) or 0.0, 0.0, 1.0))
     b_streamlines = float(np.clip(getattr(work_spec.bionic, "stress_streamline_ribs", 0.0) or 0.0, 0.0, 1.0))
@@ -5394,213 +6161,468 @@ def generate_bionic_mesh(
     b_tensegrity = bool(getattr(work_spec.bionic, "tensegrity_dual_material", False))
     b_core_fill_mat = str(getattr(work_spec.bionic, "core_fill_material", "same") or "same").strip().lower()
     b_foam_fiber = float(np.clip(getattr(work_spec.bionic, "foam_fiber_reinforcement", 0.0) or 0.0, 0.0, 1.0))
-    b_has_composite_core = b_core_fill_mat not in ("", "same", "none")
+    arch_wall_mm = 2.4
+    arch_openings: Optional[List[FunctionalZone]] = None
+    arch_floor_z: Optional[float] = None
 
-    streamlines_traced = 0
-    fenestration_applied = False
-    _fen_reason = None
-    if any(v > 0.01 for v in (b_bio_fillet, b_multiscale, b_streamlines, b_org_warp, b_fenestration)):
-        from biotopo.engine.bionic_advanced import (
-            apply_bionic_fenestration,
-            apply_mattheck_bio_fillets,
-            apply_multiscale_hierarchy,
-            apply_organic_surface_warp,
-            apply_stress_streamline_ribs,
-        )
-
-        prim_ld = _extract_primary_load_dir(work_spec)
-        if b_bio_fillet > 0.01:
-            sdf = apply_mattheck_bio_fillets(sdf, X, Y, Z, work_spec, vm_highres, voxel_mm, b_bio_fillet)
-        if b_org_warp > 0.01:
-            sdf = apply_organic_surface_warp(sdf, X, Y, Z, work_spec, voxel_mm, extents, b_org_warp, load_dir=prim_ld)
-        if b_multiscale > 0.01:
-            sdf = apply_multiscale_hierarchy(
-                sdf, X, Y, Z, work_spec, vm_highres, principal_dir_field,
-                float(getattr(work_spec.bionic, "trabecular_scale_mm", 7.5)),
-                voxel_mm, extents, b_multiscale, warp_strength=b_org_warp, load_dir=prim_ld,
-            )
-        if b_streamlines > 0.01:
-            sdf, streamlines_traced = apply_stress_streamline_ribs(
-                sdf, xs, ys, zs, X, Y, Z, work_spec, vm_highres, principal_dir_field, voxel_mm, extents, b_streamlines
-            )
-        if b_fenestration > 0.01:
-            sdf, fenestration_applied = apply_bionic_fenestration(
-                sdf, X, Y, Z, work_spec, vm_highres, voxel_mm, extents, b_fenestration
-            )
-            _fen_reason = getattr(apply_bionic_fenestration, "last_reason", None)
-
-    fw_ctx: Optional[Dict[str, Any]] = None
-    hollow_ctx: Optional[Dict[str, Any]] = None
-    exact_sdf_for_mold: Optional[np.ndarray] = None
-    drain_pts_for_brep: List[Tuple[Tuple[float, float, float], str]] = []
-    effective_core_mode = orig_core_mode
-    core_efficiency: Optional[Dict[str, Any]] = None
-    pre_core_solid_voxels = max(1, int(np.count_nonzero(sdf < 0.0)))
-
-    if fw_cfg is not None and fw_cfg.enabled:
-        effective_core_mode = "monolithic_solid"
-        if fw_cfg.mode in ("stay_in_place", "peel_away"):
-            sdf, fw_ctx = apply_formwork_shell_sdf(work_spec, sdf, xs, ys, zs, voxel_mm)
-        elif fw_cfg.mode in ("removable_mold", "open_top"):
-            exact_sdf_for_mold = compute_exact_euclidean_sdf(sdf, dx, dy, dz)
-    elif design_scope == "print_3d" and print_mode == "hollow_shell":
-        effective_core_mode = "hollow_shell"
-        sdf, hollow_ctx = apply_universal_hollow_shell_sdf(
-            work_spec, sdf, xs, ys, zs, voxel_mm, eff_print_wall_mm
-        )
-        drain_pts_for_brep = list(hollow_ctx.get("drain_pts", []))
-        post_hollow_voxels = max(1, int(np.count_nonzero(sdf < 0.0)))
-        core_efficiency = _compute_core_efficiency(
-            "hollow_shell",
-            pre_core_solid_voxels,
-            post_hollow_voxels,
-            float(hollow_ctx.get("effective_wall_mm", eff_print_wall_mm)),
-            extents,
-            design_scope,
-            bool(getattr(work_spec.bionic, "wolff_field_align", True)),
-        )
-    elif design_scope == "print_3d" and (
-        (print_mode == "bionic_infill" and orig_enclosed_infill)
-        or (
-            print_mode == "auto"
-            and (orig_core_expansion > 0.01 or orig_avian_reinf > 0.01 or orig_epiphysis_grad or b_has_composite_core or b_foam_fiber > 0.01)
-            and orig_core_mode != "monolithic_solid"
-        )
-    ):
-        effective_core_mode = _resolve_effective_core_mode(
+    if engine_requested == "v2":
+        max_xphys_val = float(np.max(xphys_3d)) if xphys_3d.size > 0 else 0.0
+        eligible, decl_l, band_v, r_pl, r_en = _classify_sdf_v2_eligibility(
+            work_spec,
+            design_scope=design_scope,
+            print_mode=print_mode,
             orig_core_mode=orig_core_mode,
             orig_core_mix=orig_core_mix,
-            b_has_composite_core=b_has_composite_core,
-            b_core_fill_mat=b_core_fill_mat,
-            b_foam_fiber=b_foam_fiber,
-            orig_avian_reinf=orig_avian_reinf,
             orig_core_expansion=orig_core_expansion,
-            orig_infill_pattern=orig_infill_pattern,
-            default_pattern="gyroid",
-        )
-        sdf, drain_pts_for_brep, core_efficiency, core_vasc_report = _apply_internal_core_architecture(
-            work_spec, sdf, xs, ys, zs, X, Y, Z, voxel_mm, extents,
-            core_mode=effective_core_mode,
-            enforce_print_limits=True,
-            eff_wall_mm=eff_print_wall_mm,
-            orig_bio_pattern=orig_infill_pattern,
-            orig_patterns_mix=orig_infill_mix,
-            orig_porosity=orig_porosity,
-            rho_fem=rho_fem,
-            vm_highres=vm_highres,
-            principal_dir_field=principal_dir_field,
-            core_modes_mix=orig_core_mix,
-        )
-        if core_vasc_report is not None and vascular_report is None:
-            vascular_report = core_vasc_report
-    elif design_scope == "conceptual" and (
-        orig_core_mode != "auto"
-        or len(orig_core_mix) >= 2
-        or orig_core_expansion > 0.01
-        or orig_avian_reinf > 0.01
-        or orig_epiphysis_grad
-        or b_has_composite_core
-        or b_foam_fiber > 0.01
-    ):
-        effective_core_mode = _resolve_effective_core_mode(
-            orig_core_mode=orig_core_mode,
-            orig_core_mix=orig_core_mix,
-            b_has_composite_core=b_has_composite_core,
-            b_core_fill_mat=b_core_fill_mat,
-            b_foam_fiber=b_foam_fiber,
             orig_avian_reinf=orig_avian_reinf,
-            orig_core_expansion=orig_core_expansion,
-            orig_infill_pattern=orig_infill_pattern,
-            default_pattern="trabecular_bone",
+            orig_epiphysis_grad=orig_epiphysis_grad,
+            orig_enclosed_infill=orig_enclosed_infill,
+            use_arch_shell=use_arch_shell,
+            max_xphys=max_xphys_val,
         )
-        sdf, _concept_drain_pts, core_efficiency, core_vasc_report = _apply_internal_core_architecture(
-            work_spec, sdf, xs, ys, zs, X, Y, Z, voxel_mm, extents,
-            core_mode=effective_core_mode,
-            enforce_print_limits=False,
-            eff_wall_mm=eff_print_wall_mm,
-            orig_bio_pattern=orig_infill_pattern,
-            orig_patterns_mix=orig_infill_mix,
-            orig_porosity=orig_porosity,
-            rho_fem=rho_fem,
-            vm_highres=vm_highres,
-            principal_dir_field=principal_dir_field,
-            core_modes_mix=orig_core_mix,
-        )
-        if core_vasc_report is not None and vascular_report is None:
-            vascular_report = core_vasc_report
+        engine_sdf_lipschitz = decl_l
+        if not eligible:
+            logger.warning("Engine v2 SDF fallback to Classic: %s", r_pl)
+            engine_sdf_fallback_reason = r_pl
+            engine_sdf_fallback_reason_en = r_en
+        else:
+            try:
+                fine_eval_fn, v2_fem_metrics, v2_vm_3d, v2_fem_bounds, v2_fnx, v2_fny, v2_fnz = (
+                    _build_pointwise_v2_sdf_evaluator(
+                        work_spec, fem_res, fem_dims, bounds, xs, ys, zs, voxel_mm, dx, dy, dz
+                    )
+                )
+                v2_fem_dims = (v2_fnx, v2_fny, v2_fnz)
+                t_v2_sdf = time.perf_counter()
+                v_cand, f_cand, sdf_v2_info = extract_sdf_mesh(
+                    fine_eval_fn,
+                    xs,
+                    ys,
+                    zs,
+                    use_sparse=True,
+                    lipschitz=decl_l,
+                    band_voxels=band_v,
+                    chunk_blocks=4,
+                    guard=True,
+                    early_abort=True,
+                    skip_dense_on_fallback=True,
+                )
+                engine_sdf_guard_time_s = round(time.perf_counter() - t_v2_sdf, 3)
+                engine_sdf_path = str(sdf_v2_info.get("path") or "dense")
+                engine_sdf_guard = sdf_v2_info.get("guard")
+                if engine_sdf_path == "sparse_streaming" and len(f_cand) > 0:
+                    verts = v_cand.astype(np.float32)
+                    faces = f_cand
+                    fem_metrics = v2_fem_metrics
+                    engine_sdf_used = "v2"
+                    v2_mesh_ready = True
+                    # Lightweight stride=2 audit grid (~1/8 RAM) instead of full dense SDF
+                    axs, ays, azs = xs[::2], ys[::2], zs[::2]
+                    aX, aY, aZ = np.meshgrid(axs, ays, azs, indexing="ij")
+                    a_pts = np.column_stack((aX.ravel(), aY.ravel(), aZ.ravel()))
+                    a_shape = aX.shape
+                    del aX, aY, aZ
+                    audit_sdf = fine_eval_fn(a_pts).reshape(a_shape)
+                    adx = float(axs[1] - axs[0]) if len(axs) > 1 else dx
+                    ady = float(ays[1] - ays[0]) if len(ays) > 1 else dy
+                    adz = float(azs[1] - azs[0]) if len(azs) > 1 else dz
+                    nozzle_mm, min_wall_target_mm = _compute_target_min_wall_mm(work_spec)
+                    wall_audit = _measure_voxel_wall_thickness(audit_sdf, adx, ady, adz, min_wall_target_mm)
+                    percolation_audit = _measure_void_percolation(audit_sdf, adx, ady, adz)
+                    fin_vox_est = max(1, int(np.count_nonzero(audit_sdf < 0.0)))
+                    del audit_sdf
+                    # Mirror solve_bionic_topology() metrics post-processing with low peak RAM:
+                    # - Stroke/sculpt models use 16-plane full-resolution X-slab streaming so thin struts
+                    #   match Classic's exact SDF volume & p98 stress/SF.
+                    # - Non-stroke models use the lightweight stride=2 envelope audit grid.
+                    spec_eff_v2 = apply_effective_load_direction(work_spec)
+                    mat_v2 = get_effective_structural_material(spec_eff_v2)
+                    is_pure_sculpt_v2 = spec_eff_v2.bionic.archetype == "organic_sculpt"
+                    need_hr_vm_v2 = bool(is_pure_sculpt_v2 or has_explicit_stroke_skeleton(spec_eff_v2))
+                    sdf_solid_volume_mm3 = 0.0
+                    body_vm_v2: Optional[np.ndarray] = None
+                    if need_hr_vm_v2:
+                        (fx0_v2, fx1_v2), (fy0_v2, fy1_v2), (fz0_v2, fz1_v2) = v2_fem_bounds
+                        fbx_v2, fby_v2, fbz_v2 = fx1_v2 - fx0_v2, fy1_v2 - fy0_v2, fz1_v2 - fz0_v2
+                        xphys_v2 = fem_res.xphys.reshape((v2_fnx, v2_fny, v2_fnz)).astype(np.float32)
+                        active_fem_v2 = (xphys_v2 > 0.20).astype(np.float32)
+                        ix_1d = (xs - fx0_v2) / max(fbx_v2, 1.0) * v2_fnx - 0.5
+                        iy_1d = (ys - fy0_v2) / max(fby_v2, 1.0) * v2_fny - 0.5
+                        iz_1d = (zs - fz0_v2) / max(fbz_v2, 1.0) * v2_fnz - 0.5
+                        fem_elem_mm_v2 = max(fbx_v2 / max(v2_fnx, 1), fby_v2 / max(v2_fny, 1), fbz_v2 / max(v2_fnz, 1))
+                        pre_sigma_v2 = float(np.clip((fem_elem_mm_v2 / max(voxel_mm, 0.35)) * 0.38, 1.25, 3.2))
+                        sig_vm_v2 = max(0.75, pre_sigma_v2 * 0.55) if is_pure_sculpt_v2 else max(1.0, pre_sigma_v2 * 0.85)
+                        pad_x = int(np.ceil(3.0 * sig_vm_v2))
+                        gz_v2 = get_ground_contact_zones(spec_eff_v2)
+                        has_gc_v2 = bool(gz_v2 and fem_metrics.get("ground_contacts"))
+                        inside_count = 0
+                        body_vm_chunks: List[np.ndarray] = []
+                        nx_v2 = len(xs)
+                        for i0 in range(0, nx_v2, 16):
+                            i1 = min(i0 + 16, nx_v2)
+                            p0 = max(0, i0 - pad_x)
+                            p1 = min(nx_v2, i1 + pad_x)
+                            IX_p, IY_p, IZ_p = np.meshgrid(ix_1d[p0:p1], iy_1d, iz_1d, indexing="ij")
+                            coords_p = np.array([IX_p, IY_p, IZ_p], dtype=np.float32)
+                            del IX_p, IY_p, IZ_p
+                            vm_num_p = map_coordinates(v2_vm_3d * active_fem_v2, coords_p, order=1, mode="constant", cval=0.0)
+                            vm_den_p = map_coordinates(active_fem_v2, coords_p, order=1, mode="constant", cval=0.0)
+                            vm_p = np.where(
+                                vm_den_p > 0.15,
+                                vm_num_p / np.maximum(vm_den_p, 1e-4),
+                                map_coordinates(v2_vm_3d, coords_p, order=1, mode="nearest"),
+                            ).astype(np.float32)
+                            del coords_p, vm_num_p, vm_den_p
+                            vm_pos_p = np.maximum(vm_p, 0.0)
+                            act_vm_p = (vm_pos_p > 1e-5).astype(np.float32)
+                            vm_s_num_p = gaussian_filter(vm_pos_p * act_vm_p, sigma=sig_vm_v2)
+                            vm_s_den_p = gaussian_filter(act_vm_p, sigma=sig_vm_v2)
+                            vm_s_p = np.where(vm_s_den_p > 0.03, vm_s_num_p / np.maximum(vm_s_den_p, 1e-4), vm_pos_p).astype(np.float32)
+                            vm_slab = vm_s_p[i0 - p0 : i1 - p0]
+                            del vm_p, vm_pos_p, act_vm_p, vm_s_num_p, vm_s_den_p, vm_s_p
+                            Xs, Ys, Zs = np.meshgrid(xs[i0:i1], ys, zs, indexing="ij")
+                            env_slab = fine_eval_fn.eval_envelope(
+                                np.column_stack((Xs.ravel(), Ys.ravel(), Zs.ravel()))
+                            ).reshape(Xs.shape)
+                            if has_gc_v2:
+                                gc_vm_s = evaluate_ground_contact_stress_grid(
+                                    spec_eff_v2, Xs, Ys, Zs, fem_metrics, float(voxel_mm), ref_body_vm=None
+                                )
+                                vm_slab = np.maximum(vm_slab, gc_vm_s).astype(np.float32)
+                                del gc_vm_s
+                            in_mask = env_slab <= 0.0
+                            cnt_s = int(np.count_nonzero(in_mask))
+                            if cnt_s > 0:
+                                inside_count += cnt_s
+                                body_vm_chunks.append(np.asarray(vm_slab[in_mask], dtype=np.float32))
+                            del Xs, Ys, Zs, env_slab, in_mask, vm_slab
+                        sdf_solid_volume_mm3 = float(inside_count) * float(dx) * float(dy) * float(dz)
+                        if body_vm_chunks:
+                            body_vm_v2 = np.concatenate(body_vm_chunks)
+                        del body_vm_chunks, xphys_v2, active_fem_v2
+                    else:
+                        env_audit_sdf = fine_eval_fn.eval_envelope(a_pts).reshape(a_shape)
+                        sdf_solid_volume_mm3 = float(np.count_nonzero(env_audit_sdf <= 0.0)) * adx * ady * adz
+                        del env_audit_sdf
+                    del a_pts
 
-    if core_efficiency is None:
-        if print_mode == "solid_slicer":
+                    if sdf_solid_volume_mm3 > 0.0:
+                        old_sw_force_n = float(fem_metrics.get("self_weight_force_n", 0.0))
+                        g_dir_hr = np.array(spec_eff_v2.loads.gravity_dir, dtype=float)
+                        g_uz_hr = abs(float(g_dir_hr[2])) / max(float(np.linalg.norm(g_dir_hr)), 1e-6)
+                        scale_hr = max(1.0, float(spec_eff_v2.loads.model_scale))
+                        dyn_hr = max(0.1, float(spec_eff_v2.loads.dynamic_factor))
+                        include_sw_hr = bool(getattr(spec_eff_v2.loads, "include_self_weight", True))
+                        sw_factor_hr = max(0.0, float(getattr(spec_eff_v2.loads, "self_weight_factor", 1.0))) if include_sw_hr else 0.0
+                        sw_mass_hr = sdf_solid_volume_mm3 * 1e-9 * (scale_hr ** 3) * float(mat_v2.density_kg_m3)
+                        sw_force_hr = sw_mass_hr * 9.81 * float(spec_eff_v2.loads.gravity_g) * dyn_hr * sw_factor_hr
+                        fem_metrics["sdf_solid_volume_mm3"] = round(sdf_solid_volume_mm3, 2)
+                        fem_metrics["self_weight_mass_kg"] = round(sw_mass_hr, 3)
+                        fem_metrics["self_weight_force_n"] = round(sw_force_hr, 2)
+                        fem_metrics["total_vertical_load_n"] = round(
+                            float(fem_metrics.get("total_vertical_load_n", 0.0)) - old_sw_force_n * g_uz_hr + sw_force_hr * g_uz_hr,
+                            1,
+                        )
+                    if body_vm_v2 is not None and len(body_vm_v2) > 0:
+                        p98_hr = max(0.05, round(float(np.percentile(body_vm_v2, 98)), 2))
+                        mean_v_a = float(np.mean(body_vm_v2))
+                        filt_vm_a = body_vm_v2[body_vm_v2 >= 0.15 * mean_v_a]
+                        mean_hr = max(0.02, round(float(np.mean(filt_vm_a if len(filt_vm_a) > 0 else body_vm_v2)), 2))
+                        allow_hr = max(0.5, float(mat_v2.allowable_mpa))
+                        target_sf_hr = max(1.0, float(fem_metrics.get("target_safety_factor", spec_eff_v2.optimizer.target_safety_factor)))
+                        design_allow_hr = max(
+                            0.25,
+                            float(fem_metrics.get("design_allowable_mpa", allow_hr / target_sf_hr)),
+                        )
+                        sf_hr = round(min(99.0, allow_hr / p98_hr), 2)
+                        fem_metrics["max_von_mises_mpa"] = p98_hr
+                        fem_metrics["fem_mean_vm_mpa"] = mean_hr
+                        fem_metrics["fem_kt_ratio"] = round(float(p98_hr / max(mean_hr, 0.02)), 2)
+                        fem_metrics["safety_factor"] = sf_hr
+                        fem_metrics["stress_utilization_pct"] = round(min(999.0, 100.0 * p98_hr / design_allow_hr), 1)
+                        fem_metrics["strength_target_met"] = bool(sf_hr >= target_sf_hr - 0.05)
+                        fem_metrics["peak_stress_ratio"] = round(float(p98_hr / design_allow_hr), 4)
+                    del body_vm_v2, fine_eval_fn
+                    effective_core_mode = "monolithic_solid" if print_mode == "solid_slicer" else (
+                        _map_pattern_to_core_mode(orig_infill_pattern)
+                        if (orig_infill_pattern != "solid" and orig_porosity >= 0.05)
+                        else "monolithic_solid"
+                    )
+                    core_efficiency = _compute_core_efficiency(
+                        effective_core_mode,
+                        fin_vox_est,
+                        fin_vox_est,
+                        eff_print_wall_mm,
+                        extents,
+                        design_scope,
+                        bool(getattr(work_spec.bionic, "wolff_field_align", True)),
+                    )
+                else:
+                    reasons_g = ", ".join((engine_sdf_guard or {}).get("reasons") or ["guard"])
+                    logger.warning("Engine v2 SDF Lipschitz guard fallback to Classic (%s)", reasons_g)
+                    engine_sdf_used = "classic"
+                    engine_sdf_fallback_reason = f"strażnik Lipschitz ({reasons_g})"
+                    engine_sdf_fallback_reason_en = f"Lipschitz guard ({reasons_g})"
+            except Exception as exc:
+                logger.warning("Engine v2 SDF error, falling back to Classic: %s", exc)
+                engine_sdf_used = "classic"
+                engine_sdf_path = "dense_fallback"
+                engine_sdf_fallback_reason = f"błąd v2 SDF ({type(exc).__name__})"
+                engine_sdf_fallback_reason_en = f"v2 SDF error ({type(exc).__name__})"
+
+    if not v2_mesh_ready:
+        X, Y, Z = np.meshgrid(xs, ys, zs, indexing="ij")
+        rho_fem, envelope_sdf, vm_highres, fem_metrics, principal_dir_field = solve_bionic_topology(
+            work_spec, X, Y, Z, voxel_mm, cached_fem=cached_fem, bounds=bounds, return_principal_field=True
+        )
+
+        if use_arch_shell:
+            sdf, arch_wall_mm, arch_openings, arch_floor_z = _build_bionic_architecture_sdf(
+                work_spec, X, Y, Z, voxel_mm, rho_fem, principal_dir_field=principal_dir_field
+            )
+        else:
+            load_shares = {
+                c["name"]: float(c.get("load_share_pct", 0.0)) / 100.0
+                for c in fem_metrics.get("ground_contacts", [])
+                if c.get("name")
+            }
+            sdf = _apply_mechanical_or_organic_sdf(
+                work_spec, X, Y, Z, voxel_mm, rho_fem, envelope_sdf, vm_highres=vm_highres,
+                load_shares=load_shares, meta_out=sdf_extra_meta, principal_dir_field=principal_dir_field,
+            )
+
+        if bool(getattr(work_spec.bionic, "murray_vascular_channels", False)):
+            from biotopo.engine.vascular import build_murray_vascular_sdf
+
+            sdf, vascular_report = build_murray_vascular_sdf(work_spec, X, Y, Z, sdf, voxel_mm)
+
+        # --- Advanced Bionic & Organic Features (1-5) ---
+        b_has_composite_core = b_core_fill_mat not in ("", "same", "none")
+
+        if any(v > 0.01 for v in (b_bio_fillet, b_multiscale, b_streamlines, b_org_warp, b_fenestration)):
+            from biotopo.engine.bionic_advanced import (
+                apply_bionic_fenestration,
+                apply_mattheck_bio_fillets,
+                apply_multiscale_hierarchy,
+                apply_organic_surface_warp,
+                apply_stress_streamline_ribs,
+            )
+
+            prim_ld = _extract_primary_load_dir(work_spec)
+            if b_bio_fillet > 0.01:
+                sdf = apply_mattheck_bio_fillets(sdf, X, Y, Z, work_spec, vm_highres, voxel_mm, b_bio_fillet)
+            if b_org_warp > 0.01:
+                sdf = apply_organic_surface_warp(sdf, X, Y, Z, work_spec, voxel_mm, extents, b_org_warp, load_dir=prim_ld)
+            if b_multiscale > 0.01:
+                sdf = apply_multiscale_hierarchy(
+                    sdf, X, Y, Z, work_spec, vm_highres, principal_dir_field,
+                    float(getattr(work_spec.bionic, "trabecular_scale_mm", 7.5)),
+                    voxel_mm, extents, b_multiscale, warp_strength=b_org_warp, load_dir=prim_ld,
+                )
+            if b_streamlines > 0.01:
+                sdf, streamlines_traced = apply_stress_streamline_ribs(
+                    sdf, xs, ys, zs, X, Y, Z, work_spec, vm_highres, principal_dir_field, voxel_mm, extents, b_streamlines
+                )
+            if b_fenestration > 0.01:
+                sdf, fenestration_applied = apply_bionic_fenestration(
+                    sdf, X, Y, Z, work_spec, vm_highres, voxel_mm, extents, b_fenestration
+                )
+                _fen_reason = getattr(apply_bionic_fenestration, "last_reason", None)
+
+        pre_core_solid_voxels = max(1, int(np.count_nonzero(sdf < 0.0)))
+
+        if fw_cfg is not None and fw_cfg.enabled:
             effective_core_mode = "monolithic_solid"
-        elif effective_core_mode == "auto":
-            if float(getattr(work_spec.bionic, "hollow_wall_mm", 0.0)) > 0.05:
-                effective_core_mode = "hollow_shell"
-            elif orig_infill_pattern != "solid" and orig_porosity >= 0.05:
-                effective_core_mode = _map_pattern_to_core_mode(orig_infill_pattern)
-            else:
+            if fw_cfg.mode in ("stay_in_place", "peel_away"):
+                sdf, fw_ctx = apply_formwork_shell_sdf(work_spec, sdf, xs, ys, zs, voxel_mm)
+            elif fw_cfg.mode in MOLD_BUILDER_MODES:
+                exact_sdf_for_mold = compute_exact_euclidean_sdf(sdf, dx, dy, dz)
+        elif design_scope == "print_3d" and print_mode == "hollow_shell":
+            effective_core_mode = "hollow_shell"
+            sdf, hollow_ctx = apply_universal_hollow_shell_sdf(
+                work_spec, sdf, xs, ys, zs, voxel_mm, eff_print_wall_mm
+            )
+            drain_pts_for_brep = list(hollow_ctx.get("drain_pts", []))
+            post_hollow_voxels = max(1, int(np.count_nonzero(sdf < 0.0)))
+            core_efficiency = _compute_core_efficiency(
+                "hollow_shell",
+                pre_core_solid_voxels,
+                post_hollow_voxels,
+                float(hollow_ctx.get("effective_wall_mm", eff_print_wall_mm)),
+                extents,
+                design_scope,
+                bool(getattr(work_spec.bionic, "wolff_field_align", True)),
+            )
+        elif design_scope == "print_3d" and (
+            (print_mode == "bionic_infill" and orig_enclosed_infill)
+            or (
+                print_mode == "auto"
+                and (orig_core_expansion > 0.01 or orig_avian_reinf > 0.01 or orig_epiphysis_grad or b_has_composite_core or b_foam_fiber > 0.01)
+                and orig_core_mode != "monolithic_solid"
+            )
+        ):
+            effective_core_mode = _resolve_effective_core_mode(
+                orig_core_mode=orig_core_mode,
+                orig_core_mix=orig_core_mix,
+                b_has_composite_core=b_has_composite_core,
+                b_core_fill_mat=b_core_fill_mat,
+                b_foam_fiber=b_foam_fiber,
+                orig_avian_reinf=orig_avian_reinf,
+                orig_core_expansion=orig_core_expansion,
+                orig_infill_pattern=orig_infill_pattern,
+                default_pattern="gyroid",
+            )
+            sdf, drain_pts_for_brep, core_efficiency, core_vasc_report = _apply_internal_core_architecture(
+                work_spec, sdf, xs, ys, zs, X, Y, Z, voxel_mm, extents,
+                core_mode=effective_core_mode,
+                enforce_print_limits=True,
+                eff_wall_mm=eff_print_wall_mm,
+                orig_bio_pattern=orig_infill_pattern,
+                orig_patterns_mix=orig_infill_mix,
+                orig_porosity=orig_porosity,
+                rho_fem=rho_fem,
+                vm_highres=vm_highres,
+                principal_dir_field=principal_dir_field,
+                core_modes_mix=orig_core_mix,
+            )
+            if core_vasc_report is not None and vascular_report is None:
+                vascular_report = core_vasc_report
+        elif design_scope == "conceptual" and (
+            orig_core_mode != "auto"
+            or len(orig_core_mix) >= 2
+            or orig_core_expansion > 0.01
+            or orig_avian_reinf > 0.01
+            or orig_epiphysis_grad
+            or b_has_composite_core
+            or b_foam_fiber > 0.01
+        ):
+            effective_core_mode = _resolve_effective_core_mode(
+                orig_core_mode=orig_core_mode,
+                orig_core_mix=orig_core_mix,
+                b_has_composite_core=b_has_composite_core,
+                b_core_fill_mat=b_core_fill_mat,
+                b_foam_fiber=b_foam_fiber,
+                orig_avian_reinf=orig_avian_reinf,
+                orig_core_expansion=orig_core_expansion,
+                orig_infill_pattern=orig_infill_pattern,
+                default_pattern="trabecular_bone",
+            )
+            sdf, _concept_drain_pts, core_efficiency, core_vasc_report = _apply_internal_core_architecture(
+                work_spec, sdf, xs, ys, zs, X, Y, Z, voxel_mm, extents,
+                core_mode=effective_core_mode,
+                enforce_print_limits=False,
+                eff_wall_mm=eff_print_wall_mm,
+                orig_bio_pattern=orig_infill_pattern,
+                orig_patterns_mix=orig_infill_mix,
+                orig_porosity=orig_porosity,
+                rho_fem=rho_fem,
+                vm_highres=vm_highres,
+                principal_dir_field=principal_dir_field,
+                core_modes_mix=orig_core_mix,
+            )
+            if core_vasc_report is not None and vascular_report is None:
+                vascular_report = core_vasc_report
+
+        if core_efficiency is None:
+            if print_mode == "solid_slicer":
                 effective_core_mode = "monolithic_solid"
-        env_vox_est = max(pre_core_solid_voxels, int(np.count_nonzero(envelope_sdf < 0.0)))
-        fin_vox_now = max(1, int(np.count_nonzero(sdf < 0.0)))
-        core_efficiency = _compute_core_efficiency(
-            effective_core_mode,
-            env_vox_est,
-            fin_vox_now,
-            eff_print_wall_mm,
-            extents,
-            design_scope,
-            bool(getattr(work_spec.bionic, "wolff_field_align", True)),
-        )
+            elif effective_core_mode == "auto":
+                if float(getattr(work_spec.bionic, "hollow_wall_mm", 0.0)) > 0.05:
+                    effective_core_mode = "hollow_shell"
+                elif orig_infill_pattern != "solid" and orig_porosity >= 0.05:
+                    effective_core_mode = _map_pattern_to_core_mode(orig_infill_pattern)
+                else:
+                    effective_core_mode = "monolithic_solid"
+            env_vox_est = max(pre_core_solid_voxels, int(np.count_nonzero(envelope_sdf < 0.0)))
+            fin_vox_now = max(1, int(np.count_nonzero(sdf < 0.0)))
+            core_efficiency = _compute_core_efficiency(
+                effective_core_mode,
+                env_vox_est,
+                fin_vox_now,
+                eff_print_wall_mm,
+                extents,
+                design_scope,
+                bool(getattr(work_spec.bionic, "wolff_field_align", True)),
+            )
 
-    if bool(getattr(work_spec.bionic, "clip_to_bounding_box", False)):
-        bx_c, by_c, bz_c = [max(float(v), 1.0) for v in work_spec.bounding_box_mm]
-        hx_c, hy_c, hz_c = 0.5 * bx_c, 0.5 * by_c, 0.5 * bz_c
-        bbox_sdf = np.maximum.reduce(
-            [
-                np.abs(X) - np.float32(hx_c),
-                np.abs(Y) - np.float32(hy_c),
-                np.abs(Z) - np.float32(hz_c),
-            ]
-        ).astype(np.float32)
-        sdf = np.maximum(sdf, bbox_sdf).astype(np.float32)
+        # Final SDF-level boundary, keep_out carving, and support/load pad union (strict order: bbox -> keep_out -> pads)
+        clip_bbox_enabled = bool(getattr(work_spec.bionic, "clip_to_bounding_box", False))
+        bbox_sdf_final: Optional[np.ndarray] = None
+        if clip_bbox_enabled:
+            # Declared envelope (honours bounding_box_min_mm / bounding_box_center_mm / bottom-origin geometry)
+            (cx0, cx1), (cy0, cy1), (cz0, cz1) = compute_clip_envelope(work_spec)
+            bbox_sdf_final = np.maximum.reduce(
+                [
+                    np.abs(X - np.float32(0.5 * (cx0 + cx1))) - np.float32(0.5 * (cx1 - cx0)),
+                    np.abs(Y - np.float32(0.5 * (cy0 + cy1))) - np.float32(0.5 * (cy1 - cy0)),
+                    np.abs(Z - np.float32(0.5 * (cz0 + cz1))) - np.float32(0.5 * (cz1 - cz0)),
+                ]
+            ).astype(np.float32)
+            sdf = np.maximum(sdf, bbox_sdf_final).astype(np.float32)
 
-    # Free heavy coordinate & intermediate SDF arrays before Marching Cubes
-    tensegrity_report: Optional[Dict[str, Any]] = None
-    if b_tensegrity:
-        from biotopo.engine.bionic_advanced import build_tensegrity_dual_meshes
+        if fw_cfg is None or not fw_cfg.enabled:
+            exact_booleans_final = bool(getattr(work_spec.bionic, "exact_cad_booleans", True))
+            ko_zones_final = [z for z in work_spec.zones if z.role == "keep_out"]
+            if ko_zones_final:
+                has_poly_ko = any(z.shape == "polygon" for z in ko_zones_final)
+                sdf = _apply_keep_out_sdf(
+                    work_spec,
+                    sdf,
+                    X,
+                    Y,
+                    Z,
+                    voxel_mm,
+                    exact_booleans=exact_booleans_final,
+                    force_full_cut=bool(is_arch and not has_poly_ko),
+                )
+            if clip_bbox_enabled or is_arch:
+                sdf = _apply_support_and_load_pads_sdf(
+                    work_spec,
+                    sdf,
+                    X,
+                    Y,
+                    Z,
+                    voxel_mm,
+                    bbox_sdf=bbox_sdf_final,
+                )
 
-        tensegrity_report = build_tensegrity_dual_meshes(
-            sdf, xs, ys, zs, work_spec, vm_highres, rho_fem, output_dir
-        )
+        # Free heavy coordinate & intermediate SDF arrays before Marching Cubes
+        if b_tensegrity:
+            from biotopo.engine.bionic_advanced import build_tensegrity_dual_meshes
 
-    del X, Y, Z, rho_fem, envelope_sdf, principal_dir_field
+            tensegrity_report = build_tensegrity_dual_meshes(
+                sdf, xs, ys, zs, work_spec, vm_highres, rho_fem, output_dir
+            )
 
-    if not np.any(sdf < 0.0) or not np.any(sdf > 0.0):
-        xs2 = np.linspace(xmin, xmax, nx, dtype=np.float32)
-        ys2 = np.linspace(ymin, ymax, ny, dtype=np.float32)
-        zs2 = np.linspace(zmin, zmax, nz, dtype=np.float32)
-        X2, Y2, Z2 = np.meshgrid(xs2, ys2, zs2, indexing="ij")
-        cx_f = 0.5 * (float(xmin) + float(xmax))
-        cy_f = 0.5 * (float(ymin) + float(ymax))
-        cz_f = 0.5 * (float(zmin) + float(zmax))
-        r_f = min(0.45 * min(extents), max(min(extents) * 0.2, 4.0))
-        sdf = np.sqrt((X2 - cx_f) ** 2 + (Y2 - cy_f) ** 2 + (Z2 - cz_f) ** 2) - r_f
+        del X, Y, Z, rho_fem, envelope_sdf, principal_dir_field
 
-    # Guarantee 6 outer boundary grid faces stay strictly positive so Marching Cubes is 100% closed manifold
-    border_eps = max(float(voxel_mm) * 1.8, 2.0)
-    sdf[0, :, :] = np.maximum(sdf[0, :, :], border_eps)
-    sdf[-1, :, :] = np.maximum(sdf[-1, :, :], border_eps)
-    sdf[:, 0, :] = np.maximum(sdf[:, 0, :], border_eps)
-    sdf[:, -1, :] = np.maximum(sdf[:, -1, :], border_eps)
-    sdf[:, :, 0] = np.maximum(sdf[:, :, 0], border_eps)
-    sdf[:, :, -1] = np.maximum(sdf[:, :, -1], border_eps)
+        if not np.any(sdf < 0.0) or not np.any(sdf > 0.0):
+            xs2 = np.linspace(xmin, xmax, nx, dtype=np.float32)
+            ys2 = np.linspace(ymin, ymax, ny, dtype=np.float32)
+            zs2 = np.linspace(zmin, zmax, nz, dtype=np.float32)
+            X2, Y2, Z2 = np.meshgrid(xs2, ys2, zs2, indexing="ij")
+            cx_f = 0.5 * (float(xmin) + float(xmax))
+            cy_f = 0.5 * (float(ymin) + float(ymax))
+            cz_f = 0.5 * (float(zmin) + float(zmax))
+            r_f = min(0.45 * min(extents), max(min(extents) * 0.2, 4.0))
+            sdf = np.sqrt((X2 - cx_f) ** 2 + (Y2 - cy_f) ** 2 + (Z2 - cz_f) ** 2) - r_f
 
-    nozzle_mm, min_wall_target_mm = _compute_target_min_wall_mm(work_spec)
-    wall_audit = _measure_voxel_wall_thickness(sdf, dx, dy, dz, min_wall_target_mm)
-    percolation_audit = _measure_void_percolation(sdf, dx, dy, dz)
+        # Guarantee 6 outer boundary grid faces stay strictly positive so Marching Cubes is 100% closed manifold
+        border_eps = max(float(voxel_mm) * 1.8, 2.0)
+        sdf[0, :, :] = np.maximum(sdf[0, :, :], border_eps)
+        sdf[-1, :, :] = np.maximum(sdf[-1, :, :], border_eps)
+        sdf[:, 0, :] = np.maximum(sdf[:, 0, :], border_eps)
+        sdf[:, -1, :] = np.maximum(sdf[:, -1, :], border_eps)
+        sdf[:, :, 0] = np.maximum(sdf[:, :, 0], border_eps)
+        sdf[:, :, -1] = np.maximum(sdf[:, :, -1], border_eps)
 
-    verts, faces, _normals, _values = marching_cubes(sdf, level=0.0, spacing=(dx, dy, dz))
-    del sdf
-    verts = verts + np.array([xs[0], ys[0], zs[0]], dtype=np.float32)
+        nozzle_mm, min_wall_target_mm = _compute_target_min_wall_mm(work_spec)
+        wall_audit = _measure_voxel_wall_thickness(sdf, dx, dy, dz, min_wall_target_mm)
+        percolation_audit = _measure_void_percolation(sdf, dx, dy, dz)
+
+        verts, faces, _normals, _values = marching_cubes(sdf, level=0.0, spacing=(dx, dy, dz), allow_degenerate=False)
+        del sdf
+        verts = verts + np.array([xs[0], ys[0], zs[0]], dtype=np.float32)
 
     c_mode = getattr(work_spec.bionic, "construction_mode", "solid_shell")
     active_modes_mesh = resolve_active_construction_modes(work_spec)
@@ -5682,7 +6704,7 @@ def generate_bionic_mesh(
     mesh, cad_stats = apply_precision_cad_finish(
         mesh,
         work_spec,
-        is_arch=is_arch,
+        is_arch=use_arch_shell,
         wall_mm=arch_wall_mm,
         openings=arch_openings,
         common_floor_z=arch_floor_z,
@@ -5730,16 +6752,11 @@ def generate_bionic_mesh(
                 min_cavity_span_mm=fw_ctx.get("min_cavity_span_mm"),
                 extra_warnings=fw_brep.get("brep_warnings"),
             )
-        elif fw_cfg.mode in ("removable_mold", "open_top") and exact_sdf_for_mold is not None:
+        elif fw_cfg.mode in MOLD_BUILDER_MODES and exact_sdf_for_mold is not None:
             part_mesh_for_mold = mesh
-            if fw_cfg.mode == "open_top":
-                mesh, fw_mold = build_open_top_mold(
-                    part_mesh_for_mold, exact_sdf_for_mold, xs, ys, zs, work_spec, output_dir
-                )
-            else:
-                mesh, fw_mold = build_removable_mold(
-                    part_mesh_for_mold, exact_sdf_for_mold, xs, ys, zs, work_spec, output_dir
-                )
+            mesh, fw_mold = build_casting_mold(
+                part_mesh_for_mold, exact_sdf_for_mold, xs, ys, zs, work_spec, output_dir
+            )
             del exact_sdf_for_mold
             if not isinstance(getattr(mesh, "metadata", None), dict):
                 mesh.metadata = {}
@@ -5751,6 +6768,28 @@ def generate_bionic_mesh(
                 else float(work_spec.bounding_box_mm[2])
             )
             demold_rep = fw_mold.get("demolding_report")
+            extra_fields: Dict[str, Any] = {}
+            if demold_rep is not None:
+                extra_fields["demolding_report"] = demold_rep
+            if fw_mold.get("demolding_sequence") is not None:
+                extra_fields["demolding_sequence"] = fw_mold["demolding_sequence"]
+            if fw_cfg.mode == "modular_mold":
+                mm_summary = {
+                    k: fw_mold[k]
+                    for k in (
+                        "mold_zip_name",
+                        "complete",
+                        "demoldable",
+                        "demoldable_pieces",
+                        "n_sectors",
+                        "n_core_plugs",
+                        "steps_total",
+                        "omitted_pieces",
+                    )
+                    if k in fw_mold
+                }
+                if mm_summary:
+                    extra_fields["modular_mold"] = mm_summary
             formwork_report = compute_formwork_engineering_report(
                 spec=work_spec,
                 shell_volume_mm3=float(fw_mold.get("mold_volume_mm3", 0.0)),
@@ -5763,7 +6802,7 @@ def generate_bionic_mesh(
                 mold_parts_count=int(fw_mold.get("mold_parts_count", 1 if fw_cfg.mode == "open_top" else 2)),
                 mold_zip_available=bool(fw_mold.get("mold_zip_available", False)),
                 extra_warnings=fw_mold.get("brep_warnings"),
-                extra_report_fields=({"demolding_report": demold_rep} if demold_rep is not None else None),
+                extra_report_fields=(extra_fields or None),
                 undercut_report=demold_rep,
             )
 
@@ -5789,10 +6828,18 @@ def generate_bionic_mesh(
                     d_a = np.linalg.norm(verts_np - c_a[None, :], axis=1)
                     non_clamp_mask &= d_a > r_pad
 
-        vx = np.clip((mesh.vertices[:, 0] - float(xs[0])) / max(dx, 1e-5), 0.0, nx - 1.0)
-        vy = np.clip((mesh.vertices[:, 1] - float(ys[0])) / max(dy, 1e-5), 0.0, ny - 1.0)
-        vz = np.clip((mesh.vertices[:, 2] - float(zs[0])) / max(dz, 1e-5), 0.0, nz - 1.0)
-        v_stress = map_coordinates(vm_highres, np.array([vx, vy, vz]), order=1, mode="nearest")
+        if v2_mesh_ready and v2_vm_3d is not None and v2_fem_bounds is not None and v2_fem_dims is not None:
+            (fx0_v, fx1_v), (fy0_v, fy1_v), (fz0_v, fz1_v) = v2_fem_bounds
+            vfnx, vfny, vfnz = v2_fem_dims
+            vfx = np.clip((mesh.vertices[:, 0] - fx0_v) / max(fx1_v - fx0_v, 1.0) * vfnx - 0.5, 0.0, vfnx - 1.0)
+            vfy = np.clip((mesh.vertices[:, 1] - fy0_v) / max(fy1_v - fy0_v, 1.0) * vfny - 0.5, 0.0, vfny - 1.0)
+            vfz = np.clip((mesh.vertices[:, 2] - fz0_v) / max(fz1_v - fz0_v, 1.0) * vfnz - 0.5, 0.0, vfnz - 1.0)
+            v_stress = map_coordinates(v2_vm_3d, np.array([vfx, vfy, vfz]), order=1, mode="nearest")
+        else:
+            vx = np.clip((mesh.vertices[:, 0] - float(xs[0])) / max(dx, 1e-5), 0.0, nx - 1.0)
+            vy = np.clip((mesh.vertices[:, 1] - float(ys[0])) / max(dy, 1e-5), 0.0, ny - 1.0)
+            vz = np.clip((mesh.vertices[:, 2] - float(zs[0])) / max(dz, 1e-5), 0.0, nz - 1.0)
+            v_stress = map_coordinates(vm_highres, np.array([vx, vy, vz]), order=1, mode="nearest")
         if fem_metrics.get("ground_contacts"):
             ref_body_vm_v = (
                 float(np.percentile(v_stress[non_clamp_mask], 95)) if np.any(non_clamp_mask) else None
@@ -5831,7 +6878,7 @@ def generate_bionic_mesh(
         try:
             mesh.visual.vertex_colors = rgba
         except Exception:
-            pass
+            logger.warning("Failed to attach FEM vertex colors to mesh", exc_info=True)
     else:
         v_stress = np.zeros(0, dtype=np.float32)
         rgba = np.zeros((0, 4), dtype=np.uint8)
@@ -5839,6 +6886,14 @@ def generate_bionic_mesh(
         stress_uniformity_index = 1.0
         stress_hotspots_mm = []
         low_stress_zones_mm = []
+
+    if rc_cal.get("active") and abs(float(rc_cal.get("xy_shrinkage_comp_pct", 0.0))) > 1e-4 and len(mesh.vertices) > 0:
+        s_xy = 1.0 + float(rc_cal["xy_shrinkage_comp_pct"]) / 100.0
+        b_xy = mesh.bounds
+        cx = 0.5 * float(b_xy[0, 0] + b_xy[1, 0])
+        cy = 0.5 * float(b_xy[0, 1] + b_xy[1, 1])
+        mesh.vertices[:, 0] = cx + (mesh.vertices[:, 0] - cx) * s_xy
+        mesh.vertices[:, 1] = cy + (mesh.vertices[:, 1] - cy) * s_xy
 
     safe_proj = re.sub(r"[^A-Za-z0-9_.-]+", "_", spec.project_name).strip("_") or "Bionic_Part"
     stl_path = output_dir / f"{safe_proj}.stl"
@@ -5947,6 +7002,11 @@ def generate_bionic_mesh(
         "low_stress_zones_mm": low_stress_zones_mm,
         "stl_path": str(stl_path),
         "obj_path": str(obj_path),
+        "sdf_accel_backend": (
+            "wgpu"
+            if is_wgpu_compute_ready()
+            else ("numba_narrow_band" if has_numba() else "numpy_narrow_band")
+        ),
         **({"effective_hollow_wall_mm": round(max(voxel_mm * 1.5, hollow_req), 2)} if hollow_req > 0.05 else {}),
         **({"formwork_report": formwork_report} if formwork_report is not None else {}),
         **({"vascular_report": vascular_report} if vascular_report is not None else {}),
@@ -5968,20 +7028,64 @@ def generate_bionic_mesh(
         **cad_stats,
         **fem_metrics,
     }
+    _eng_fem_used = str(solver_meta.get("engine_fem_used") or "classic")
+    _eng_fem_fb_pl = solver_meta.get("engine_fem_fallback_reason")
+    _fb_reasons_pl: List[str] = []
+    _fb_reasons_en: List[str] = []
+    if engine_requested == "v2":
+        if _eng_fem_used != "v2" and _eng_fem_fb_pl:
+            _fb_reasons_pl.append(str(_eng_fem_fb_pl))
+            _fb_reasons_en.append(str(_eng_fem_fb_pl))
+        if engine_sdf_used != "v2" and engine_sdf_fallback_reason:
+            _fb_reasons_pl.append(str(engine_sdf_fallback_reason))
+            _fb_reasons_en.append(str(engine_sdf_fallback_reason_en or engine_sdf_fallback_reason))
+    _eng_fb_used = bool(engine_requested == "v2" and (_eng_fem_used != "v2" or engine_sdf_used != "v2"))
+    solver_meta.update(
+        {
+            "engine_requested": engine_requested,
+            "engine_fem_used": _eng_fem_used,
+            "engine_sdf_used": engine_sdf_used,
+            "engine_sdf_path": engine_sdf_path,
+            "engine_sdf_lipschitz": engine_sdf_lipschitz,
+            "engine_sdf_guard": engine_sdf_guard,
+            "engine_sdf_guard_time_s": engine_sdf_guard_time_s,
+            "engine_used": "v2" if (engine_requested == "v2" and not _eng_fb_used) else "classic",
+            "engine_fallback_used": _eng_fb_used,
+            "engine_fallback_reason": ("; ".join(_fb_reasons_pl) if _fb_reasons_pl else None) if _eng_fb_used else None,
+            "engine_fallback_reason_en": ("; ".join(_fb_reasons_en) if _fb_reasons_en else None) if _eng_fb_used else None,
+        }
+    )
+    if engine_sdf_used == "v2":
+        solver_meta["sdf_accel_backend"] = "sparse_block_sdf_v2"
     if len(mesh.vertices) > 0 and len(mesh.faces) > 0:
         ext_vals = [float(v) for v in mesh.extents]
+        b_lo = [float(v) for v in mesh.bounds[0]]
+        b_hi = [float(v) for v in mesh.bounds[1]]
         bbox_vals = [max(1.0, float(v)) for v in spec.bounding_box_mm]
-        excess_pct = [
-            round(max(0.0, (ext_vals[i] - bbox_vals[i]) / bbox_vals[i] * 100.0), 1)
+        env_bounds = compute_clip_envelope(spec)
+        excess_mm = [
+            max(
+                0.0,
+                ext_vals[i] - bbox_vals[i],
+                float(env_bounds[i][0]) - b_lo[i],
+                b_hi[i] - float(env_bounds[i][1]),
+            )
             for i in range(3)
         ]
+        _fw_env = getattr(spec.bionic, "formwork", None)
+        if _fw_env is not None and _fw_env.enabled and _fw_env.mode in ("removable_mold", "open_top", "modular_mold"):
+            excess_mm = [0.0, 0.0, 0.0]  # the exported body is the mould, larger than the cast part by design
+        excess_pct = [round(excess_mm[i] / bbox_vals[i] * 100.0, 1) for i in range(3)]
         if any(p > 1.0 for p in excess_pct):
             solver_meta["bbox_exceeded"] = True
             solver_meta["bbox_excess_pct"] = excess_pct
             warns = list(solver_meta.get("warnings") or [])
             warns.append(
-                f"Wynikowa bryła ({ext_vals[0]:.1f}×{ext_vals[1]:.1f}×{ext_vals[2]:.1f} mm) przekracza zadaną kopertę "
-                f"bounding_box_mm ({bbox_vals[0]:.1f}×{bbox_vals[1]:.1f}×{bbox_vals[2]:.1f} mm) o [{excess_pct[0]}%, {excess_pct[1]}%, {excess_pct[2]}%]. "
+                f"Wynikowa bryła ({ext_vals[0]:.1f}×{ext_vals[1]:.1f}×{ext_vals[2]:.1f} mm; "
+                f"zakres [{b_lo[0]:.1f}..{b_hi[0]:.1f}, {b_lo[1]:.1f}..{b_hi[1]:.1f}, {b_lo[2]:.1f}..{b_hi[2]:.1f}]) "
+                f"przekracza zadaną kopertę bounding_box_mm ({bbox_vals[0]:.1f}×{bbox_vals[1]:.1f}×{bbox_vals[2]:.1f} mm, "
+                f"zakres [{env_bounds[0][0]:.1f}..{env_bounds[0][1]:.1f}, {env_bounds[1][0]:.1f}..{env_bounds[1][1]:.1f}, "
+                f"{env_bounds[2][0]:.1f}..{env_bounds[2][1]:.1f}]) o [{excess_pct[0]}%, {excess_pct[1]}%, {excess_pct[2]}%]. "
                 f"Ustaw bionic.clip_to_bounding_box=true, jeśli gabaryt jest twardym limitem."
             )
             solver_meta["warnings"] = warns
@@ -5990,6 +7094,11 @@ def generate_bionic_mesh(
             solver_meta["bbox_excess_pct"] = [0.0, 0.0, 0.0]
 
     extra_phase2_warns: List[str] = []
+    _req_voxel = float(getattr(spec.bionic, "voxel_size_mm", 0.0) or 0.0)
+    if _req_voxel > 0.0 and float(voxel_mm) > 1.02 * _req_voxel:
+        extra_phase2_warns.append(
+            f"Zadane oczko siatki {_req_voxel:.2f} mm zwiększono do {float(voxel_mm):.2f} mm (limit liczby wokseli)."
+        )
     if dropped_islands_warning:
         extra_phase2_warns.append(dropped_islands_warning)
     deviating_strokes = [
@@ -6007,4 +7116,6 @@ def generate_bionic_mesh(
         warns = list(solver_meta.get("warnings") or [])
         warns.extend(extra_phase2_warns)
         solver_meta["warnings"] = warns
+    if rc_cal.get("active"):
+        solver_meta["reality_calibration_applied"] = rc_cal
     return mesh, solver_meta

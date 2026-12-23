@@ -13,7 +13,7 @@
       }
     }
   </script>
-  <link rel="stylesheet" href="/static/css/studio.css?v=20261214a" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=20261223a" />
 </head>
 <body>
   <header>
@@ -36,6 +36,10 @@
         <button type="button" class="pill-opt active" id="btnThemeDark" onclick="applyTheme('dark')">🌙</button>
         <button type="button" class="pill-opt" id="btnThemeLight" onclick="applyTheme('light')">☀️</button>
       </div>
+      <div class="pill-switch" title="Poziom złożoności interfejsu: Twórca (czysty) lub Inżynier Lab (pełny)">
+        <button type="button" class="pill-opt active" id="btnUiCreator" onclick="setUiDensityMode('creator')">✨ Twórca</button>
+        <button type="button" class="pill-opt" id="btnUiEngineer" onclick="setUiDensityMode('engineer')">🔬 Lab</button>
+      </div>
       <button type="button" class="btn-tooltip-toggle active" id="btnToggleTooltips" onclick="toggleTooltips()" aria-pressed="true">💡</button>
       <button type="button" class="btn btn-sm btn-copilot-trigger btn-copilot-hero" id="btnOpenCopilot" onclick="openCopilotOmniBar()" title="MorfoPilot AI (Ctrl+K) — inteligentny asystent, szybkie komendy 3D, diagnostyka i pamięć projektanta">
         <span data-i18n="copilotOpenBtn">🧬 MorfoPilot AI</span>
@@ -44,13 +48,14 @@
       <button type="button" class="btn btn-sm" id="btnOnboardingTour" onclick="openOnboardingTour()" title="Przewodnik po nowościach i skrótach 3D">
         <span data-i18n="onboardingTourBtn">✨ Przewodnik</span>
       </button>
-      <button type="button" class="btn btn-sm" id="btnAiSettings" onclick="openAiSettingsModal()" title="Konfiguruj silniki AI, abonamentowe CLI/mosty (Claude, Codex, Grok Bot) i klucze API (.env)">⚙️ Silniki AI</button>
+      <button type="button" class="btn btn-sm" id="btnAiSettings" onclick="openAiSettingsModal()" data-i18n="aiModelsBtn" data-i18n-title="aiModelsBtnTitle" title="Konfiguruj modele AI, abonamentowe CLI/mosty (Claude, Codex, Grok Bot) i klucze API (.env)">⚙️ Modele AI</button>
       <button type="button" class="btn btn-sm" id="btnAiIntegration" onclick="openAiIntegrationModal()" title="Połącz własnego AI Agenta (Ścieżka instrukcji / Prompt / MCP / llms.txt)" data-i18n="aiConnectBtn">🤖 Połącz AI</button>
       <div class="header-dropdown">
         <button type="button" class="btn btn-sm header-dropdown-trigger" id="btnMenuExport" onclick="toggleHeaderMenu('menuExportDropdown', event)" aria-expanded="false" aria-haspopup="true" data-i18n="menuExportBtn">⬇️ Eksport &amp; Mosty ▾</button>
         <div id="menuExportDropdown" class="header-dropdown-menu" role="menu">
           <div class="header-menu-section-lbl">Geometria 3D</div>
           <a class="header-menu-item" href="/api/download/stl" data-i18n="dlStl">⬇️ STL</a>
+          <a class="header-menu-item" href="/api/download/3mf" download data-new-in="1.3.0">🧩 3MF (FGM / Wielomateriałowy)</a>
           <a class="header-menu-item" href="/api/download/obj" download>⬇️ OBJ</a>
           <a class="header-menu-item" href="/api/download/step" data-i18n="dlStep">⬇️ STEP (strefy montażowe)</a>
           <a class="header-menu-item" href="/api/download/step_body" data-i18n="dlStepBody">⬇️ STEP (cała bryła)</a>
@@ -78,7 +83,7 @@
           <a class="header-menu-item" href="/docs" target="_blank" title="Swagger / OpenAPI REST API">🔌 API</a>
         </div>
       </div>
-      <button type="button" class="btn btn-sm" id="btnShutdownServer" style="border-color:rgba(239,68,68,0.5); color:#f87171;" title="Zamknij aplikację / serwer BIOTOP" onclick="shutdownBiotopServer()">⏻</button>
+      <button type="button" class="btn btn-sm" id="btnShutdownServer" style="border-color:rgba(239,68,68,0.5); color:#f87171;" title="Zamknij BioTop Studio" onclick="shutdownBiotopServer()">⏻</button>
     </div>
   </header>
 
@@ -198,8 +203,8 @@
           </div>
 
           <div id="wizStep1QuickBar" class="wiz-step1-quick-bar">
-            <select id="wizStep1ProviderSelect" class="wiz-mini-select" title="Silnik AI"></select>
-            <button type="button" id="btnQuickAiSettings" class="wiz-mini-pill" onclick="openAiSettingsModal()" title="Konfiguruj silniki AI, abonamentowe CLI/mosty i klucze API">⚙️ Silniki</button>
+            <select id="wizStep1ProviderSelect" class="wiz-mini-select" data-i18n-title="aiEngineShortTitle" title="Silnik AI"></select>
+            <button type="button" id="btnQuickAiSettings" class="wiz-mini-pill" onclick="openAiSettingsModal()" data-i18n="aiModelsBtn" data-i18n-title="aiModelsQuickTitle" title="Konfiguruj modele AI, abonamentowe CLI/mosty i klucze API">⚙️ Modele AI</button>
             <button type="button" id="btnWizAddRef" class="wiz-mini-pill" title="Dodaj zdjęcie lub wideo referencyjne">📷 Referencja <span id="wizRefCountBadge"></span></button>
           </div>
 
@@ -304,6 +309,13 @@
                 <button type="button" class="btn btn-sm api-only-control" id="btnCritiqueCurrent" style="justify-content:center;" onclick="runCurrentModelCritique()" data-i18n="critiqueBtn">🧐 Krytyk 4-rzutowy</button>
                 <button type="button" class="btn btn-sm" style="justify-content:center;" onclick="openSubscriptionModal()">📋 JSON / Exchange</button>
               </div>
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm" id="btnRenderPreviewSheet" onclick="renderFourViewPreview()" data-i18n="previewSheetBtn">📐 Podgląd 4 rzutów</button>
+                <label class="fc-auto" for="chkPreviewGrid" data-new-in="1.4.0" style="font-size:0.72rem; display:inline-flex; align-items:center; gap:4px; color:var(--muted); cursor:pointer;">
+                  <input type="checkbox" id="chkPreviewGrid" />
+                  <span data-i18n="previewGridLbl">Siatka pomiarowa i strefy</span>
+                </label>
+              </div>
             </div>
           </details>
           <div id="aiCritiqueResultCard" class="ai-critique-card" style="display:none;"></div>
@@ -395,6 +407,7 @@
           </div>
           <div class="wiz-step3-export-row">
             <a class="btn btn-sm" href="/api/download/stl">⬇️ STL</a>
+            <a class="btn btn-sm" href="/api/download/3mf" download data-new-in="1.3.0">🧩 3MF</a>
             <a class="btn btn-sm" href="/api/download/step">⬇️ STEP</a>
             <a class="btn btn-sm" href="/api/download/step_body" data-i18n="dlStepBodyShort">⬇️ STEP bryła</a>
             <button type="button" class="btn btn-primary btn-sm" onclick="saveCurrentProject()">💾 Zapisz</button>
@@ -421,8 +434,8 @@
             Wydawaj polecenia zmian parametrów, sprawdzaj model z podglądem 3D Vision, uruchamiaj etapy i zapisuj pamięć projektanta.
           </div>
           <div class="morfopilot-spotlight-engine-row">
-            <select id="morfoSpotlightProviderSelect" class="wiz-mini-select" title="Silnik AI dla MorfoPilot AI" onchange="onMorfoSpotlightProviderChange()"></select>
-            <button type="button" class="wiz-mini-pill" onclick="openAiSettingsModal()" title="Konfiguruj silniki CLI, mosty i klucze API">⚙️</button>
+            <select id="morfoSpotlightProviderSelect" class="wiz-mini-select" data-i18n-title="morfoAiEngineTitle" title="Silnik AI dla MorfoPilot AI" onchange="onMorfoSpotlightProviderChange()"></select>
+            <button type="button" class="wiz-mini-pill" onclick="openAiSettingsModal()" data-i18n-title="aiModelsQuickTitle" title="Konfiguruj modele AI, abonamenty CLI i klucze API">⚙️</button>
           </div>
           <div class="morfopilot-spotlight-row">
             <input type="text" id="morfoSpotlightInput" data-i18n-placeholder="morfoSpotlightPlaceholder" placeholder="Polecenie dla MorfoPilota (Enter), np. zmień materiał na Ti64..." onkeydown="if(event.key==='Enter'){event.preventDefault();runMorfoSpotlightCommand();}" />
@@ -571,8 +584,17 @@
             <span>Pętla Projektowa: Wytwórz → Oceń → Popraw</span>
             <div style="display:flex; align-items:center; gap:6px;">
               <span class="status-pill" id="aiJobStatusPill">Gotowy</span>
+              <button type="button" id="btnPauseAiJob" class="btn btn-sm" style="padding:2px 7px; font-size:0.69rem;" onclick="pauseActiveAiJob()" title="Wstrzymaj pętlę i doprecyzuj kierunek">⏸ Pauza</button>
+              <button type="button" id="btnResumeAiJob" class="btn btn-sm" style="display:none; padding:2px 7px; font-size:0.69rem; border-color:var(--green); color:var(--green);" onclick="resumeActiveAiJob()">▶ Wznów</button>
+              <button type="button" id="btnRestoreBestAiJob" class="btn btn-sm" style="padding:2px 7px; font-size:0.69rem;" onclick="restoreBestAiJob()" title="Przywróć najlepszą iterację">⭐ Best</button>
+              <button type="button" id="btnOpenAnnotator2D" class="btn btn-sm" style="padding:2px 7px; font-size:0.69rem;" onclick="openRefAnnotatorModal()" title="Szkicownik adnotacji 2D dla Vision">🎨 Szkic 2D</button>
               <button type="button" id="btnCancelAiJob" class="btn btn-sm" style="display:none; padding:2px 7px; font-size:0.69rem; border-color:var(--red); color:var(--red);" onclick="cancelActiveProcess()" data-i18n="cancelBtn">⛔ Anuluj</button>
             </div>
+          </div>
+          <div id="aiVisionWarnBanner" style="display:none; margin-bottom:6px; padding:5px 8px; border-radius:6px; font-size:0.71rem; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.45); color:#fbbf24;"></div>
+          <div id="aiSteerRow" style="display:none; gap:6px; margin-bottom:6px; align-items:center;">
+            <input type="text" id="inpAiSteer" placeholder="Wskazówka do kolejnej iteracji (np. pogrub lewe ramię o 3 mm)…" style="flex:1; font-size:0.73rem; padding:4px 8px;" />
+            <button type="button" class="btn btn-primary btn-sm" onclick="steerActiveAiJob()">🧭 Wyślij i wznów</button>
           </div>
           <div style="display:flex; flex-direction:column; gap:5px;">
             <div style="display:flex; justify-content:space-between; font-size:0.73rem;">
@@ -653,7 +675,7 @@
           </div>
         </div>
 
-        <div class="card">
+        <div class="card wow-engineer-only">
           <div class="card-title">
             <span>Grawitacja i Ciężar Własny</span>
             <span class="status-pill" id="gravBadge">1.00 g</span>
@@ -732,7 +754,7 @@
               <input type="number" id="loadDirZ" value="-1" step="0.1" style="padding:4px 6px;" onchange="scheduleRebuild()" />
             </div>
           </div>
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+          <div class="wow-engineer-only" style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
             <div>
               <label><span>Śnieg [kPa]</span><span id="valSnow">0.0</span></label>
               <input type="range" id="rngSnow" min="0.0" max="5.0" step="0.2" value="0.0" oninput="valSnow.innerText=this.value" onchange="scheduleRebuild()" />
@@ -742,7 +764,7 @@
               <input type="range" id="rngWind" min="0.0" max="3.0" step="0.2" value="0.0" oninput="valWind.innerText=this.value" onchange="scheduleRebuild()" />
             </div>
           </div>
-          <div>
+          <div class="wow-engineer-only">
             <label><span>Kierunek wiatru</span><span id="valWindDir">0°</span></label>
             <input type="range" id="rngWindDir" min="0" max="360" step="15" value="0" oninput="valWindDir.innerText=this.value+'°'" onchange="scheduleRebuild()" />
           </div>
@@ -756,7 +778,24 @@
       <div id="tabBionic" class="tab-content">
         <div class="card">
           <div class="card-title"><span>Algorytm MES &amp; Morfologia Bioniczna</span></div>
-          <div class="bio-multiselect" data-ms-group="opt">
+          <div id="engineSelectWrap" class="wow-engineer-only" style="margin-bottom:8px;">
+            <div class="engine-switch-bar" style="margin-bottom:0;">
+              <div class="engine-switch-head">
+                <label for="engineSelect" class="engine-switch-lbl" data-i18n="engineSelectLbl">Silnik obliczeniowy (Classic / v2):</label>
+                <span id="engineFallbackBadge" class="status-pill engine-fallback-pill" style="display:none;"></span>
+              </div>
+              <div class="engine-switch-group" role="group" aria-label="Silnik obliczeniowy MES">
+                <button type="button" class="engine-switch-btn active" data-engine="classic" onclick="setComputeEngine('classic')" data-i18n="engineBtnClassic">Classic</button>
+                <button type="button" class="engine-switch-btn" data-engine="v2" onclick="setComputeEngine('v2')" data-i18n="engineBtnV2">v2 (beta)</button>
+              </div>
+              <div class="engine-switch-hint" data-engine-hint>Classic: wszystkie kształty i eksport do druku 3D.</div>
+              <select id="engineSelect" class="engine-select-sr" onchange="syncEngineSwitchUI(this.value); scheduleRebuild()">
+                <option value="classic" selected data-i18n="engineOptClassic">Classic (domyślny)</option>
+                <option value="v2" data-i18n="engineOptV2">v2 (beta)</option>
+              </select>
+            </div>
+          </div>
+          <div class="bio-multiselect wow-engineer-only" data-ms-group="opt">
             <label>Prawo optymalizacji topologicznej:</label>
             <select id="optMethod" class="bio-ms-native-select" onchange="updateHomogenHint(document.getElementById('bioPattern')?.value, document.getElementById('constructionMode')?.value, this.value); refreshAllMultiSelectLabels(); scheduleRebuild()">
               <option value="auto_supreme">🌟 Auto-Fuzja MES (Stress + Wolff + SKO + SIMP)</option>
@@ -836,6 +875,7 @@
 
           <div class="bio-multiselect" data-ms-group="bio">
             <label>Mikrostruktura (Wzór Natury / TPMS):</label>
+            <div id="wowNatureAtlasGrid" class="wow-nature-atlas-grid" aria-label="Wizualny atlas wzorców natury"></div>
             <select id="bioPattern" class="bio-ms-native-select" onchange="onCharacterChanged('bionic')">
               <option value="auto_supreme">🌟 Auto-Fuzja Natury (Best-of-All Hybryda)</option>
               <option value="hybrid_mix">☑️ Własny Miks Strategii (Zaznaczone ☑)</option>
@@ -931,7 +971,7 @@
             <div id="conceptualCoreHint" style="font-size:0.72rem; color:var(--text-soft); line-height:1.38;">
               Wybierz architekturę wnętrza: tryb koncepcyjny nie nakłada limitów dyszy, otworów drenażowych ani szalunków.
             </div>
-            <div id="coreExpansionBox" style="display:flex; flex-direction:column; gap:6px; margin-top:4px; padding:7px 8px; border-radius:8px; background:rgba(56,189,248,0.06); border:1px solid rgba(56,189,248,0.20);">
+            <div id="coreExpansionBox" class="wow-engineer-only" style="display:flex; flex-direction:column; gap:6px; margin-top:4px; padding:7px 8px; border-radius:8px; background:rgba(56,189,248,0.06); border:1px solid rgba(56,189,248,0.20);">
               <div>
                 <label><span>🫧 Ekspansja Struktur Wewnętrznych (Gąbczastość)</span><span id="valCoreExpansion" class="val-badge">0%</span></label>
                 <input type="range" id="rngCoreExpansion" min="0" max="1" step="0.05" value="0" oninput="onCoreExpansionInput()" onchange="scheduleRebuild()" />
@@ -960,7 +1000,7 @@
               </div>
             </div>
 
-            <details id="bionicAdvancedPanel" style="margin-top:4px; padding:7px 8px; border-radius:8px; background:rgba(16,185,129,0.06); border:1px solid rgba(16,185,129,0.22);">
+            <details id="bionicAdvancedPanel" class="wow-engineer-only" style="margin-top:4px; padding:7px 8px; border-radius:8px; background:rgba(16,185,129,0.06); border:1px solid rgba(16,185,129,0.22);">
               <summary style="cursor:pointer; font-size:0.74rem; font-weight:700; color:#34d399;" data-i18n="bionicAdvSummary">🌿 Organiczność &amp; Zaawansowana Bionika (1–6)</summary>
               <div style="display:flex; flex-direction:column; gap:6px; margin-top:8px;">
                 <div>
@@ -1002,7 +1042,7 @@
             <label><span>Ekspresja Bioniczna / Fantazja AI</span><span id="valBionicFlair" class="val-badge">55% • Rzeźbiarska</span></label>
             <input type="range" id="rngBionicFlair" min="0" max="1" step="0.05" value="0.55" oninput="onBionicFlairInput('bionic')" onchange="scheduleRebuild()" />
           </div>
-          <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer; font-size:0.74rem;">
+          <label class="wow-engineer-only" style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer; font-size:0.74rem;">
             <input type="checkbox" id="chkAutoOptByChar" checked /> Auto-dobierz metodę MES do charakteru
           </label>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
@@ -1039,7 +1079,7 @@
               <option value="ultra">🔬 Ultra HD / Duże Detale (3.8M wokseli)</option>
             </select>
           </div>
-          <div>
+          <div class="wow-engineer-only">
             <label>Profil Sprzętowy:</label>
             <select id="hwProfile" onchange="scheduleRebuild()">
               <option value="auto" selected>Auto (dopasuj do RAM/CPU)</option>
@@ -1048,21 +1088,21 @@
               <option value="high_end_workstation">Stacja Robocza HD (24 GB+ RAM)</option>
             </select>
           </div>
-          <label style="margin:2px 0 0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;">
+          <label class="wow-engineer-only" style="margin:2px 0 0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;">
             <input type="checkbox" id="chkExactCad" checked onchange="scheduleRebuild()" /> <span data-i18n="chkExactCadLbl">Dokładne wycięcia B-Rep CAD (manifold3d)</span>
           </label>
-          <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;">
+          <label class="wow-engineer-only" style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;">
             <input type="checkbox" id="chkFlatBase" checked onchange="scheduleRebuild()" /> <span data-i18n="chkFlatBaseLbl">Płaska podstawa (Z = Zmin)</span>
           </label>
-          <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;">
+          <label class="wow-engineer-only" style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;">
             <input type="checkbox" id="chkWolffAlign" checked onchange="scheduleRebuild()" />
             <span data-i18n="chkWolffAlignLbl">Wyrównaj mikrostrukturę do linii Wolffa</span>
           </label>
-          <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;">
+          <label class="wow-engineer-only" style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;">
             <input type="checkbox" id="chkMurrayVascular" onchange="onMurrayVascularToggle()" />
             <span data-i18n="chkMurrayVascularLbl">Kanały naczyniowe Murraya (r₀³ = r₁³ + r₂³)</span>
           </label>
-          <div id="vascularRootWrap">
+          <div id="vascularRootWrap" class="wow-engineer-only">
             <label>
               <span data-i18n="vascularRootLbl">Średnica pnia naczyniowego [mm]</span>
               <span id="valVascularRoot" class="val-badge">4.0 mm</span>
@@ -1078,7 +1118,7 @@
           <div id="bboxInfo" style="font-size:0.74rem; color:var(--muted); margin-top:4px;">-</div>
         </div>
 
-        <div class="card">
+        <div class="card wow-engineer-only">
           <div class="card-title">
             <span data-i18n="gaCardTitle">🧠 Eksploracja Neuronowa &amp; Genetyka (SGLD + GA • NSGA-II Pareto &amp; MAP-Elites)</span>
             <span class="status-pill" style="background:rgba(16,185,129,0.16); color:var(--ok-text);" data-i18n="gaStatusPill">Stochastyczny MES</span>
@@ -1267,6 +1307,8 @@
                   <option value="stay_in_place">Szalunek tracony (powłoka zostaje na stałe)</option>
                   <option value="peel_away">Szalunek zrywalny (bruzda V-groove)</option>
                   <option value="removable_mold">Forma rozbieralna 2-częściowa (odlew + kołki)</option>
+                  <option value="open_top">Forma otwarta od góry (open_top)</option>
+                  <option value="modular_mold">Forma wieloczęściowa samoklinująca (modular_mold)</option>
                 </select>
               </div>
               <div>
@@ -1339,35 +1381,93 @@
                   <div><label>Luz:</label><input type="number" id="fwPartingClearance" min="0" max="2" step="0.05" value="0.25" onchange="onFormworkChanged(true)" /></div>
                 </div>
               </div>
+              <div id="fwModularGroup" style="display:none; flex-direction:column; gap:6px; padding:6px 8px; border-radius:6px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.28);">
+                <div style="font-size:0.72rem; font-weight:600; color:var(--accent);" data-new-in="1.3.0">Parametry Formy Modułowej (D9)</div>
+                <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px;">
+                  <div><label>Liczba części:</label><input type="number" id="fwTargetMoldPieces" min="3" max="16" step="1" placeholder="Auto" onchange="onFormworkChanged(true)" /></div>
+                  <div><label>Pochylenie (°):</label><input type="number" id="fwMoldDraftDeg" min="0" max="10" step="0.5" value="1.5" onchange="onFormworkChanged(true)" /></div>
+                  <div><label>Klin obejmy (°):</label><input type="number" id="fwCollarTaperDeg" min="2" max="15" step="0.5" value="6.0" onchange="onFormworkChanged(true)" /></div>
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px 8px;">
+                  <label style="margin:0; gap:6px; align-items:center; cursor:pointer;"><input type="checkbox" id="chkFwModularCorePlugs" checked onchange="onFormworkChanged(true)" /> Wkładki rdzeniowe</label>
+                  <label style="margin:0; gap:6px; align-items:center; cursor:pointer;"><input type="checkbox" id="chkFwModularCollar" checked onchange="onFormworkChanged(true)" /> Obejma klinowa</label>
+                  <label style="margin:0; gap:6px; align-items:center; cursor:pointer;"><input type="checkbox" id="chkFwModularLocks" checked onchange="onFormworkChanged(true)" /> Zamki pozycjonujące</label>
+                  <label style="margin:0; gap:6px; align-items:center; cursor:pointer;"><input type="checkbox" id="chkFwModularTongue" checked onchange="onFormworkChanged(true)" /> Uszczelka pióro-wpust</label>
+                </div>
+              </div>
             </div>
           </div>
 
           <div class="card">
-            <div class="card-title"><span>C. Podział pod Stół Drukarki (Etap 4)</span></div>
+            <div class="card-title"><span data-new-in="1.3.0">C. Podział pod Stół Drukarki (Etap 4)</span></div>
             <div>
               <label>Styl szwu podziału:</label>
               <select id="splitStyleSelect">
-                <option value="bio_wave_2d" selected>🌊 Fala Bioniczna 2D (płaska na stole)</option>
-                <option value="organic_dovetail">🧩 Organiczny Jaskółczy Ogon</option>
-                <option value="cranial_suture">🧬 Szew Czaszkowy 3D (Suture)</option>
-                <option value="scarf_wave">📐 Skośny Szew Falisty (Scarf 35°)</option>
-                <option value="flat">➖ Płaskie cięcie CAD</option>
+                <optgroup label="Szwy standardowe">
+                  <option value="bio_wave_2d" selected>🌊 Fala Bioniczna 2D (płaska na stole)</option>
+                  <option value="organic_dovetail">🧩 Organiczny Jaskółczy Ogon</option>
+                  <option value="cranial_suture">🧬 Szew Czaszkowy 3D (Suture)</option>
+                  <option value="scarf_wave">📐 Skośny Szew Falisty (Scarf 35°)</option>
+                  <option value="flat">➖ Płaskie cięcie CAD</option>
+                </optgroup>
+                <optgroup label="🦴 Splitter 2.0 — Samoklinujące (D8)">
+                  <option value="voussoir_wedge">🏛️ Zworniki Łukowe + Keystone (voussoir_wedge)</option>
+                  <option value="osteomorphic_tia">🧱 Zazębienie Osteomorficzne TIA (osteomorphic_tia)</option>
+                  <option value="condyle_tendon">🦴 Staw Kłykciowy + Cięgno (condyle_tendon)</option>
+                  <option value="tapered_dovetail">🔒 Stożkowy Jaskółczy Ogon z Zatrzaskiem (tapered_dovetail)</option>
+                  <option value="branch_bayonet">🌿 Bagnet Gałęziowy Twist-Lock (branch_bayonet)</option>
+                </optgroup>
               </select>
             </div>
-            <div>
+            <div class="grid-2 wow-engineer-only" style="gap:6px;">
+              <div>
+                <label for="splitTriggerSelect">Wyzwalacz:</label>
+                <select id="splitTriggerSelect">
+                  <option value="bed_overflow" selected>Gdy przekroczy stół</option>
+                  <option value="intentional_modular">Celowy podział modułowy</option>
+                </select>
+              </div>
+              <div>
+                <label for="inpTargetModules">Liczba modułów:</label>
+                <input type="number" id="inpTargetModules" min="3" max="15" step="1" value="5" />
+              </div>
+            </div>
+            <div class="wow-engineer-only">
+              <label for="joineryTargetSelect">Cel złącza D8:</label>
+              <select id="joineryTargetSelect">
+                <option value="direct_print" selected>🖨️ Bezpośredni wydruk (Epiphysis)</option>
+                <option value="segmented_formwork">🧪 Szalunek segmentowy (uszczelka)</option>
+              </select>
+            </div>
+            <div class="wow-engineer-only">
               <label><span>Luz montażowy szwu</span><span id="valSeamClearance">0.20 mm</span></label>
               <input type="range" id="inpSeamClearance" min="0" max="0.5" step="0.05" value="0.20"
                 oninput="document.getElementById('valSeamClearance').innerText = parseFloat(this.value).toFixed(2) + ' mm'" />
             </div>
-            <label style="margin:0; gap:6px; align-items:center; cursor:pointer;"><input type="checkbox" id="chkStressGuided" checked /> 🎯 Unikaj szczytów naprężeń MES (Stress-Guided Cut)</label>
-            <label style="margin:0; gap:6px; align-items:center; cursor:pointer;"><input type="checkbox" id="chkDowelPins" checked /> Gniazda pod kołki Ø4.2 mm</label>
+            <label class="wow-engineer-only" style="margin:0; gap:6px; align-items:center; cursor:pointer;"><input type="checkbox" id="chkStressGuided" checked /> 🎯 Unikaj szczytów naprężeń MES (Stress-Guided Cut)</label>
+            <label class="wow-engineer-only" style="margin:0; gap:6px; align-items:center; cursor:pointer;"><input type="checkbox" id="chkDowelPins" checked /> Gniazda pod kołki Ø4.2 mm</label>
+            <div class="wow-engineer-only" style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+              <div>
+                <label for="customCutAxisSelect">Własne cięcie (oś):</label>
+                <select id="customCutAxisSelect">
+                  <option value="">Auto</option>
+                  <option value="x">Oś X</option>
+                  <option value="y">Oś Y</option>
+                  <option value="z">Oś Z</option>
+                </select>
+              </div>
+              <div>
+                <label for="inpCustomCutOffsetMm">Offset cięcia (mm):</label>
+                <input type="number" id="inpCustomCutOffsetMm" step="1" placeholder="np. 0" />
+              </div>
+            </div>
             <button class="btn btn-primary btn-sm" style="justify-content:center;" onclick="runSplitForBed()">✂️ Podziel na Części Pod Stół (Etap 4)</button>
             <a class="btn btn-blue btn-sm" id="btnDownloadSplitZip" href="/api/download/split_zip" style="display:none; justify-content:center;">📦 Pobierz Paczkę Części (.ZIP)</a>
             <div id="splitPartsList" style="display:flex; flex-direction:column; gap:4px;"></div>
           </div>
         </div>
 
-        <div class="card" id="organRealityBridgeCard">
+        <div class="card wow-engineer-only" id="organRealityBridgeCard">
           <div class="card-title">
             <span data-i18n="organRecipeTitle">🧬 Przepis na Organ &amp; „Reality Bridge”</span>
           </div>
@@ -1383,6 +1483,9 @@
             </a>
             <a class="btn btn-sm" id="btnDlOrganRecipeZip" href="/api/download/organ_recipe_zip" download>
               <span data-i18n="dlOrganRecipeZip">🧬 Przepis na Organ (.zip)</span>
+            </a>
+            <a class="btn btn-sm" id="btnDl3mfFgm" href="/api/download/3mf" download data-new-in="1.3.0">
+              <span>🧩 3MF (FGM / Slicer)</span>
             </a>
             <button type="button" class="btn btn-sm" id="btnDownloadCalCoupons" onclick="downloadCalibrationCoupons()">
               <span data-i18n="dlCalCouponsBtn">📐 Pobierz Próbki 3-w-1 (STL)</span>
@@ -1426,6 +1529,66 @@
             <span data-i18n="calSubmitBtn">📏 Kalibruj profil</span>
           </button>
           <div id="lblRealityCalStatus" style="font-size:0.71rem; color:var(--muted);"></div>
+        </div>
+
+        <div class="card wow-engineer-only" id="coatingFabCard">
+          <div class="card-title">
+            <span data-new-in="1.3.0">🧪 Powłoki &amp; Coated-Skeleton Fab (D10)</span>
+          </div>
+          <div style="font-size:0.72rem; color:var(--muted); line-height:1.35;">
+            Audyt galwanizacji (Faraday, R<sub>min</sub>, pułapki H<sub>2</sub>), kąpieli zanurzeniowej (błony skrzydła ważki, spływ) oraz natrysku (cień dyszy) + kompozytowy MES powłoka-na-rdzeniu.
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+            <div>
+              <label for="coatProcessSelect">Proces:</label>
+              <select id="coatProcessSelect" onchange="onCoatingProcessChanged()">
+                <option value="electroplating">⚡ Galwanizacja (Cu/Ni/Cr)</option>
+                <option value="dip_coating">💧 Kąpiel zanurzeniowa</option>
+                <option value="spray_skin">🎯 Natrysk (Polimocznik/Zn)</option>
+              </select>
+            </div>
+            <div>
+              <label for="coatMaterialSelect">Materiał powłoki:</label>
+              <select id="coatMaterialSelect"></select>
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+            <div id="coatDipModeWrap" style="display:none;">
+              <label for="coatDipModeSelect">Tryb kąpieli:</label>
+              <select id="coatDipModeSelect">
+                <option value="dip_strut_coat">Otwarte pręty</option>
+                <option value="dip_membrane_bridge">Błony (skrzydło ważki)</option>
+              </select>
+            </div>
+            <div>
+              <label for="coatThicknessMm">Grubość nom. (mm):</label>
+              <input type="number" id="coatThicknessMm" min="0.005" max="10" step="0.01" value="0.05" />
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+            <button type="button" class="btn btn-primary btn-sm" id="btnRunCoatingAudit" style="justify-content:center;" onclick="runCoatingAuditFromUI()">🔬 Audyt Powłoki</button>
+            <button type="button" class="btn btn-sm" id="btnRunCoatingFem" style="justify-content:center;" onclick="runFinalCheckWithCoatingAndDeformation()">🫁 MES + Oddychanie</button>
+            <button type="button" class="btn btn-sm" id="btnRoundSharpNodes" style="justify-content:center;" onclick="applyCoatingModifierFromUI('round_sharp_nodes')">🟢 Wygładź węzły</button>
+            <button type="button" class="btn btn-sm" id="btnAddCathodeEar" style="justify-content:center;" onclick="applyCoatingModifierFromUI('add_cathode_ear')">🔗 Ucho katodowe</button>
+          </div>
+          <div id="coatingAuditResult" style="display:none; font-size:0.72rem; line-height:1.4; padding:7px 9px; border-radius:8px; border:1px solid var(--border-soft); background:var(--input-bg);"></div>
+        </div>
+
+        <div class="card wow-engineer-only" id="archCreatorsCard">
+          <div class="card-title">
+            <span data-new-in="1.3.0">🏛️ Kreatory Statyki &amp; Audyt Geometrii</span>
+          </div>
+          <div style="font-size:0.72rem; color:var(--muted); line-height:1.35;">
+            Gotowe kreatory statyki graficznej (łuk funikularny, powłoka form-finding, kolumna drzewiasta) oraz niezależny audyt ciągłości geometrii i mapa naprężeń płyty.
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+            <button type="button" class="btn btn-sm" onclick="runArchCreatorFromUI('arch')" style="justify-content:center;">🏛️ Łuk funikularny</button>
+            <button type="button" class="btn btn-sm" onclick="runArchCreatorFromUI('shell')" style="justify-content:center;">🐚 Powłoka form-find</button>
+            <button type="button" class="btn btn-sm" onclick="runArchCreatorFromUI('tree')" style="justify-content:center;">🌳 Kolumna drzewiasta</button>
+            <button type="button" class="btn btn-sm" onclick="runGeometryAuditFromUI()" style="justify-content:center;">🔍 Audyt geometrii</button>
+          </div>
+          <button type="button" class="btn btn-sm" onclick="runPlateStressMapFromUI()" style="justify-content:center;">🗺️ Mapa naprężeń płyty (BESO)</button>
+          <div id="archCreatorResult" style="display:none; font-size:0.72rem; line-height:1.4; padding:7px 9px; border-radius:8px; border:1px solid var(--border-soft); background:var(--input-bg);"></div>
         </div>
       </div>
 
@@ -1719,6 +1882,100 @@
               </div>
             </div>
           </div>
+          <button type="button" class="btn btn-sm" id="btnToggleCompareCurtain" title="Podziel widok: z lewej kształt, z prawej naprężenia. Przeciągnij suwak." aria-label="Podziel widok: kształt i naprężenia" onclick="toggleCompareCurtain()">◫</button>
+          <button type="button" class="btn btn-sm" id="btnToggleScaleRef" title="Pokaż lub ukryj sylwetkę skali obok modelu: dłoń 185 mm, człowiek 1,75 m albo śruba M6" aria-pressed="false" aria-label="Sylwetka skali" onclick="toggleScaleRef()">✋</button>
+          <div class="vp-popover-wrap">
+            <button type="button" class="btn btn-sm" id="btnViewportWowMenu" onclick="toggleViewportPopover('viewportWowPopover', event)" aria-expanded="false" title="Ustawienia Widoku & Efektów WOW (Auto lub ręczne)">✨ WOW ▾</button>
+            <div class="vp-popover-menu wow-popover-wide" id="viewportWowPopover">
+              <div class="wow-presets-grid" role="group" aria-label="Szybkie sceny WOW">
+                <span style="grid-column:1/-1; font-size:0.68rem; font-weight:700; color:var(--text-soft);" data-new-in="1.3.0">✨ Efekty &amp; Sceny WOW</span>
+                <button type="button" class="btn btn-sm" id="btnWowPresetBioXray" onclick="applyWowPreset('bio_xray')">🌌 Bio-RTG + Wolff</button>
+                <button type="button" class="btn btn-sm" id="btnWowPresetCtScan" onclick="applyWowPreset('ct_scan')">🔬 Skan CT</button>
+                <button type="button" class="btn btn-sm" id="btnWowPresetCompare" onclick="applyWowPreset('compare_cad')">◫ Kształt / siły</button>
+                <button type="button" class="btn btn-sm" id="btnWowPresetStudio" onclick="applyWowPreset('studio_pbr')">📸 Studio PBR</button>
+              </div>
+              <div class="vp-popover-row">
+                <label for="wowWorldThemeSelect">Świat sceny:</label>
+                <select id="wowWorldThemeSelect" class="render-preset-select" onchange="updateWowFxSetting('worldThemeMode', this.value)">
+                  <option value="auto">✨ Auto (wg trybu)</option>
+                  <option value="cosmos_biolab">🌌 Próżnia BioLab</option>
+                  <option value="lab_print3d">🖨️ Laboratorium 3D</option>
+                  <option value="studio_clean">📸 Czyste Studio</option>
+                  <option value="scenic">🖼️ Sceneria</option>
+                </select>
+              </div>
+              <div class="vp-popover-row">
+                <label for="wowScaleRefSelect">Sylwetka skali:</label>
+                <select id="wowScaleRefSelect" class="render-preset-select" onchange="updateWowFxSetting('scaleRefMode', this.value)">
+                  <option value="auto">✨ Auto (wg skali)</option>
+                  <option value="off">🚫 Wyłączona</option>
+                  <option value="human">🧍 Człowiek 1.75 m</option>
+                  <option value="hand">✋ Dłoń 185 mm</option>
+                  <option value="bolt_m6">🔩 Śruba M6</option>
+                  <option value="ruler">📏 Linijka mm</option>
+                </select>
+              </div>
+              <details class="wow-advanced-details">
+                <summary>⚙️ Dostosuj parametry RTG / CT / Kurtyny</summary>
+                <div class="vp-popover-row">
+                  <label class="chk-inline"><input type="checkbox" id="chkWowCtStencil" checked onchange="updateWowFxSetting('ctStencilCap', this.checked)" /> <span>Wypełnij przekrój CT</span></label>
+                  <select id="wowCtEdgeSelect" class="render-preset-select" style="width:128px;" onchange="updateWowFxSetting('ctEdgeStyle', this.value)">
+                    <option value="bio_laser">Laser Bio-Glow</option>
+                    <option value="core_contrast">Skóra / Rdzeń</option>
+                    <option value="cad_clean">Klasyczny CAD</option>
+                  </select>
+                </div>
+                <div class="vp-popover-row wow-range-row">
+                  <label for="wowCtSpeedRange">Prędkość CT: <strong id="lblWowCtSpeed">1.0×</strong></label>
+                  <input type="range" id="wowCtSpeedRange" min="0.4" max="2.5" step="0.1" value="1.0" oninput="updateWowFxSetting('ctScanSpeed', parseFloat(this.value))" />
+                </div>
+                <div class="vp-popover-row wow-range-row">
+                  <label for="wowXrayOpacityRange">Kora RTG: <strong id="lblWowXrayOpacity">58%</strong></label>
+                  <input type="range" id="wowXrayOpacityRange" min="15" max="95" step="1" value="58" oninput="updateWowFxSetting('xrayOpacity', parseFloat(this.value)/100)" />
+                </div>
+                <div class="vp-popover-row">
+                  <label class="chk-inline"><input type="checkbox" id="chkWowXrayWolff" checked onchange="updateWowFxSetting('xrayAutoWolff', this.checked)" /> <span>Impulsy Wolffa w RTG</span></label>
+                </div>
+                <div class="vp-popover-row wow-range-row">
+                  <label for="wowBioGlowRange">Poświata Bio-Glow: <strong id="lblWowBioGlow">70%</strong></label>
+                  <input type="range" id="wowBioGlowRange" min="0" max="100" step="5" value="70" oninput="updateWowFxSetting('bioGlowIntensity', parseFloat(this.value)/100)" />
+                </div>
+                <div class="vp-popover-row">
+                  <label class="chk-inline"><input type="checkbox" id="chkWowCompare" onchange="updateWowFxSetting('compareEnabled', this.checked)" /> <span>Podziel widok (kurtyna)</span></label>
+                </div>
+                <div class="vp-popover-row">
+                  <select id="wowCompareLeftSelect" class="render-preset-select" title="Lewa strona kurtyny" onchange="updateWowFxSetting('compareLeftMode', this.value)">
+                    <option value="active_mat" selected>🎨 Materiał PBR</option>
+                    <option value="bone">🦴 Kość</option>
+                    <option value="stress">🔥 MES</option>
+                    <option value="xray">🦴 RTG Bio</option>
+                  </select>
+                  <span style="font-size:0.72rem;color:var(--muted);">vs</span>
+                  <select id="wowCompareRightSelect" class="render-preset-select" title="Prawa strona kurtyny" onchange="updateWowFxSetting('compareRightMode', this.value)">
+                    <option value="stress" selected>🔥 MES</option>
+                    <option value="active_mat">🎨 Materiał PBR</option>
+                    <option value="xray">🦴 RTG Bio</option>
+                    <option value="bone">🦴 Kość</option>
+                    <option value="wireframe">🕸️ Siatka</option>
+                  </select>
+                </div>
+              </details>
+              <div class="vp-popover-row wow-range-row" data-new-in="1.3.0">
+                <label for="wowAssemblySlider">Rozstrzelenie D8/D9: <strong id="lblWowAssembly">0%</strong></label>
+                <input type="range" id="wowAssemblySlider" min="0" max="100" step="1" value="0" oninput="onWowAssemblySlider(this.value)" />
+              </div>
+              <div class="vp-popover-actions" style="flex-wrap:wrap; gap:4px;">
+                <button type="button" class="btn btn-sm" id="btnWowMorphoPlay" onclick="playLivingMorphogenesis()">🌱 Morfogeneza</button>
+                <select id="wowReelAspectSelect" class="render-preset-select" style="width:74px;" title="Format klipu WebM">
+                  <option value="16:9">16:9</option>
+                  <option value="9:16">9:16</option>
+                  <option value="1:1">1:1</option>
+                </select>
+                <button type="button" class="btn btn-sm" id="btnWowStoryReel" onclick="recordWowStoryReel()">🎬 .webm</button>
+                <button type="button" class="btn btn-sm" id="btnWowResetAuto" onclick="resetWowFxToAuto()">↺ Reset do Auto</button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -1776,6 +2033,14 @@
       </div>
 
       <div id="viewportBackdropLayer" style="position:absolute; inset:0; z-index:0; background-size:cover; background-position:center; display:none; pointer-events:none;"></div>
+      <div id="wowWorldBadge" class="wow-world-badge" aria-live="polite"></div>
+      <div id="wowCompareCurtain" class="wow-compare-curtain" style="display:none;">
+        <div id="wowCompareTagLeft" class="wow-compare-tag wow-compare-tag-left"></div>
+        <div id="wowCompareTagRight" class="wow-compare-tag wow-compare-tag-right"></div>
+        <div id="wowCompareDivider" class="wow-compare-divider">
+          <div id="wowCompareHandle" class="wow-compare-handle" title="Przeciągnij, aby porównać obie strony">⇄</div>
+        </div>
+      </div>
       <canvas id="viewport3d"></canvas>
 
       <div id="cinemaHudOverlay" class="cinema-hud-overlay" aria-hidden="true">
@@ -1875,32 +2140,71 @@
           <span class="status-pill" id="safetyBadge">SF = -</span>
         </div>
         <div id="rightFemMaterialPill" class="right-fem-mat-pill">🧪 MES: -</div>
+        <div id="rightEngineSwitch" class="engine-switch-bar engine-switch-compact">
+          <div class="engine-switch-head">
+            <span class="engine-switch-lbl" data-i18n="engineShortLbl">⚙️ Silnik MES</span>
+            <div class="engine-switch-group" role="group" aria-label="Silnik MES">
+              <button type="button" class="engine-switch-btn active" data-engine="classic" onclick="setComputeEngine('classic')" data-i18n="engineBtnClassic">Classic</button>
+              <button type="button" class="engine-switch-btn" data-engine="v2" onclick="setComputeEngine('v2')" data-i18n="engineBtnV2">v2 (beta)</button>
+            </div>
+          </div>
+          <div class="engine-switch-hint" data-engine-hint>Classic: wszystkie kształty i eksport do druku 3D.</div>
+          <div class="engine-switch-head" style="margin-top:6px;">
+            <label for="finalCheckSolverSelect" class="engine-switch-lbl" data-i18n="fcSolverLbl">Solver kontroli końcowej:</label>
+            <select id="finalCheckSolverSelect" class="wiz-mini-select" onchange="scheduleRebuild()" style="min-width:110px;">
+              <option value="auto" selected data-i18n="fcSolverOptAuto">Auto (Voxel-MG)</option>
+              <option value="mg" data-i18n="fcSolverOptMg">Voxel-MG</option>
+              <option value="amg" data-i18n="fcSolverOptAmg">AMG-CG (klasyczny)</option>
+              <option value="direct" data-i18n="fcSolverOptDirect">Direct (SuperLU)</option>
+            </select>
+          </div>
+          <div id="rightEngineComputedStatus" class="engine-computed-status" style="display:none;"></div>
+        </div>
+        <div id="rightEngineFallbackBadge" class="status-pill" style="display:none; margin-bottom:6px; font-size:10.5px; padding:2px 8px; background:rgba(245,158,11,0.22); color:var(--warn-text); white-space:normal;"></div>
         <div class="metric-grid">
           <div class="metric-tile"><div class="metric-val" id="femVmStress">- MPa</div><div class="metric-lbl">Naprężenie Von Misesa</div></div>
           <div class="metric-tile"><div class="metric-val" id="femAllowable">- MPa</div><div class="metric-lbl">Dopuszczalne Materiału</div></div>
           <div class="metric-tile"><div class="metric-val" id="femDisp">- mm</div><div class="metric-lbl">Ugięcie Maksymalne</div></div>
-          <div class="metric-tile"><div class="metric-val" id="femCompliance">- mJ</div><div class="metric-lbl">Energia Odkształcenia</div></div>
-          <div class="metric-tile">
+          <div class="metric-tile wow-engineer-only"><div class="metric-val" id="femCompliance">- mJ</div><div class="metric-lbl">Energia Odkształcenia</div></div>
+          <div class="metric-tile wow-engineer-only">
             <div class="metric-val" id="femEigenfreq">- Hz</div>
             <div class="metric-lbl"><span data-i18n="femEigenfreqLbl">Drgania własne f₁ [Hz]</span></div>
           </div>
-          <div class="metric-tile">
+          <div class="metric-tile wow-engineer-only">
             <div class="metric-val" id="femBuckling">-</div>
             <div class="metric-lbl"><span data-i18n="femBucklingLbl">Wyboczenie λ_crit</span></div>
           </div>
         </div>
-        <div style="font-size:0.74rem; color:var(--muted); display:flex; flex-direction:column; gap:2px;">
+        <div class="wow-engineer-only" style="font-size:0.74rem; color:var(--muted); display:flex; flex-direction:column; gap:2px;">
           <div>Siatka MES: <strong style="color:var(--text);" id="sFemGrid">-</strong> (<span id="sFemIter">-</span> iter.)</div>
           <div>Siatka STL: <strong style="color:var(--text);" id="sGrid">-</strong> (<span id="sFaces">-</span> trójk.)</div>
           <div>Czas obliczeń: <strong style="color:var(--accent);" id="sTime">-</strong></div>
         </div>
-        <div id="finalCheckBox" class="final-check-box">
+        <div id="finalCheckBox" class="final-check-box wow-engineer-only">
           <div class="fc-row">
             <button type="button" id="btnFinalCheck" class="btn btn-sm" onclick="runFinalCheck()" data-i18n="fcBtn">🧪 Sprawdź gotową bryłę</button>
-            <label class="fc-auto" for="chkFinalCheckAuto">
+            <label class="fc-auto wow-engineer-only" for="chkFinalCheckAuto">
               <input type="checkbox" id="chkFinalCheckAuto" onchange="onToggleFinalCheckAuto(this.checked)" />
               <span data-i18n="fcAuto">sprawdzaj po każdym przeliczeniu</span>
             </label>
+          </div>
+          <div class="fc-row wow-engineer-only" data-new-in="1.4.0" style="margin-top:5px; gap:6px;">
+            <select id="selFcPrintAxis" class="btn btn-sm" style="padding:2px 6px; font-size:0.71rem;" title="Anizotropia warstw FDM (Tsai-Wu)">
+              <option value="" data-i18n="fcPrintAxisIso">Izotropowy — domyślny</option>
+              <option value="z" data-i18n="fcPrintAxisZ">Oś druku Z</option>
+              <option value="x" data-i18n="fcPrintAxisX">Oś druku X</option>
+              <option value="y" data-i18n="fcPrintAxisY">Oś druku Y</option>
+            </select>
+            <label class="fc-auto" for="chkFcBuckling">
+              <input type="checkbox" id="chkFcBuckling" />
+              <span data-i18n="fcBucklingOpt">Wyboczenie (k=3)</span>
+            </label>
+            <select id="selFcFatigue" class="btn btn-sm" style="padding:2px 6px; font-size:0.71rem;" title="Zmęczenie Goodmana / Basquina">
+              <option value="" data-i18n="fcFatigueNone">Bez zmęczenia</option>
+              <option value="10000" data-i18n="fcFatigue1e4">10⁴ cykli</option>
+              <option value="100000" data-i18n="fcFatigue1e5">10⁵ cykli</option>
+              <option value="1000000" data-i18n="fcFatigue1e6">10⁶ cykli</option>
+            </select>
           </div>
           <div id="finalCheckResult" class="fc-result" style="display:none;"></div>
         </div>
@@ -1988,13 +2292,24 @@
         </a>
       </div>
 
-      <div class="card">
+      <div class="card wow-engineer-only">
         <div class="card-title"><span>Masa w innych materiałach</span></div>
         <div id="massList" style="font-size:0.75rem; display:flex; flex-direction:column; gap:4px;"></div>
       </div>
 
-      <div class="card">
-        <div class="card-title"><span>Strefy Brzegowe & Elementy</span></div>
+      <div class="card wow-engineer-only">
+        <div class="card-title"><span data-new-in="1.3.0">Strefy Brzegowe & Elementy</span></div>
+        <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap; margin-bottom:4px;">
+          <button type="button" class="btn btn-sm" onclick="addNewZoneInline()" title="Dodaj nową strefę">➕ Strefa</button>
+          <select id="clickOnMeshRoleSelect" style="width:94px; padding:2px 4px; font-size:0.7rem;" title="Rola nowego punktu klikniętego na bryle">
+            <option value="anchor">anchor</option>
+            <option value="load">load</option>
+            <option value="keep_out">keep_out</option>
+            <option value="membrane">membrane</option>
+            <option value="custom_cut">cięcie</option>
+          </select>
+          <button type="button" class="btn btn-sm" id="btnClickOnMeshZone" onclick="toggleClickOnMeshMode()" title="Kliknij na modelu 3D, aby dodać strefę lub płaszczyznę cięcia">📍 Klik 3D</button>
+        </div>
         <div id="zonesList" style="font-size:0.73rem; display:flex; flex-direction:column; gap:4px;"></div>
       </div>
     </aside>
@@ -2096,15 +2411,15 @@
         <button type="button" class="btn btn-sm" onclick="closeAiIntegrationModal()" data-i18n="aiIntCloseBtn">✕ Zamknij</button>
       </div>
       <div class="onboarding-intro" data-i18n="aiIntIntro">
-        Skopiuj gotowy prompt, ścieżkę do instrukcji lub konfigurację MCP, aby połączyć dowolnego agenta AI (Claude, Antigravity, Cursor, OpenClaw, ChatGPT) z Twoim lokalnym BioTop Studio.
+        Wystarczy krok 1: skopiuj prompt i wklej go w czacie swojego agenta (Antigravity, Claude Code, Cursor, OpenClaw). Agent sam dopisze połączenie MCP i sprawdzi, czy działa. Pozostałe pola są do ręcznej konfiguracji.
       </div>
       <div style="display:flex; flex-direction:column; gap:10px;">
         <div class="card" style="margin:0; gap:6px;">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-            <strong style="font-size:0.78rem;" data-i18n="aiIntPromptLbl">1. Gotowy prompt startowy dla Twojego Agenta AI:</strong>
+            <strong style="font-size:0.78rem;" data-i18n="aiIntPromptLbl">1. Wklej to w czacie agenta AI:</strong>
             <button type="button" class="btn btn-primary btn-sm" onclick="copyAiIntegrationField('aiIntPromptBox')" data-i18n="aiIntCopyPromptBtn">📋 Kopiuj prompt</button>
           </div>
-          <textarea id="aiIntPromptBox" rows="3" readonly style="font-family:monospace; font-size:0.72rem;"></textarea>
+          <textarea id="aiIntPromptBox" rows="7" readonly style="font-family:monospace; font-size:0.72rem;"></textarea>
         </div>
 
         <div class="card" style="margin:0; gap:6px;">
@@ -2134,6 +2449,7 @@
             <strong style="font-size:0.78rem;" data-i18n="aiIntMcpLbl">4. Konfiguracja serwera MCP (biotopo-studio):</strong>
             <button type="button" class="btn btn-sm" onclick="copyAiIntegrationField('aiIntMcpBox')" data-i18n="aiIntCopyMcpBtn">📋 Kopiuj JSON MCP</button>
           </div>
+          <div style="font-size:0.72rem; color:var(--muted);" data-i18n="aiIntMcpHint">Ręcznie w Antigravity: panel agenta → „…” → MCP Servers → Manage MCP Servers → View raw config. Wklej wpis „biotopo-studio” obok istniejących serwerów, zapisz i odśwież listę. BioTop musi być włączony.</div>
           <textarea id="aiIntMcpBox" rows="6" readonly style="font-family:monospace; font-size:0.71rem;"></textarea>
         </div>
       </div>
@@ -2277,27 +2593,27 @@
   <div class="modal-backdrop" id="aiSettingsModal" onclick="closeAiSettingsModal()">
     <div class="modal ai-settings-modal" onclick="event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="aiSettingsTitle">
       <div class="card-title">
-        <span id="aiSettingsTitle">⚙️ Silniki AI, Abonamenty CLI i Klucze API</span>
+        <span id="aiSettingsTitle" data-i18n="aiSettingsModalTitle">⚙️ Modele AI, Abonamenty CLI i Klucze API</span>
         <div style="display:flex; gap:6px; align-items:center;">
-          <button type="button" class="btn btn-sm" onclick="refreshAiSettingsModal()" title="Odśwież wykrywanie CLI i mostów">🔄 Odśwież</button>
-          <button type="button" class="btn btn-sm" onclick="closeAiSettingsModal()" aria-label="Zamknij">✕ Zamknij</button>
+          <button type="button" class="btn btn-sm" onclick="refreshAiSettingsModal()" data-i18n="aiRefreshBtn" data-i18n-title="aiRefreshTitle" title="Odśwież wykrywanie CLI i mostów">🔄 Odśwież</button>
+          <button type="button" class="btn btn-sm" onclick="closeAiSettingsModal()" data-i18n="aiCloseBtn" aria-label="Zamknij">✕ Zamknij</button>
         </div>
       </div>
 
       <div class="ai-settings-section">
         <div class="ai-settings-sec-head">
-          <strong>💳 Abonamenty CLI &amp; Mosty (Zalecane — bez opłat za tokeny API)</strong>
-          <span class="ai-settings-sec-sub">Używasz swojego abonamentu ChatGPT Plus/Pro, Claude Pro/Max, SuperGrok lub lokalnego GPU.</span>
+          <strong data-i18n="aiSetSubHead">💳 Twoje konta i modele lokalne (bez opłat za tokeny API)</strong>
+          <span class="ai-settings-sec-sub" data-i18n="aiSetSubText">Tu wybierasz, z czego korzysta BioTop. Wystarczy jedna pozycja, resztę możesz pominąć.</span>
         </div>
         <div id="aiSettingsSubList" class="ai-settings-sub-grid"></div>
       </div>
 
       <details id="aiSettingsApiKeysDetails" class="ai-settings-details">
-        <summary>🔑 Klucze API (Opcjonalnie — płatne za tokeny $, zapis do .env)</summary>
+        <summary data-i18n="aiSetKeysHead">🔑 Klucze API (opcjonalnie, płatne za tokeny, zapis do .env)</summary>
         <div class="ai-settings-keys-body">
           <div class="ai-settings-env-note">
-            Plik konfiguracji na tym komputerze: <code id="aiSettingsEnvPath">.env</code>
-            <span style="display:block; margin-top:3px; color:var(--muted);">Zostaw pole puste, aby nie zmieniać istniejącego klucza, albo kliknij ✕, aby go usunąć.</span>
+            <span data-i18n="aiSetEnvLbl">Plik konfiguracji na tym komputerze:</span> <code id="aiSettingsEnvPath">.env</code>
+            <span style="display:block; margin-top:3px; color:var(--muted);" data-i18n="aiSetEnvHint">Zostaw pole puste, aby nie zmieniać istniejącego klucza, albo kliknij ✕, aby go usunąć.</span>
           </div>
           <div class="ai-settings-keys-grid">
             <div class="ai-settings-key-row">
@@ -2307,7 +2623,7 @@
               </div>
               <div class="ai-settings-key-inputs">
                 <input type="password" id="inpKey_XAI_API_KEY" autocomplete="off" placeholder="xai-..." />
-                <button type="button" class="btn btn-sm" onclick="clearAiSettingsKey('XAI_API_KEY')" title="Usuń klucz z .env">✕</button>
+                <button type="button" class="btn btn-sm" onclick="clearAiSettingsKey('XAI_API_KEY')" title="Usuń klucz z .env" data-i18n-title="aiSetKeyClear">✕</button>
               </div>
             </div>
             <div class="ai-settings-key-row">
@@ -2317,7 +2633,7 @@
               </div>
               <div class="ai-settings-key-inputs">
                 <input type="password" id="inpKey_GEMINI_API_KEY" autocomplete="off" placeholder="AIza..." />
-                <button type="button" class="btn btn-sm" onclick="clearAiSettingsKey('GEMINI_API_KEY')" title="Usuń klucz z .env">✕</button>
+                <button type="button" class="btn btn-sm" onclick="clearAiSettingsKey('GEMINI_API_KEY')" title="Usuń klucz z .env" data-i18n-title="aiSetKeyClear">✕</button>
               </div>
             </div>
             <div class="ai-settings-key-row">
@@ -2327,7 +2643,7 @@
               </div>
               <div class="ai-settings-key-inputs">
                 <input type="password" id="inpKey_ANTHROPIC_API_KEY" autocomplete="off" placeholder="sk-ant-..." />
-                <button type="button" class="btn btn-sm" onclick="clearAiSettingsKey('ANTHROPIC_API_KEY')" title="Usuń klucz z .env">✕</button>
+                <button type="button" class="btn btn-sm" onclick="clearAiSettingsKey('ANTHROPIC_API_KEY')" title="Usuń klucz z .env" data-i18n-title="aiSetKeyClear">✕</button>
               </div>
             </div>
             <div class="ai-settings-key-row">
@@ -2337,32 +2653,36 @@
               </div>
               <div class="ai-settings-key-inputs">
                 <input type="password" id="inpKey_OPENAI_API_KEY" autocomplete="off" placeholder="sk-..." />
-                <button type="button" class="btn btn-sm" onclick="clearAiSettingsKey('OPENAI_API_KEY')" title="Usuń klucz z .env">✕</button>
+                <button type="button" class="btn btn-sm" onclick="clearAiSettingsKey('OPENAI_API_KEY')" title="Usuń klucz z .env" data-i18n-title="aiSetKeyClear">✕</button>
               </div>
             </div>
-            <div class="ai-settings-key-row">
+            <div class="ai-settings-key-row" id="aiSettingsBridgeRow">
               <div class="ai-settings-key-meta">
-                <label for="inpKey_GROK_BRIDGE_DIR">Katalog mostu Grok Bot (<code>GROK_BRIDGE_DIR</code>)</label>
+                <label for="inpKey_GROK_BRIDGE_DIR"><span data-i18n="aiSetBridgeLbl">Katalog mostu Grok Bot</span> (<code>GROK_BRIDGE_DIR</code>)</label>
                 <span id="keyStat_GROK_BRIDGE_DIR" class="ai-settings-status-pill">Domyślny</span>
               </div>
               <div class="ai-settings-key-inputs">
                 <input type="text" id="inpKey_GROK_BRIDGE_DIR" autocomplete="off" placeholder="~/bridge" />
-                <button type="button" class="btn btn-sm" onclick="clearAiSettingsKey('GROK_BRIDGE_DIR')" title="Przywróć domyślny">✕</button>
+                <button type="button" class="btn btn-sm" onclick="clearAiSettingsKey('GROK_BRIDGE_DIR')" title="Przywróć domyślny" data-i18n-title="aiSetBridgeClear">✕</button>
               </div>
             </div>
           </div>
-          <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:10px;">
-            <button type="button" class="btn btn-primary btn-sm" id="btnSaveAiSettingsKeys" onclick="saveAiSettingsKeys()">💾 Zapisz do .env i odśwież silniki</button>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:10px; flex-wrap:wrap;">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <button type="button" class="btn btn-sm" id="btnTestAiConnection" onclick="testAiConnectionFromSettings()" data-i18n="aiSetTestBtn">🔌 Testuj połączenie</button>
+              <span id="aiConnectionTestResult" style="display:none; font-size:0.72rem; color:var(--muted);"></span>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="btnSaveAiSettingsKeys" onclick="saveAiSettingsKeys()" data-i18n="aiSaveRefreshBtn">💾 Zapisz do .env i odśwież silniki</button>
           </div>
         </div>
       </details>
 
       <div class="ai-settings-api-footer">
-        <span style="font-size:0.74rem; color:var(--muted);">🔌 Integracja REST API / MCP na tym komputerze:</span>
+        <span style="font-size:0.74rem; color:var(--muted);" data-i18n="aiSetFooterLbl">🔌 REST API i MCP na tym komputerze:</span>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <a class="btn btn-sm" href="/docs" target="_blank">🔌 Swagger REST API (/docs)</a>
           <a class="btn btn-sm" href="/llms.txt" target="_blank">📄 /llms.txt</a>
-          <button type="button" class="btn btn-sm" onclick="closeAiSettingsModal(); openAiIntegrationModal();">🤖 Połącz AI (MCP / OpenClaw)</button>
+          <button type="button" class="btn btn-sm" onclick="closeAiSettingsModal(); openAiIntegrationModal();" data-i18n="aiConnectBtn">🤖 Połącz AI</button>
         </div>
       </div>
     </div>
@@ -2403,10 +2723,10 @@
           <span data-i18n="copilotAutoExecLbl">⚡ Auto-akcje</span>
         </label>
         <div class="copilot-provider-wrap">
-          <label for="copilotProviderSelect" data-i18n="copilotProviderLbl">Silnik:</label>
+          <label for="copilotProviderSelect" data-i18n="copilotProviderLbl">Model AI:</label>
           <select id="copilotProviderSelect" onchange="onCopilotProviderChange()"></select>
           <select id="copilotModelSelect" class="btn btn-sm" style="display:none; max-width:170px;" onchange="onCopilotModelChange()"></select>
-          <button type="button" class="btn btn-sm" onclick="openAiSettingsModal()" title="Konfiguruj silniki CLI, mosty i klucze API">⚙️</button>
+          <button type="button" class="btn btn-sm" onclick="openAiSettingsModal()" title="Konfiguruj modele AI, abonamenty CLI i klucze API">⚙️</button>
         </div>
       </div>
       <div id="copilotProviderNote" class="copilot-provider-note" style="display:none;"></div>
@@ -2482,7 +2802,7 @@
     </div>
   </div>
 
-  <script type="module" src="/static/js/studio_app.js?v=20261214a"></script>
+  <script type="module" src="/static/js/studio_app.js?v=20261223a"></script>
   <div id="agToast" class="ag-toast" role="status" aria-live="polite" onclick="this.classList.remove('show')"></div>
 </body>
 </html>

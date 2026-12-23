@@ -15,7 +15,7 @@ APP_NAME = "BioTop Studio"
 APP_ID = "BioTopStudio"
 BUNDLE_ID = "tech.quantumidea.biotopstudio"
 DEFAULT_GITHUB_REPO = "inzbomba/BioTop-Revolution"
-FALLBACK_VERSION = "1.2.0"
+FALLBACK_VERSION = "1.5.1"
 
 ALLOWED_UI_ENV_KEYS: Tuple[str, ...] = (
     "GEMINI_API_KEY",

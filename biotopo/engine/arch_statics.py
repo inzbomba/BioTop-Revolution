@@ -1,7 +1,7 @@
-"""Funicular arch / vault creator (pkt 84): arch axis from equilibrium under shape-dependent dead load, trabeculae
+"""Funicular arch / vault creator: arch axis from equilibrium under shape-dependent dead load, trabeculae
 from principal-stress trajectories of half-span load patterns, and a BionicSpec of the whole bridge-like object.
 
-Pattern: galaktyka/tresci/biotop-budownictwo/kladka-kosc/kod/forma.py (24 m arch footbridge "kładka-kość").
+
 
 Frame: x along the span (mid-span x = 0), y across, z up; z = 0 = springing seat on the abutment. Units: m, kN, kPa.
 
@@ -505,8 +505,8 @@ def generate_arch_support_spec(
         bounding_box_mm=(round(2 * x_ext * k, 2), round(2 * y_ext * k, 2), round(z_top * k + 2.0, 2)),
         zones=zones,
         strokes=strokes,
-        # not "bionic_architecture": since pkt 46 that archetype explicitly switches to the room/dome template and
-        # ignores all strokes (D4 verification, pkt 84); the bridge is a stroke skeleton like the kladka-kosc r6 spec
+        # not "bionic_architecture": that archetype explicitly switches to the room/dome template and
+        # ignores all strokes (D4 verification); the bridge is a stroke skeleton
         bionic=BionicParameters(archetype="mechanical_bracket", construction_mode="solid_shell", bio_pattern="solid",
                                 volume_fraction=0.22, smoothing_iterations=6, flat_base_cut=True),
         material=mat.id,

@@ -1,0 +1,23 @@
+# Smithery.ai configuration for BioTop Studio MCP 2.0 Server
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    required: []
+    properties:
+      studioUrl:
+        type: string
+        default: "http://127.0.0.1:8080"
+        description: "Base URL of the running BioTop Studio backend."
+      apiKey:
+        type: string
+        description: "Optional X-API-Key for BioTop Studio."
+  commandFunction: |-
+    (config) => ({
+      command: "python",
+      args: ["-m", "biotopo.mcp_server"],
+      env: {
+        BIOTOPO_STUDIO_URL: config.studioUrl || "http://127.0.0.1:8080",
+        ...(config.apiKey ? { BIOTOPO_API_KEY: config.apiKey } : {})
+      }
+    })

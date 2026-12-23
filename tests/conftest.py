@@ -54,3 +54,15 @@ def reset_studio_between_modules(isolated_biotopo_workspace: Path) -> Iterator[N
     app_mod.reset_state(run_pipeline=False)
     yield
     app_mod.reset_state(run_pipeline=False)
+
+
+@pytest.fixture(autouse=True)
+def reset_global_cancel_event() -> Iterator[None]:
+    """Ensure global PIPELINE_CANCEL_EVENT never leaks across tests."""
+    import biotopo.web.app as app_mod
+
+    app_mod.PIPELINE_CANCEL_EVENT.clear()
+    try:
+        yield
+    finally:
+        app_mod.PIPELINE_CANCEL_EVENT.clear()

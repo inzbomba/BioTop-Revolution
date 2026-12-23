@@ -271,3 +271,57 @@ def compute_reality_calibration(
         result["overhang_limit_deg"] = round(float(np.clip(float(raw_oh), 20.0, 85.0)), 1)
 
     return result
+
+
+def resolve_active_reality_calibration(
+    spec: Any,
+    workspace_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Return clamped active reality_calibration coefficients for print_3d mode (neutral otherwise)."""
+    neutral: Dict[str, Any] = {
+        "active": False,
+        "calibrated_wall_offset_mm": 0.0,
+        "calibrated_seam_clearance_mm": None,
+        "xy_shrinkage_comp_pct": 0.0,
+        "measured_strength_factor": 1.0,
+        "overhang_limit_deg": None,
+    }
+    bionic = getattr(spec, "bionic", None)
+    if bionic is None or str(getattr(bionic, "design_scope", "conceptual") or "conceptual") != "print_3d":
+        return neutral
+
+    try:
+        from biotopo.print3d.profiles import get_printer_profile
+
+        prof = get_printer_profile(getattr(bionic, "printer_profile", None), workspace_dir=workspace_dir)
+    except Exception:
+        return neutral
+    if not isinstance(prof, dict):
+        return neutral
+    rc = prof.get("reality_calibration")
+    if not isinstance(rc, dict) or not rc:
+        return neutral
+
+    wall_off = float(np.clip(float(rc.get("calibrated_wall_offset_mm", 0.0) or 0.0), -1.5, 1.5))
+    xy_comp = float(np.clip(float(rc.get("xy_shrinkage_comp_pct", 0.0) or 0.0), -3.0, 3.0))
+    strength = float(np.clip(float(rc.get("measured_strength_factor", 1.0) or 1.0), 0.25, 2.0))
+    raw_seam = rc.get("calibrated_seam_clearance_mm")
+    seam_clr = float(np.clip(float(raw_seam), 0.0, 1.5)) if raw_seam is not None else None
+    raw_oh = rc.get("overhang_limit_deg")
+    oh_deg = float(np.clip(float(raw_oh), 15.0, 85.0)) if raw_oh is not None else None
+
+    is_active = (
+        abs(wall_off) > 1e-4
+        or abs(xy_comp) > 1e-4
+        or abs(strength - 1.0) > 1e-4
+        or seam_clr is not None
+        or oh_deg is not None
+    )
+    return {
+        "active": bool(is_active),
+        "calibrated_wall_offset_mm": round(wall_off, 4),
+        "calibrated_seam_clearance_mm": round(seam_clr, 3) if seam_clr is not None else None,
+        "xy_shrinkage_comp_pct": round(xy_comp, 4),
+        "measured_strength_factor": round(strength, 3),
+        "overhang_limit_deg": round(oh_deg, 1) if oh_deg is not None else None,
+    }

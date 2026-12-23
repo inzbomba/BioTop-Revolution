@@ -11,6 +11,7 @@ import numpy as np
 import trimesh
 
 from biotopo.engine.precision import manifold_to_trimesh, trimesh_to_manifold
+from biotopo.print3d import interlocking as _il
 from biotopo.print3d.profiles import PRINTER_PROFILES, get_printer_profile
 
 SPLIT_STYLES: Tuple[str, ...] = (
@@ -291,21 +292,35 @@ def _find_dowel_pin_manifolds(
     return pins
 
 
+_SPLIT_STYLE_ALIASES: Dict[str, str] = {
+    "wave": "bio_wave_2d",
+    "wave_2d": "bio_wave_2d",
+    "bionic": "bio_wave_2d",
+    "suture": "cranial_suture",
+    "cranial": "cranial_suture",
+    "dovetail": "organic_dovetail",
+    "interlock": "organic_dovetail",
+    "scarf": "scarf_wave",
+    "plane": "flat",
+}
+
+
 def _normalize_split_style(style: Optional[str]) -> str:
     s = str(style or "bio_wave_2d").strip().lower()
-    aliases = {
-        "wave": "bio_wave_2d",
-        "wave_2d": "bio_wave_2d",
-        "bionic": "bio_wave_2d",
-        "suture": "cranial_suture",
-        "cranial": "cranial_suture",
-        "dovetail": "organic_dovetail",
-        "interlock": "organic_dovetail",
-        "scarf": "scarf_wave",
-        "plane": "flat",
-    }
-    s = aliases.get(s, s)
+    s = _SPLIT_STYLE_ALIASES.get(s, s)
     return s if s in SPLIT_STYLES else "bio_wave_2d"
+
+
+def _resolve_split_style_strict(style: Optional[str]) -> Tuple[str, Optional[str]]:
+    """Return (legacy_seam_style, d8_style_or_None). Unknown names raise ValueError (D8: no silent fallback)."""
+    d8_style = _il.resolve_interlocking_style(style)
+    if d8_style is not None:
+        return "flat", d8_style
+    raw = str(style or "bio_wave_2d").strip().lower()
+    if raw not in SPLIT_STYLES and raw not in _SPLIT_STYLE_ALIASES:
+        known = ", ".join(SPLIT_STYLES + _il.INTERLOCKING_STYLES)
+        raise ValueError(f"Nieznany split_style={style!r}; dozwolone: {known}.")
+    return _normalize_split_style(style), None
 
 
 def _eval_seam_displacement(
@@ -790,11 +805,62 @@ def split_mesh_for_bed(
     custom_cut_offset_mm: Optional[float] = None,
     custom_cut_points: Optional[List[Tuple[float, float, float]]] = None,
     auto_lay_flat: bool = True,
+    split_trigger: str = "bed_overflow",
+    target_modules: Optional[int] = None,
+    grid_divisions: Optional[Tuple[int, int]] = None,
+    field_data: Optional[Any] = None,
+    joinery_target: Optional[str] = None,
+    nozzle_mm: float = 0.4,
+    material: str = "pla",
+    wedge_angle_deg: Optional[float] = None,
+    tendon_diameter_mm: float = _il.DEFAULT_TENDON_DIAMETER_MM,
+    engrave_part_numbers: bool = True,
+    verify_assembly: bool = True,
+    skeleton: Optional[Any] = None,
 ) -> Dict[str, Any]:
-    """Split a watertight mesh into bed-compatible (or custom-cut) interlocking STL parts + ZIP bundle."""
-    norm_style = _normalize_split_style(split_style)
+    """Split a watertight mesh into bed-compatible (or custom-cut) interlocking STL parts + ZIP bundle.
+
+    D8 (opt-in, see `biotopo.print3d.interlocking`): `split_trigger="intentional_modular"` splits even when
+    the model fits the bed (`target_modules` or `grid_divisions`); `split_style` in `voussoir_wedge`,
+    `osteomorphic_tia`, `condyle_tendon`, `tapered_dovetail`, `branch_bayonet`; `joinery_target`;
+    `field_data` (dict or `.biotop.field.npz`); `skeleton` (branch polylines for `branch_bayonet`: one cut
+    across the local axis of every branch instead of a global X/Y/Z guillotine).
+    A D8 style or `intentional_modular` adds `assembly_manifest` to the result and `assembly_manifest.json` to
+    the ZIP; `field_data` alone only replaces the RGB PLY in stress-guided cut placement (legacy result keys).
+    """
+    norm_style, d8_style = _resolve_split_style_strict(split_style)
+    trigger = _il.normalize_split_trigger(split_trigger)
+    joinery = _il.normalize_joinery_target(joinery_target)
+    if joinery is not None and d8_style is None:
+        raise ValueError(
+            f"joinery_target={joinery!r} działa ze stylami samoklinującymi ({', '.join(_il.INTERLOCKING_STYLES)}), "
+            f"a nie z split_style={norm_style!r}."
+        )
+    if d8_style is not None and joinery is None:
+        joinery = "direct_print"
+    d8_active = bool(d8_style is not None or trigger == "intentional_modular")
+    branches = _il.normalize_skeleton(skeleton, max_branches=max(1, int(max_parts) - 1))  # ValueError before any CSG
+    if branches is not None and d8_style != "branch_bayonet":
+        raise ValueError(
+            f"skeleton jest obsługiwany tylko przez split_style='branch_bayonet', nie przez {(d8_style or norm_style)!r}."
+        )
+    if not (math.isfinite(float(nozzle_mm)) and 0.1 <= float(nozzle_mm) <= 2.0):
+        raise ValueError(f"nozzle_mm={nozzle_mm!r} poza zakresem 0.1..2.0 mm.")
     clearance = round(float(max(0.0, min(0.6, seam_clearance_mm))), 2)
     safe_proj = _safe_name(project_name)
+    # The field is read only when something uses it (D8 joints / roles, or stress-guided cut placement).
+    field_needed = bool(field_data is not None and (d8_active or (stress_guided and vertex_stress is None)))
+    field = _il.load_field_data(field_data) if field_needed else None
+    field_notes: List[str] = []
+    if field_needed and field is None:
+        field_notes.append(
+            f"field_data: brak pliku {Path(str(field_data)).name!r} — pole MES pominięte, użyto latest_stress.ply "
+            "(jeśli jest) i osi bryły."
+        )
+    elif field is not None:
+        coverage = _il.field_coverage_note(field, mesh.bounds[0], mesh.bounds[1])
+        if coverage:
+            field_notes.append(coverage)
 
     has_custom_points = custom_cut_points is not None and len(custom_cut_points) == 3
     custom_axis_idx: Optional[int] = None
@@ -805,11 +871,42 @@ def split_mesh_for_bed(
             raise ValueError(f"Nieprawidłowa oś cięcia custom_cut_axis={custom_cut_axis!r}; dozwolone: 'x', 'y', 'z'.")
         custom_axis_idx = axis_map[axis_key]
     has_custom_cut = has_custom_points or (custom_axis_idx is not None)
+    if has_custom_cut and (d8_style is not None or trigger == "intentional_modular"):
+        raise ValueError(
+            "custom_cut_axis / custom_cut_points nie łączą się z split_trigger='intentional_modular' "
+            "ani ze stylami samoklinującymi D8 (jedna ręczna płaszczyzna cięcia = dotychczasowy tryb)."
+        )
 
     fit_info = analyze_bed_fit(mesh, bed_mm=bed_mm, margin_mm=margin_mm)
     cuts = fit_info.get("recommended_cuts", [1, 1, 1])
+    force_split = False
+    if trigger == "intentional_modular" and branches is not None:
+        # The skeleton decides where the branches are cut: one module per branch + the trunk.
+        if target_modules is not None or grid_divisions is not None:
+            raise ValueError("skeleton wyznacza cięcia gałęzi — nie łącz go z target_modules ani grid_divisions.")
+        cuts = [1, 1, 1]
+        force_split = True
+    elif trigger == "intentional_modular":
+        # Validation happens before any CSG: bad target_modules / grid_divisions raise ValueError here.
+        cuts = _il.plan_modular_cuts(
+            [float(v) for v in mesh.extents],
+            target_modules=target_modules,
+            grid_divisions=grid_divisions,
+            min_modules=3 if d8_style == "voussoir_wedge" else _il.MIN_TARGET_MODULES,
+            max_parts=max_parts,
+        )
+        force_split = True
+    # D8 / P1: loose dowels on two perpendicular seam families cannot be assembled (a tile would have to slide
+    # along both pin axes at once). Intentional 2D / 3D grids with a legacy seam style therefore get no dowels.
+    pins_enabled = bool(add_dowel_pins)
+    dowel_conflict = bool(
+        add_dowel_pins and force_split and d8_style is None and sum(1 for c in cuts if int(c) > 1) >= 2
+    )
+    if dowel_conflict:
+        pins_enabled = False
+    pin_axes: List[int] = []
     total_needed = int(cuts[0]) * int(cuts[1]) * int(cuts[2])
-    if (not has_custom_cut) and (not fit_info["fits_on_bed"]) and total_needed > max_parts:
+    if (not has_custom_cut) and (not force_split) and (not fit_info["fits_on_bed"]) and total_needed > max_parts:
         return {
             "status": "too_many_parts",
             "error": (
@@ -820,7 +917,7 @@ def split_mesh_for_bed(
             "fit_analysis": fit_info,
             "parts_count": 0,
             "dowel_pins_added": False,
-            "split_style": norm_style,
+            "split_style": d8_style or norm_style,
             "seam_clearance_mm": clearance,
             "stress_guided_used": False,
             "cut_diagnostics": [],
@@ -833,6 +930,7 @@ def split_mesh_for_bed(
     split_dir.mkdir(parents=True, exist_ok=True)
     for stale in split_dir.glob("*.stl"):
         stale.unlink()
+    (split_dir / _il.MANIFEST_FILENAME).unlink(missing_ok=True)
 
     man = trimesh_to_manifold(mesh)
     if man is None:
@@ -840,11 +938,23 @@ def split_mesh_for_bed(
 
     actual_pins_added = 0
     cut_diagnostics: List[Dict[str, Any]] = []
-    warnings_out: List[str] = []
-    stress_data = vertex_stress if vertex_stress is not None else (
-        _load_vertex_stress(stress_mesh_path) if stress_guided else None
-    )
+    warnings_out: List[str] = list(field_notes)
+    stress_data = vertex_stress
+    if stress_data is None and stress_guided:
+        # D8: the real FEM field (vm_3d) wins over the RGB colormap of latest_stress.ply; PLY stays the fallback.
+        stress_data = _il.field_vertex_stress(field) if field is not None else None
+        if stress_data is None:
+            stress_data = _load_vertex_stress(stress_mesh_path)
+    if dowel_conflict:
+        warnings_out.append(
+            "Kołki ustalające pominięto: przy celowym podziale siatką w dwóch osiach kołki na prostopadłych szwach "
+            "wykluczają montaż (kod dowel_axis_conflict). Moduły prowadzi sam kształt szwu; kołki są dostępne "
+            "przy podziale w jednej osi (target_modules)."
+        )
     stress_guided_used = False
+    module_rows: Optional[List[Dict[str, Any]]] = None
+    d8_extra: Dict[str, Any] = {}
+    source_man = man
 
     if has_custom_points:
         p0, p1, p2 = [np.asarray(pt, dtype=np.float64) for pt in custom_cut_points[:3]]
@@ -940,7 +1050,52 @@ def split_mesh_for_bed(
         })
         final_manifolds = _decompose_and_filter_slivers(pieces, man)
 
-    elif fit_info["fits_on_bed"]:
+    elif d8_style is not None and (force_split or not fit_info["fits_on_bed"]):
+        d8_cuts = [int(c) for c in cuts]
+        if branches is not None:
+            d8_cuts = [1, 1, 1]  # bed_overflow with a skeleton: the branches are the modules
+        elif not force_split:
+            # bed_overflow: module counts come from the bed analysis, reshaped to what the joint family supports.
+            d8_cuts, note = _il.adapt_bed_cuts(d8_style, d8_cuts, [float(v) for v in mesh.extents])
+            if note:
+                warnings_out.append(note)
+        plan = _il.split_interlocking(
+            man,
+            style=d8_style,
+            cuts=d8_cuts,
+            clearance_mm=clearance,
+            nozzle_mm=float(nozzle_mm),
+            material=material,
+            joinery_target=joinery,
+            field=field,
+            wedge_angle_deg=wedge_angle_deg,
+            tendon_diameter_mm=float(tendon_diameter_mm),
+            engrave_part_numbers=bool(engrave_part_numbers),
+            warnings_out=warnings_out,
+            skeleton=branches,
+        )
+        final_manifolds = plan["manifolds"]
+        module_rows = plan["modules"]
+        d8_extra = plan.get("extra", {})
+        cut_diagnostics.extend(plan.get("cut_diagnostics", []))
+        # The FEM field steered at least one seam normal (e3): that is stress guidance as well.
+        stress_guided_used = any(bool(d.get("stress_guided_applied")) for d in plan.get("cut_diagnostics", []))
+        usable = sorted(float(b) - 2.0 * float(margin_mm) for b in bed_mm)
+        for k, pm_man in enumerate(final_manifolds, start=1):
+            pbb = pm_man.bounding_box()
+            dims = sorted(float(pbb[a + 3] - pbb[a]) for a in range(3))
+            if any(d > u + 0.5 for d, u in zip(dims, usable)):
+                warnings_out.append(
+                    f"Moduł {k} ({dims[2]:.0f}×{dims[1]:.0f}×{dims[0]:.0f} mm) nie mieści się na stole "
+                    f"{int(bed_mm[0])}×{int(bed_mm[1])}×{int(bed_mm[2])} mm — zwiększ target_modules."
+                )
+
+    elif fit_info["fits_on_bed"] and not force_split:
+        if branches is not None:
+            warnings_out.append(
+                "skeleton podano, ale model mieści się na stole, a split_trigger='bed_overflow' tnie tylko za duże "
+                "modele — nie cięto gałęzi; użyj split_trigger='intentional_modular'."
+            )
         rot_xyz = fit_info.get("recommended_rotation_xyz_deg")
         rot_deg = float(fit_info.get("recommended_rotation_z_deg", 0.0))
         if isinstance(rot_xyz, (list, tuple)) and len(rot_xyz) == 3 and any(abs(float(v)) > 1e-3 for v in rot_xyz):
@@ -988,7 +1143,7 @@ def split_mesh_for_bed(
                     p,
                     axis_idx=axis_idx,
                     n_cuts=n_cuts,
-                    add_dowel_pins=add_dowel_pins,
+                    add_dowel_pins=pins_enabled,
                     pin_radius_mm=pin_radius_mm,
                     pin_depth_mm=pin_depth_mm,
                     cut_coords=global_cuts,
@@ -999,6 +1154,8 @@ def split_mesh_for_bed(
                 )
                 next_pieces.extend(slabs)
                 actual_pins_added += n_pins
+                if n_pins > 0 and axis_idx not in pin_axes:
+                    pin_axes.append(axis_idx)
             pieces = next_pieces
 
         final_manifolds = _decompose_and_filter_slivers(pieces, man)
@@ -1042,19 +1199,93 @@ def split_mesh_for_bed(
             }
         )
 
+    manifest: Optional[Dict[str, Any]] = None
+    verification: Optional[Dict[str, Any]] = None
+    manifest_path: Optional[Path] = None
+    if d8_active:
+        src_bb = source_man.bounding_box()
+        if module_rows is None:
+            comp_dirs = None
+            if field is not None:
+                comp_dirs = [_il.sample_principal_axes(field, pm_["center_mm"])["e3"] for pm_ in parts_meta]
+            module_rows = _il.describe_axis_aligned_modules(
+                [pm_["center_mm"] for pm_ in parts_meta],
+                [pm_["extents_mm"] for pm_ in parts_meta],
+                src_bb[:3],
+                src_bb[3:],
+                cuts if (force_split or not fit_info["fits_on_bed"]) else [1, 1, 1],
+                feature_amplitude_mm=0.0 if norm_style == "flat" else 5.2,
+                compression_dirs=comp_dirs,
+            )
+        manifest_parts = []
+        for pm_, row in zip(parts_meta, module_rows):
+            pm_["role"] = row["role"]
+            pm_["assembly_step"] = int(row["assembly_step"])
+            if row["role"] == "keystone":
+                pm_["name"] = "Zwornik K"
+            manifest_parts.append({
+                **{k: v for k, v in row.items() if not k.startswith("_")},
+                "part_id": pm_["index"],
+                "stl_filename": pm_["filename"],
+                "center_mm": pm_["center_mm"],
+            })
+        manifest_extra = {k: v for k, v in d8_extra.items() if k not in ("tendon_paths_mm", "tendon_radius_mm")}
+        if d8_style is None:
+            # Loose dowels are not solids of any module: declare them so that the verification can judge them.
+            manifest_extra["dowel_pins"] = {
+                "requested": bool(add_dowel_pins),
+                "applied": bool(actual_pins_added > 0),
+                "count": int(actual_pins_added),
+                "axes": ["XYZ"[a] for a in sorted(pin_axes)],
+                "radius_mm": round(float(pin_radius_mm), 3),
+                "depth_mm": round(float(pin_depth_mm), 3),
+                "reason": "dowel_axis_conflict" if dowel_conflict else None,
+            }
+        manifest = _il.build_assembly_manifest(
+            manifest_parts,
+            project=safe_proj,
+            split_style=d8_style or norm_style,
+            split_trigger=trigger,
+            joinery_target=joinery,
+            clearance_mm=clearance,
+            nozzle_mm=float(nozzle_mm),
+            tendon_paths_mm=d8_extra.get("tendon_paths_mm"),
+            tendon_radius_mm=d8_extra.get("tendon_radius_mm"),
+            extra=manifest_extra,
+        )
+        if verify_assembly:
+            verification = _il.verify_interlocking_assembly(
+                final_manifolds, manifest, clearance_mm=clearance, nozzle_mm=float(nozzle_mm)
+            )
+            manifest["verification"] = verification
+        manifest_path = _il.write_assembly_manifest(manifest, split_dir)
+
     latest_zip = output_dir / "latest_split_parts.zip"
     named_zip = output_dir / f"{safe_proj}_split_parts.zip"
     for zp in (latest_zip, named_zip):
         with zipfile.ZipFile(zp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for fp in exported_files:
                 zf.write(fp, arcname=fp.name)
+            if manifest_path is not None:
+                zf.write(manifest_path, arcname=manifest_path.name)
+
+    d8_result: Dict[str, Any] = {}
+    if d8_active:
+        d8_result = {
+            "split_trigger": trigger,
+            "joinery_target": joinery,
+            "assembly_manifest": manifest,
+            "assembly_manifest_path": str(manifest_path) if manifest_path is not None else None,
+            "assembly_verification": verification,
+        }
 
     return {
+        **d8_result,
         "fit_analysis": fit_info,
         "parts_count": len(parts_meta),
         "dowel_pins_added": bool(actual_pins_added > 0),
         "dowel_pins_count": int(actual_pins_added),
-        "split_style": norm_style,
+        "split_style": d8_style or norm_style,
         "seam_clearance_mm": clearance,
         "stress_guided_used": bool(stress_guided_used),
         "custom_cut_applied": bool(has_custom_cut),
