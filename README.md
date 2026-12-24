@@ -12,6 +12,8 @@ Bionic 3D engineering environment combining dual-scale **Hex8 FEM** topology opt
 
 ---
 
+> ⚠️ **Version 1.5.1: The strength result is a guide, not proof.** For thin, slender or bent parts it can be too optimistic. Buckling is not checked by default, and the check assumes that the feet do not slide or lift off the ground. Test such parts separately, for example with a load test. A fix is planned for the next version.
+
 ## ⬇️ Download & Install (Latest Release)
 
 👉 **[Download Latest Release (`v1.5.1`)](https://github.com/inzbomba/BioTop-Revolution/releases/latest)**
