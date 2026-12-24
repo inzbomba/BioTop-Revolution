@@ -12,6 +12,8 @@
 
 ---
 
+> ⚠️ **Wersja 1.5.1: Wynik wytrzymałości jest orientacyjny, nie jest dowodem.** Przy cienkich, smukłych i zginanych częściach bywa zbyt optymistyczny. Wyboczenie nie jest domyślnie liczone, a kontrola zakłada, że stopy nie ślizgają się i nie odrywają od podłoża. Takie części sprawdź osobno, na przykład próbą obciążenia. Poprawka jest planowana w następnej wersji.
+
 ## ⬇️ Pobierz i zainstaluj (najnowsza wersja)
 
 👉 **[Pobierz najnowszą wersję (`v1.5.1`)](https://github.com/inzbomba/BioTop-Revolution/releases/latest)**
