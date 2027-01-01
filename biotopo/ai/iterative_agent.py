@@ -27,14 +27,24 @@ class DesignCancelledError(RuntimeError):
 
 import numpy as np
 
+from biotopo.ai.design_knowledge import get_cards, guess_lang, look_block
+from biotopo.ai import critic_list, imagination
+from biotopo.engine import lightness, mending
+from biotopo.engine.finish import mend_ai_form
+from biotopo.engine.first_fit import _ORDER, status
+from biotopo.engine.flowing import words_for_the_ai
+from biotopo.engine.force_sketch import restore_plates, slim
 from biotopo.ai.router import (
     AIRouter,
     SYSTEM_PROMPT,
+    priorities_text,
     apply_design_preferences,
     format_design_preferences_prompt,
 )
 from biotopo.ai.validator import format_validation_feedback, validate_bionic_spec
 from biotopo.engine.bionic_sdf import generate_bionic_mesh
+from biotopo.engine.memory_room import give_back
+from biotopo.engine.stability import words as tipping_words
 from biotopo.engine.genetic import crystallize_strokes_from_density_delta
 from biotopo.engine.preview_renderer import render_multiview_sheet, render_stage1_blueprint
 from biotopo.engine.topo_solver import (
@@ -46,8 +56,12 @@ from biotopo.engine.topo_solver import (
     resolve_active_construction_modes,
     run_fem_analysis_and_optimization,
 )
+from biotopo.check_choice import is_checked
 from biotopo.formwork_materials import REINFORCEMENTS
 from biotopo.models import BionicSpec, OrganicStroke
+from biotopo.engine.load_habits import FOR_THE_USER
+from biotopo.plan_forces import settle as settle_forces
+from biotopo.notices import collect_notices
 from biotopo.print3d.analyzer import analyze_3d_printability
 from biotopo.print3d.splitter import analyze_bed_fit
 
@@ -56,9 +70,8 @@ ARCHITECT_SYSTEM_PROMPT = (
     "Jesteś głównym Architektem Konstrukcji CAD/MES 3D w BioTop Studio.\n"
     "PARADYGMAT PIERWSZYCH ZASAD (ZERO-BIAS) & DUSZA PROJEKTU:\n"
     "- Motto: Preludium technologii przyszłości (zero ograniczeń technologii produkcji) w trybie `conceptual`; realia wytwarzania wyłącznie w trybie `print_3d`.\n"
-    "- Odrzuć przyzwyczajenia tradycyjnego projektowania (klocki, kąty proste, symetria z nawyku, zbędny monolit).\n"
-    "- Projektuj od pierwszych zasad fizyki i wytwarzania to, co jest fizycznie i materiałowo OPTYMALNE; natura jest "
-    "wzorcem pozwalającym oderwać się od tradycyjnych schematów myślenia (a nie dogmatem).\n"
+    "- Projektuj od pierwszych zasad fizyki: którędy siły płyną do podłoża i jaka forma z tego wynika. Klocki, kąty proste i symetria z przyzwyczajenia to nawyk; prosta forma jest dobra, gdy wynika z sił, funkcji albo życzenia użytkownika.\n"
+    "- Charakter formy (gładka, prosta, ażurowa, rozgałęziona) wynika ze słów użytkownika i z wybranych przez niego ustawień. Natura pomaga szukać rozwiązań, nie jest dogmatem.\n"
     "- Gdy zadanie wymaga lekkich rdzeni, dużych przekrojów lub kompozytów zalewowych (pianka PU, żywica + włókno "
     "węglowe/szklane, beton/UHPC), rozważ strukturę szalunkową/formę 3D (`bionic.formwork`).\n"
     "Zamiast od razu generować JSON, zaprojektuj ZWIĘZŁY, precyzyjny plan przestrzenny bryły w układzie:\n"
@@ -71,16 +84,11 @@ ARCHITECT_SYSTEM_PROMPT = (
     "bionic_architecture/organic_sculpt) oraz construction_mode (solid_shell/openwork_lattice/skeletal_truss/exoskeleton_ribs/"
     "double_skin/hyper_spatial/graded_cellular/geodesic_diagrid/ribbed_monocoque/tension_membrane/hybrid_mix/auto_supreme), "
     "(3) listę stref FunctionalZone z dokładnymi współrzędnymi center [x, y, z] i wymiarami (radius, hole_radius, height), "
-    "- (4) OBOWIĄZKOWĄ dla mebli/krzeseł/rzeźb listę wygiętych profili OrganicStroke (wielopunktowe krzywe spine dla "
-    "korzeniowych nóg, łuków i żeber + wyprofilowane plate dla muszli siedziska/oparcia) ORAZ smukłe, współosiowe punkty styku z podłożem "
-    "(`role: 'ground_contact'`, `radius` ~1.10–1.40× promienia dochodzącej podpory, bez bulwiastych 'kopyt') na wspólnej dolnej płaszczyźnie Z — ZAKAZ budowania form organicznych "
-    "z samych prostokątnych klocków box i prostych rur cylinder przy pustym strokes!\n"
-    "- (5) MORFOLOGIA BIONICZNA (dla KAŻDEGO obiektu przy wysokim `bionic_flair >= 0.70`): unikaj zachowawczych, ortogonalnych/symetrycznych schematów "
-    "(np. 4 identycznych podpór narożnych, płaskich płyt o stałej grubości czy osobnych doklejanych klocków). Stosuj hierarchię rozgałęzień proporcjonalną do sił "
-    "(Prawo Murraya: masywniejszy pień/rdzeń główny przechodzący kaskadowo w smuklejsze gałęzie ze zbieżnością przekroju `radius_start -> radius_end`), płynną ciągłość "
-    "jednego organizmu oraz odważne ażury/wycięcia w strefach niskich naprężeń.\n"
+    "- (4) listę krzywych OrganicStroke (spine: nogi, łuki, żebra; plate: płyty, siedziska, blaty; shell: powłoki; cutout: otwory). Krzywe łączą się płynnym przejściem, "
+    "same strefy box i cylinder zostają doklejone. Rzecz stojąca ma współosiowe punkty styku z podłożem (`role: 'ground_contact'`, `radius` ~1.10–1.40× promienia dochodzącej podpory) na wspólnej dolnej płaszczyźnie Z.\n"
+    "- (5) przekroje proporcjonalne do sił: grubiej tam, gdzie zbiera się obciążenie, z łagodnymi przejściami.\n"
     "- (6) TRYB PROJEKTOWANIA (`bionic.design_scope` i `bionic.print_structure_mode`):\n"
-    "  * `design_scope == 'conceptual'`: Preludium technologii przyszłości — ZERO ograniczeń technologii produkcji (brak limitów stołu, dyszy, zwisów, CNC, odlewania ani szalunków). Zamiast zbędnych monolitów preferuj struktury wewnętrzne (rdzeń kostny/beleczkowy, TPMS, przegrody ptasie, FGM) lub pustą powłokę/rurę; jeśli użytkownik zażyczy sobie lity materiał (beton, żelbet, metal), nadal ignoruj problemy typu 'jak zrobić szalunek'.\n"
+    "  * `design_scope == 'conceptual'`: Preludium technologii przyszłości — ZERO ograniczeń technologii produkcji (brak limitów stołu, dyszy, zwisów, CNC, odlewania ani szalunków). Wnętrze (pełne, puste albo komórkowe) dobierz do sił, grubości części i słów użytkownika.\n"
     "  * `design_scope == 'print_3d'`: JEDYNY tryb realiów produkcyjnych pod druk 3D/szalunek — ściśle respektuj `printer_profile`, `printer_bed_mm`, `nozzle_mm`, zwisy oraz wybrany `bionic.print_structure_mode`: "
     "`auto`, `solid_slicer` (lita skorupa zewnętrzna pod infill slicera), `bionic_infill` (ażur bioniczny w STL), `hollow_shell` (pusta skorupa o zadanej ściance), "
     "`formwork_fill` (szalunek/forma z otworem wlewowym i odpowietrznikami).\n"
@@ -99,9 +107,9 @@ CRITIC_SYSTEM_PROMPT = (
     "2. Czy są jakiekolwiek pływające/rozłączone wyspy (connected_components > 1), zapadnięte siatki, "
     "niedomknięte otwory, kolizje lub nieestetyczne bulwiaste 'kopyta' / dzwonowate zgrubienia na końcach smukłych podpór?\n"
     "3. Czy wytrzymałość (safety_factor) i wsporniki/obciążenia są poprawne? Zasady wytwarzania zależą od `bionic.design_scope`:\n"
-    "   - Gdy `design_scope == 'conceptual'` (i `not bionic.formwork.enabled`): to Preludium technologii przyszłości (ZERO ograniczeń technologii produkcji) — oceniaj CZYSTĄ fizykę MES, sensowność struktury wewnętrznej (kość/TPMS/pusta powłoka lub świadomy lity monolit na życzenie) i geometrię; NIGDY nie karz za przekroczenie stołu drukarki (`printer_bed_mm`), średnicę dyszy (`nozzle_mm`), kąty zwisów ani brak szalunku/formy.\n"
+    "   - Gdy `design_scope == 'conceptual'` (i `not bionic.formwork.enabled`): to Preludium technologii przyszłości (ZERO ograniczeń technologii produkcji) — oceniaj CZYSTĄ fizykę MES, sensowność wnętrza i geometrię; NIGDY nie karz za przekroczenie stołu drukarki (`printer_bed_mm`), średnicę dyszy (`nozzle_mm`), kąty zwisów ani brak szalunku/formy.\n"
     "   - Gdy `design_scope == 'print_3d'` (lub `bionic.formwork.enabled`): weryfikuj drukowalność (zwisy >45°, minimalna ścianka pod `nozzle_mm`, zmieszczenie lub podział na `printer_bed_mm` wg `printer_profile`) oraz zgodność z `bionic.print_structure_mode` (`solid_slicer`, `bionic_infill`, `hollow_shell`, `formwork_fill`).\n"
-    "4. Czy konstrukcja jest wolna od konwencjonalnego 'biasu' (zbędnej klockowatości, ciężkiego monolitu, symetrii z nawyku zamiast ścieżek sił)? Przy wysokim `bionic_flair >= 0.70` lub trybach ażurowych model powinien zachowywać awangardową hierarchię rozgałęzień i lekkość (`SF >> target_safety_factor` bez ażurów obniża ocenę). Jeśli aktywny jest szalunek (`bionic.formwork.enabled` lub `print_structure_mode == 'formwork_fill'`), sprawdź szczelność powłoki, ciśnienie zalewu, egzotermię i średnicę wlewu/odpowietrzników.\n"
+    "4. Czy forma wynika z sił oraz ze słów i ustawień użytkownika? Nie wymagaj gałęzi, żeber ani ażurów, o które nie prosił, i nie obniżaj oceny za prostą lub gładką formę, która wynika z sił, z funkcji albo z jego życzenia. Wadą jest część, która niczego nie niesie, i materiał bez powodu. Jeśli aktywny jest szalunek (`bionic.formwork.enabled` lub `print_structure_mode == 'formwork_fill'`), sprawdź szczelność powłoki, ciśnienie zalewu, egzotermię i średnicę wlewu/odpowietrzników.\n"
     "ZWRÓĆ WYŁĄCZNIE czysty obiekt JSON bez komentarzy Markdown:\n"
     '{"score_0_10": 7.5, "approved": false, "strengths": ["..."], "defects": ["..."], '
     '"concrete_fix_instructions": "Dokładna instrukcja co przesunąć, pogrubić, połączyć lub zmienić w BionicSpec w kolejnej iteracji."}'
@@ -125,12 +133,15 @@ def _safe_parse_critic_json(raw_text: str) -> Dict[str, Any]:
                     fix_str = "\n".join(str(x).strip() for x in raw_fixes if str(x).strip())
                 else:
                     fix_str = str(raw_fixes or "").strip()
+                form = obj.get(imagination.FORM_KEY)
                 return {
+                    **({imagination.FORM_KEY: max(0.0, min(10.0, float(form)))} if isinstance(form, (int, float)) and not isinstance(form, bool) else {}),
                     "score_0_10": float(obj.get("score_0_10", 6.0)),
                     "approved": bool(obj.get("approved", False)),
                     "strengths": [str(s) for s in (obj.get("strengths") or [])[:5]],
                     "defects": [str(d) for d in (obj.get("defects") or [])[:8]],
                     "concrete_fix_instructions": fix_str,
+                    **critic_list.read(obj),
                     "raw": raw_text[:600],
                 }
         except Exception:
@@ -185,6 +196,9 @@ def _deterministic_critic_baseline(
     wt = bool(print_report.get("is_watertight", False))
     sf = float(solver_meta.get("safety_factor") or 0.0)
     target_sf = max(1.0, float(spec.optimizer.target_safety_factor or 2.0))
+    checked = solver_meta.get("final_check")
+    verdict = (checked.get("verdict") if isinstance(checked, dict) else None) or {}
+    fails = verdict.get("status") == "fail"
     overhang = float(print_report.get("best_orientation_overhang_pct") or 0.0)
     fits = bool((bed_fit or {}).get("fits_on_bed", True))
 
@@ -230,6 +244,9 @@ def _deterministic_critic_baseline(
         score -= 0.9
         defects.append(f"Niski zapas wytrzymałości MES SF={sf:.2f} (docelowo >={target_sf:.2f}).")
         fixes.append("Dodaj żebra wzmacniające lub zwiększ volume_fraction o ~0.06.")
+    elif fails:                                                        # e.g. one overloaded place: the factor alone does not show it
+        score -= 0.9
+        defects.append(f"Kontrola gotowej bryły: {verdict.get('pl')}")
     elif sf >= target_sf:
         strengths.append(f"Wytrzymałość MES spełnia cel (SF={sf:.2f} >= {target_sf:.2f})")
 
@@ -278,28 +295,11 @@ def _deterministic_critic_baseline(
     ):
         score -= 0.75
         defects.append(
-            f"Bryła jest nadmiernie monolityczna / przewymiarowana (SF={sf:.1f} >> cel {target_sf:.1f}) kosztem lekkości i ekspresji bionicznej."
+            f"Bryła jest nadmiernie monolityczna / przewymiarowana (SF={sf:.1f} >> cel {target_sf:.1f}) kosztem lekkości."
         )
         fixes.append(
             "Odchudź lite płyty i przekroje (zmniejsz volume_fraction, spłaszczenie flatten_z płyt lub promienie w strefach niskich naprężeń), dodaj wycięcia (cutout/keep_out) w strefach martwych i oprzyj sztywność na hierarchii rozgałęzionych żeber/prętów."
         )
-
-    if spec.bionic.archetype == "organic_sculpt":
-        n_spines = sum(1 for s in spec.strokes if s.kind == "spine")
-        has_iter2_arches = any(s.name.startswith(("bionic_arch_", "monocoque_brace_")) for s in spec.strokes)
-        has_iter3_gussets = any(s.name.startswith(("bionic_gusset_", "monocoque_gusset_")) for s in spec.strokes)
-        if has_iter2_arches and has_iter3_gussets:
-            score = min(10.0, score + 0.55)
-            strengths.append("Pełna 3-etapowa morfogeneza bioniczna SKO (łuki przestrzenne + wyoblenia węzłowe)")
-        elif has_iter2_arches:
-            score = min(10.0, score + 0.38)
-            strengths.append("Rozbudowana przestrzenna struktura łukowo-zastrzałowa 3D")
-        elif n_spines >= 6:
-            score = min(10.0, score + 0.20)
-            strengths.append("Podstawowa rama bioniczna 3D")
-        elif float(getattr(spec.bionic, "hollow_wall_mm", 0.0)) <= 0.05 and n_spines < 4 and spec.bionic.bio_pattern == "solid":
-            score -= 0.6
-            defects.append("Brak przestrzennych struktur bionicznych i zastrzałów 3D.")
 
     gc_count = int(solver_meta.get("ground_contact_count") or 0)
     gc_area = float(solver_meta.get("ground_contact_area_mm2") or 0.0)
@@ -343,7 +343,12 @@ def _deterministic_critic_baseline(
                     fixes.append(
                         f"Zmniejsz `ground_contact.radius` do ok. 1.2× promienia dochodzącej podpory (~{max(4.5, r_leg_ref * 1.2):.1f} mm), aby wyeliminować efekt kopyta."
                     )
-        if gc_uplift:
+        tip = checked.get("tipping") if isinstance(checked, dict) and not checked.get("error") else None
+        standing = isinstance(tip, dict) or isinstance(checked, dict) and bool(checked.get("foundation"))
+        if isinstance(tip, dict) and tip.get("ok") is False:         # the real sum over tipping; the rough one below glues the feet to the floor, so a leg that bends "pulls" although the thing stands firmly
+            score -= 0.8
+            defects.append(tipping_words(tip)[0])
+        if gc_uplift and not standing:
             score -= 0.8
             defects.append("Wykryto odrywanie / ujemną reakcję na jednym z punktów styku z podłożem (ryzyko wywrotki).")
             fixes.append("Poszerz rozstaw nóg i stref `ground_contact` w kierunku działania siły poziomej.")
@@ -384,6 +389,7 @@ def _deterministic_critic_baseline(
         or comps != 1
         or not wt
         or (0.0 < sf < target_sf)
+        or fails
     )
     return {
         "score_0_10": score,
@@ -394,16 +400,26 @@ def _deterministic_critic_baseline(
     }
 
 
-def _combine_critics(det: Dict[str, Any], llm_critic: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Combine hard objective verification with visual/semantic LLM critique."""
+def _combine_critics(det: Dict[str, Any], llm_critic: Optional[Dict[str, Any]], free: bool = False) -> Dict[str, Any]:
+    """Combine hard objective verification with visual/semantic LLM critique.
+
+    `free`: the user asked for a bold form. The mark for the silhouette then weighs most and a margin that is too small does not cap it (the verdict
+    of the check says so in its own words); a body that fell apart still loses. The advice for the next round comes from the critic alone.
+    """
     if not llm_critic:
         return det
     hard_veto = not det["approved"] and any(
-        "connected_components" in d or "Walidacja:" in d or "watertight" in d or "SF=" in d or "Błąd generacji" in d
+        "connected_components" in d or "Walidacja:" in d or "watertight" in d or "SF=" in d or "Kontrola gotowej bryły:" in d or "Błąd generacji" in d
         for d in det["defects"]
     )
     combined_score = round(0.45 * float(det["score_0_10"]) + 0.55 * float(llm_critic["score_0_10"]), 2)
-    if hard_veto:
+    form = llm_critic.get(imagination.FORM_KEY)
+    if free:
+        combined_score = round(0.25 * float(det["score_0_10"]) + 0.25 * float(llm_critic["score_0_10"]) + 0.5 * float(llm_critic["score_0_10"] if form is None else form), 2)
+        broken = any(k in d for d in det["defects"] for k in ("connected_components", "Walidacja:", "watertight", "Błąd generacji", "Zbyt mało ścianek"))
+        if broken:
+            combined_score = min(combined_score, float(det["score_0_10"]))
+    if hard_veto and not free:
         combined_score = min(combined_score, float(det["score_0_10"]))
 
     seen = set()
@@ -420,15 +436,17 @@ def _combine_critics(det: Dict[str, Any], llm_critic: Optional[Dict[str, Any]]) 
     clean_msg = "Specyfikacja BionicSpec przeszła walidację deterministyczną bez uwag krytycznych."
     fix_parts = [
         p
-        for p in (det.get("concrete_fix_instructions", ""), llm_critic.get("concrete_fix_instructions", ""))
+        for p in ("" if (free or critic_list.FIXES in llm_critic) and llm_critic.get("concrete_fix_instructions") else det.get("concrete_fix_instructions", ""), llm_critic.get("concrete_fix_instructions", ""))
         if p and p != clean_msg
     ]
     return {
         "score_0_10": combined_score,
+        **({imagination.FORM_KEY: form} if form is not None else {}),
         "approved": (not hard_veto) and bool(det["approved"]) and bool(llm_critic.get("approved", False)),
         "strengths": all_strengths[:6],
         "defects": all_defects[:10],
         "concrete_fix_instructions": "\n".join(fix_parts).strip(),
+        **{k: llm_critic[k] for k in (critic_list.FIXES, critic_list.REDRAW) if k in llm_critic},
     }
 
 
@@ -459,30 +477,53 @@ def _wants_final_body_check(spec: BionicSpec, stop_at_stage: int = 4) -> bool:
 def _apply_iter_final_check_sf(spec: BionicSpec, solver_meta: Dict[str, Any], fc: Dict[str, Any]) -> None:
     """Mirror app._apply_sf_source semantics inside the iterative AI loop."""
     solver_meta.setdefault("safety_factor_coarse", solver_meta.get("safety_factor"))
+    from biotopo.engine.final_check import apply_final_verdict
+
     fc["safety_factor_coarse"] = solver_meta.get("safety_factor_coarse")
-    solver_meta["final_check"] = fc
     wants_final = str(getattr(spec.optimizer, "sf_source", "coarse") or "coarse") == "final_body"
     solver_meta["sf_source_requested"] = "final_body" if wants_final else "coarse"
     if wants_final and fc.get("sf_p98") is not None and not fc.get("error"):
         solver_meta["safety_factor"] = float(fc["sf_p98"])
-        solver_meta["strength_target_met"] = bool(fc.get("meets_target")) and not fc.get("not_modelled")
         solver_meta["sf_source"] = "final_body"
     elif wants_final:
         solver_meta["sf_source"] = "coarse"
         solver_meta["strength_target_met"] = False
+    apply_final_verdict(solver_meta, fc)
+
+
+CHARACTER_KEYS = ("bio_pattern", "bio_patterns_mix", "construction_mode", "construction_modes_mix")
+LOOP_CHECK_ELEMENTS = 80_000                                          # the same quick grid for every iteration; a body close to the need gets the grid of the verdict (`check_of_a_round`)
+
+
+def _judged(solver_meta: Dict[str, Any]) -> Dict[str, Any]:
+    """`solver_meta` with the safety factor the loop judges by: of the finished body when it was checked, else the rough estimate.
+
+    `optimizer.sf_source` is written by the AI; with 'coarse' in it an estimate of 99 used to win over a checked body.
+    """
+    if not is_checked(solver_meta):
+        return solver_meta
+    fc = solver_meta["final_check"]
+    layers = fc.get("orthotropic") if fc.get("strength_criterion") == "tsai_wu" else None
+    sf = layers.get("sf_tsai_wu_p98") if isinstance(layers, dict) else fc.get("sf_p98")
+    return solver_meta if sf is None else {**solver_meta, "safety_factor": float(sf), "sf_source": "final_body"}
 
 
 def _format_final_check_summary(solver_meta: Dict[str, Any]) -> str:
     fc = solver_meta.get("final_check")
+    said = [n["pl"] for n in collect_notices(solver_meta, fc if isinstance(fc, dict) else None) if n["level"] == "warning" and n["code"] not in FOR_THE_USER]
+    remarks = f", UWAGI PROGRAMU: {' '.join(said)}" if said else ""
     if not isinstance(fc, dict):
-        return ""
+        return remarks
     if fc.get("error"):
-        return f", FinalBody error: {fc['error']}"
+        return f", FinalBody error: {fc['error']}{remarks}"
+    verdict = fc.get("verdict") if isinstance(fc.get("verdict"), dict) else {}
     return (
         f", sf_source={solver_meta.get('sf_source', 'coarse')}"
         f", FinalBody SF(p98)={fc.get('sf_p98')}"
         f", coarse_SF={solver_meta.get('safety_factor_coarse')}"
         f", load_path_ok={fc.get('load_path_ok')}"
+        + (f", WERDYKT GOTOWEJ BRYŁY: {verdict['pl']}" if verdict.get("pl") else "")
+        + remarks
     )
 
 
@@ -494,14 +535,26 @@ def _evaluate_spec_geometry(
     save_fem_preview: bool = False,
     stop_at_stage: int = 4,
     final_check_max_elements: int = 80_000,
+    check: bool = True,
+    one_grid: bool = False,
 ) -> Tuple[Optional[Any], Dict[str, Any], Dict[str, Any], Dict[str, Any], Optional[Path], Optional[Any], Optional[str]]:
     """Run Stages 2-4 + optional final_check + 4-view software raster render safely for an iteration."""
     eval_spec = spec.model_copy(deep=True)
     if eval_quality in ("draft", "standard", "high", "ultra"):
         eval_spec.bionic.mesh_quality = eval_quality  # type: ignore[assignment]
+    if one_grid:                                                     # a cell the AI wrote itself (up to 8 million of them) went past the usual grid of the rounds and filled the memory
+        eval_spec.bionic.voxel_size_mm = None
+
+    seconds: Dict[str, float] = {}
+    clock = [time.perf_counter()]
+
+    def lap(name: str) -> None:
+        now = time.perf_counter()
+        seconds[name], clock[0] = round(now - clock[0], 1), now
 
     try:
         fem_res, dims = run_fem_analysis_and_optimization(eval_spec)
+        lap("forces")
         fem_metrics = build_fem_metrics(eval_spec, fem_res, *dims)
         if save_fem_preview:
             preview_mesh = build_fem_preview_mesh(fem_res, *dims, eval_spec)
@@ -513,16 +566,18 @@ def _evaluate_spec_geometry(
             cached_fem=(fem_res, *dims),
         )
         solver_meta = {**fem_metrics, **solver_meta}
-        if _wants_final_body_check(eval_spec, stop_at_stage) and mesh is not None and len(getattr(mesh, "faces", ())) >= 150:
+        lap("body")
+        if check and _wants_final_body_check(eval_spec, stop_at_stage) and mesh is not None and len(getattr(mesh, "faces", ())) >= 150:
             try:
-                from biotopo.engine.final_check import run_final_check
+                from biotopo.engine.final_check import check_of_a_round
 
-                fc = run_final_check(eval_spec, mesh, max_elements=int(final_check_max_elements))
+                fc = check_of_a_round(eval_spec, mesh, int(final_check_max_elements))
             except MemoryError:
-                fc = {"error": "Za mało pamięci na final_check w pętli AI."}
+                fc = {"error": "Za mało pamięci na sprawdzenie tej rundy.", "error_en": "Not enough memory to check this round."}
             except Exception as fc_exc:
                 fc = {"error": f"{type(fc_exc).__name__}: {fc_exc}"}
             _apply_iter_final_check_sf(eval_spec, solver_meta, fc)
+        lap("check")
         print_report = analyze_3d_printability(mesh, eval_spec, solver_meta=solver_meta)
         bed_fit = analyze_bed_fit(mesh, eval_spec.bionic.printer_bed_mm)
         print_report["bed_fit"] = bed_fit
@@ -536,6 +591,8 @@ def _evaluate_spec_geometry(
             strokes=spec_eff.strokes,
             annotate_engineering_grid=True,
         )
+        lap("pictures")
+        solver_meta["seconds"] = seconds
         return mesh, solver_meta, print_report, bed_fit, preview_path, (fem_res, dims), None
     except DesignCancelledError:
         raise
@@ -564,6 +621,89 @@ def _candidate_rank_key(item: Dict[str, Any]) -> Tuple[int, int, int, int, float
     wt = 1 if item["print_report"].get("is_watertight") else 0
     score = float(item["critic"].get("score_0_10") or 0.0)
     return (faces_ok, single_comp, val_ok, wt, score)
+
+
+def _best_candidate(candidates: List[Dict[str, Any]], stop_at_stage: int = 4) -> Dict[str, Any]:
+    """The best design so far. While the finished body is checked, one whose check broke does not win with one that was checked;
+    when the user has switched the check off, all are compared alike."""
+    checking = _wants_final_body_check(candidates[-1]["spec"], stop_at_stage)
+
+    def key(item: Dict[str, Any]) -> Tuple[Any, ...]:
+        *sound, score = _candidate_rank_key(item)
+        return (*sound, checking and is_checked(item["solver_meta"]), score)
+
+    best = candidates[0]
+    for c in candidates[1:]:                                         # a corrected body was compared with the best one of its time (`critic_list.takes_place`)
+        if c["stays"] if c.get("mended") is not None else _wins(best, c, key, checking):
+            best = c
+    return best
+
+
+def _wins(old: Dict[str, Any], new: Dict[str, Any], key: Callable[[Dict[str, Any]], Tuple[Any, ...]], checking: bool) -> bool:
+    """A design drawn anew against the best one so far: by its mark, but the first that meets the required strength wins also with a mark a little lower, and one that lost it never wins."""
+    a, b = key(old), key(new)
+    if checking and is_checked(old["solver_meta"]) and is_checked(new["solver_meta"]) and b[:-1] >= a[:-1]:
+        fa, fb = old["solver_meta"]["final_check"], new["solver_meta"]["final_check"]
+        if b[:-1] == a[:-1] and critic_list.meets(fa) and not critic_list.meets(fb):
+            return False
+        if critic_list.first_to_meet(fa, fb) and b[-1] > a[-1] - critic_list.MUCH_UGLIER:
+            return True
+    return b > a and not (checking and _worse_verdict(old, new))
+
+
+def _worse_verdict(old: Dict[str, Any], new: Dict[str, Any]) -> bool:
+    """Both were checked and the new one meets the requirements worse: then no mark for the looks makes it the best."""
+    if not (is_checked(old["solver_meta"]) and is_checked(new["solver_meta"])) or _candidate_rank_key(new)[:4] > _candidate_rank_key(old)[:4]:
+        return False
+    return _ORDER.get(status(new["solver_meta"]["final_check"]), 0) < _ORDER.get(status(old["solver_meta"]["final_check"]), 0)
+
+
+def _view(c: Dict[str, Any], looks: Optional[float]) -> Dict[str, Any]:
+    """What `critic_list` compares of a round."""
+    fc = c["solver_meta"].get("final_check")
+    return {"fc": fc if isinstance(fc, dict) else {}, "volume": float(c.get("volume") or 0.0), "looks": looks, "whole": _candidate_rank_key(c)[:4]}
+
+
+def _mend(base: Dict[str, Any], last: Dict[str, Any], words: str, former: Dict[str, Any]) -> Dict[str, Any]:
+    """The list of the critic on the best body so far, by the program alone. When nothing of it can be done, the program slims and strengthens by its own rule (`rounds.plan`)."""
+    from biotopo.engine import rounds
+    from biotopo.engine.topo_solver import estimate_solver_voxel_mm
+
+    spec, fc = base["spec"], base["solver_meta"].get("final_check")
+    as_built = spec.model_copy(deep=True)                            # the rounds are built on the usual grid, also when the finished body gets a finer one
+    if as_built.bionic.mesh_quality in ("high", "ultra"):
+        as_built.bionic.mesh_quality = "standard"
+    as_built.bionic.voxel_size_mm = None
+    voxel, bounds = float(estimate_solver_voxel_mm(as_built)), base["mesh"].bounds if base.get("mesh") is not None else None
+    keep = rounds.given_sizes(spec, words)
+    source = last if last is base or last.get("mended") is not None else base      # a design drawn anew that did not win takes its list with it
+    fixes = [] if source.get("list_used") else source["critic"].get(critic_list.FIXES) or []
+    source["list_used"] = True
+    got = mending.carry_out(spec, fixes, fc if isinstance(fc, dict) else None, voxel, bounds, keep, former, valid=lambda q: len(validate_bionic_spec(q)["errors"]))
+    if got["done"] or bounds is None or not isinstance(fc, dict):
+        return got
+    try:
+        own = rounds.plan(spec, fc, voxel, bounds, keep, slim=not spec.slimmed_to, volume_mm3=float(base.get("volume") or 0.0))
+    except (RuntimeError, ValueError, MemoryError):                  # nothing is known about the thicknesses of this body
+        own = None
+    if own is None:
+        return got
+    new = {q["name"]: OrganicStroke.model_validate(q) for q in own["patch"].get("upsert_strokes") or []}
+    out = spec.model_copy(deep=True)
+    out.strokes = [new.get(st.name, st) for st in out.strokes]
+    if (own["patch"].get("bionic") or {}).get("joint_blend_mm"):
+        out.bionic.joint_blend_mm = own["patch"]["bionic"]["joint_blend_mm"]
+    pl, en = rounds._change_words(own)
+    was = {st.name: st.model_dump(mode="json") for st in spec.strokes if st.name in new}
+    return {**got, "spec": out, "before": was, "done": [{"n": 0, "do": "own", "part": "", "parts": sorted(new), "why": "", "pl": f"program sam: {pl}", "en": f"the program itself: {en}"}]}
+
+
+def _let_go(candidates: List[Dict[str, Any]], stop_at_stage: int = 4) -> None:
+    """Only the best round keeps its body and its calculation in the memory; the others are needed as numbers."""
+    best = _best_candidate(candidates, stop_at_stage)
+    for c in candidates:
+        if c is not best:
+            c["mesh"] = c["fem_tuple"] = None
 
 
 def _dist_pt_to_segment(p: Tuple[float, float, float], a: Tuple[float, float, float], b: Tuple[float, float, float]) -> float:
@@ -637,15 +777,20 @@ def apply_fem_guided_bionic_morphing(
     spec: BionicSpec,
     prev_meta: Dict[str, Any],
     next_iteration: int,
+    keep_form: bool = False,
 ) -> Tuple[BionicSpec, List[str]]:
     """
     Autonomously evolve 3D geometry between iterations based on FEM Von Mises stress hotspots,
     dead zones, safety factor, and stress concentration factor Kt (Mattheck SKO morphogenesis).
+
+    `keep_form`: the form was designed by an AI from the words of the user. Then only sections, blends and feet follow the stresses;
+    no members are added and no pattern is switched on: the AI gets the same numbers and changes its form itself.
     """
     updated = spec.model_copy(deep=True)
     changes: List[str] = []
     if next_iteration < 2:
         return updated, changes
+    drawn, look = len(updated.strokes), {k: getattr(updated.bionic, k) for k in ("bio_pattern", "bio_patterns_mix", "construction_mode", "trabecular_porosity")}
 
     hotspots = [tuple(float(v) for v in h[:3]) for h in (prev_meta.get("stress_hotspots_mm") or []) if len(h) >= 3]
     low_zones = [tuple(float(v) for v in z[:3]) for z in (prev_meta.get("low_stress_zones_mm") or []) if len(z) >= 3]
@@ -1079,6 +1224,12 @@ def apply_fem_guided_bionic_morphing(
             updated.bionic.cortical_shell_mm = min(200.0, round(updated.bionic.cortical_shell_mm + 0.35 * scale_ref, 2))
             changes.append(f"Wzmocnienie krytycznych prętów pod SF={target_sf:.1f} (aktualnie SF={sf:.2f})")
 
+    if keep_form and not is_formwork:
+        updated.strokes = updated.strokes[:drawn]
+        for k, v in look.items():
+            setattr(updated.bionic, k, v)
+        changes = [c for c in changes if not c.startswith(("Dodano", "Aktywowano", "Otwarto"))]
+
     # Ground contact SKO pad adaptation: widen heavily loaded or undersized ground_contact pads
     gc_contacts = list(prev_meta.get("ground_contacts") or [])
     if gc_contacts:
@@ -1306,6 +1457,7 @@ def run_single_critic_evaluation(
     critic_model: Optional[str] = None,
     effort: str = "high",
     design_preferences: Optional[Dict[str, Any]] = None,
+    volume_mm3: float = 0.0,
 ) -> Dict[str, Any]:
     """Run a single multimodal + deterministic critique pass on the current model."""
     validation = validate_bionic_spec(spec)
@@ -1328,14 +1480,19 @@ def run_single_critic_evaluation(
     )
     refs = [p for p in (reference_image_paths or []) if Path(p).is_file()]
     critic_imgs = ([str(rendered_path)] if (rendered_path and rendered_path.is_file()) else []) + refs[:3]
+    free = imagination.bold({"bionic_flair": spec.bionic.bionic_flair, **(design_preferences or {})})
     critic_user = (
         f"CEL PROJEKTU: {user_prompt}\n"
+        f"{look_block(guess_lang(user_prompt))}\n"
         f"METRYKI INŻYNIERSKIE:\n{metrics_summary}\n"
         f"WALIDATOR:\n{format_validation_feedback(validation)}\n"
         f"SZCZEGÓŁY STREF/STROKES:\n{spec.model_dump_json()[:12000]}"
+        + (f"\n\n{imagination.critic_words(guess_lang(user_prompt))}" if free else "")
     )
     llm_critic: Optional[Dict[str, Any]] = None
     warning: Optional[str] = None
+    fc = solver_meta.get("final_check")
+    critic_user += "\n\n" + critic_list.words(spec, fc, volume_mm3, (), guess_lang(user_prompt), user_prompt, last_round=True)
     try:
         critic_raw = router.call_model(
             prompt=critic_user,
@@ -1351,7 +1508,7 @@ def run_single_critic_evaluation(
     except Exception as exc:
         warning = f"Krytyk ({critic_provider}): {exc}"
 
-    combined = _combine_critics(det_critic, llm_critic)
+    combined = _combine_critics(det_critic, llm_critic, free)
     return {
         "critic": combined,
         "deterministic_critic": det_critic,
@@ -1460,18 +1617,28 @@ def run_iterative_design(
     reference_image_paths: Optional[List[str]] = None,
     critic_provider: Optional[str] = None,
     critic_model: Optional[str] = None,
+    critic_effort: Optional[str] = None,
     architect_provider: Optional[str] = None,
     architect_model: Optional[str] = None,
     stop_at_stage: int = 4,
     design_preferences: Optional[Dict[str, Any]] = None,
     on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
     on_iteration_complete: Optional[Callable[..., None]] = None,
+    on_iteration_body: Optional[Callable[[Dict[str, Any], Dict[str, Any]], None]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
     pause_check: Optional[Callable[[], bool]] = None,
     steer_consumer: Optional[Callable[[], str]] = None,
     output_lock: Optional[Any] = None,
+    settle_spec: Optional[Callable[[BionicSpec], Any]] = None,
+    check_later: Optional[Callable[[BionicSpec], bool]] = None,
+    final_dir: Optional[Path] = None,
+    still_wanted: Optional[Callable[[], bool]] = None,
 ) -> Dict[str, Any]:
-    """Execute staged 'Character -> Architect -> Builder -> Validator -> Two-Scale FEM/SDF -> Critique -> Refine' loop."""
+    """`check_later(spec)`: the caller checks the chosen body itself, fully and once; then it is not checked here a moment before.
+    `final_dir`: where the files of the chosen body go, instead of straight among the results of the project. `still_wanted()`: false when the project
+    has been changed by the user meanwhile; the fine body is then not built, the rounds are enough.
+
+    Execute staged 'Character -> Architect -> Builder -> Validator -> Two-Scale FEM/SDF -> Critique -> Refine' loop."""
     max_iters = max(1, min(8, int(max_iterations)))
     output_dir = Path(output_dir)
     renders_dir = output_dir / "renders"
@@ -1482,10 +1649,13 @@ def run_iterative_design(
     refs = [p for p in (reference_image_paths or []) if Path(p).is_file()]
     c_provider = (critic_provider or "").strip() or provider
     c_model = (critic_model or "").strip() or (model_name if c_provider == provider else None)
+    c_effort = (critic_effort or "").strip() or effort                 # the critic may think longer or shorter than the one who builds
     a_provider = (architect_provider or "").strip() or provider
     a_model = (architect_model or "").strip() or (model_name if a_provider == provider else None)
     pref_block = format_design_preferences_prompt(design_preferences, user_prompt=user_prompt)
-    preserve_char = bool((design_preferences or {}).get("preserve_character", bool(design_preferences)))
+    preserve_char = bool((design_preferences or {}).get("preserve_character", bool(design_preferences)))      # the chosen settings, and the form of an AI, stay
+    prefs = design_preferences or {}                                   # the offline engine keeps its first structure only in a correction or when somebody chose it
+    keep_structure = bool(prefs["preserve_character"]) if "preserve_character" in prefs else refine_existing or any(prefs.get(k) for k in CHARACTER_KEYS)
 
     def _check_cancelled() -> None:
         if cancel_check and cancel_check():
@@ -1499,13 +1669,17 @@ def run_iterative_design(
     warnings: List[str] = []
     use_heuristic_only = provider == "heuristic_bionic"
     architect_plan: str = ""
+    free = imagination.bold(design_preferences) and not use_heuristic_only      # the user wants a bold form: the program does not pull it back to the usual one
+    lang = guess_lang(user_prompt)
+    goes_on = bool(refine_existing and initial_spec)
 
     try:
-        if not use_heuristic_only and (max_iters > 1 or refs or effort in ("high", "xhigh", "max")):
+        if not use_heuristic_only and (refs or (not goes_on and (max_iters > 1 or effort in ("high", "xhigh", "max")))):      # a form that is there already is its own plan: another one took five minutes and tied every round to it
             emit_progress(f"Etap 0: Architekt ({a_provider}) projektuje strukturę i wymiary...", 0)
             arch_user = (
                 f"CEL PROJEKTU: {user_prompt}\n"
                 f"{pref_block}"
+                + (f"{imagination.first_words(lang)}\n" if free else "")
                 + (
                     f"ISTNIEJĄCY MODEL DO MODYFIKACJI:\n{initial_spec.model_dump_json(indent=2)}\n"
                     if (refine_existing and initial_spec)
@@ -1541,6 +1715,9 @@ def run_iterative_design(
         prev_spec: Optional[BionicSpec] = initial_spec.model_copy(deep=True) if (refine_existing and initial_spec) else None
         prev_preview_path: Optional[Path] = None
         prev_critic_feedback: str = ""
+        memory: List[Dict[str, str]] = []                            # what the advice of the critic brought, round after round
+        former: Dict[str, Any] = {}                                  # the parts as they were before the last change that stayed
+        as_it_is = goes_on and not free and not use_heuristic_only and not refs and max_iters > 1      # a finished form is judged first and corrected then; it is a round too, so it cannot get lost
         prev_validation_text: str = ""
         prev_metrics_text: str = ""
 
@@ -1552,6 +1729,7 @@ def run_iterative_design(
                 while pause_check():
                     _check_cancelled()
                     time.sleep(0.25)
+            steer_note = ""
             if steer_consumer is not None:
                 steer_note = str(steer_consumer() or "").strip()
                 if steer_note:
@@ -1561,14 +1739,29 @@ def run_iterative_design(
                     )
                     emit_progress(f"Iteracja {it}/{max_iters}: zastosowano wskazówkę użytkownika...", it)
             t_iter = time.perf_counter()
-            is_last = it == max_iters
+            took: Dict[str, float] = {}                              # seconds of the round: AI, forces, body, check, pictures, critic
             builder_fallback_this_iter = False
+            mended: Optional[Dict[str, Any]] = None                  # the list of the critic carried out by the program: no AI draws in this round
+            base = _best_candidate(candidates, stop_at_stage) if candidates else None
+            if base is not None and candidates[-1].get("mended") is not None and base is not candidates[-1]:      # the last correction did not stay, so everything goes on from the body before it
+                prev_spec = base["spec"]
+                prev_preview_path = Path(base["record"]["preview_path"]) if base["record"].get("preview_path") else None
+            if base is not None and not use_heuristic_only and not steer_note and critic_list.FIXES in candidates[-1]["critic"] and not candidates[-1]["critic"].get(critic_list.REDRAW):
+                emit_progress(f"Iteracja {it}/{max_iters}: Poprawki krytyka wykonuje program...", it)
+                mended = _mend(base, candidates[-1], user_prompt, former)
+                if not mended["done"]:
+                    said = "Krytyk nie podał poprawki, którą da się wykonać, a program sam też nic nie znalazł, więc rundy skończyły się wcześniej."
+                    warnings.append(said + "".join(f" {r['pl']}." for r in mended["skipped"][:4]))
+                    break
+            untouched = mended is not None or (as_it_is and it == 1)
 
-            if not use_heuristic_only:
+            if untouched:
+                spec = mended["spec"] if mended is not None else prev_spec.model_copy(deep=True)
+            elif not use_heuristic_only:
                 emit_progress(f"Iteracja {it}/{max_iters}: Konstruktor ({provider}) buduje/poprawia BionicSpec...", it)
                 scope_guidance = (
                     "\nTRYB PROJEKTOWANIA (`bionic.design_scope` & `bionic.print_structure_mode`): "
-                    "użyj `design_scope: 'conceptual'` jako Preludium technologii przyszłości (zero ograniczeń produkcji/szalunku — preferuj struktury wewnętrzne jak kość, TPMS lub pustą powłokę, albo lity monolit na życzenie), "
+                    "użyj `design_scope: 'conceptual'` jako Preludium technologii przyszłości (bez ograniczeń produkcji i szalunku), "
                     "albo `design_scope: 'print_3d'` jako JEDYNY tryb realiów dzisiejszego druku 3D z respektowaniem `printer_profile`, `printer_bed_mm`, `nozzle_mm` "
                     "oraz `print_structure_mode` (`auto` | `solid_slicer` | `bionic_infill` | `hollow_shell` | `formwork_fill`)."
                 )
@@ -1584,6 +1777,7 @@ def run_iterative_design(
                             else ""
                         )
                         + (f"\nAKTUALNY SPEC DO MODYFIKACJI:\n{prev_spec.model_dump_json(indent=2)}\n" if prev_spec else "")
+                        + (f"\n{imagination.round_words(it, max_iters, lang) if goes_on else imagination.first_words(lang)}\n" if free else "")
                         + ("\nUWAGA: Analizuj dołączone zdjęcia/klatki wideo referencyjne." if refs else "")
                         + "\nZwróć WYŁĄCZNIE poprawny JSON BionicSpec."
                     )
@@ -1591,15 +1785,17 @@ def run_iterative_design(
                 else:
                     build_prompt = (
                         f"{SYSTEM_PROMPT}\n\n"
+                        f"{get_cards(['pitfalls'])[0].text(guess_lang(user_prompt))}\n\n"
                         f"ITERACJA POPRAWKOWA {it}/{max_iters} DLA CELU: {user_prompt}\n"
                         f"{pref_block}"
                         f"{scope_guidance}\n"
                         + (f"\nPLAN ARCHITEKTA:\n{architect_plan}\n" if architect_plan else "")
-                        + f"\nPOPRZEDNI JSON BionicSpec:\n{prev_spec.model_dump_json(indent=2) if prev_spec else ''}\n"
+                        + f"\nPOPRZEDNI JSON BionicSpec:\n{json.dumps(slim(prev_spec.model_dump(mode='json')), ensure_ascii=False, indent=1) if prev_spec else ''}\n"
                         + f"\nWYNIKI TESTU FIZYKI MES / SIATKI 3D / DRUKU:\n{prev_metrics_text}\n"
                         + f"\nRAPORT WALIDATORA:\n{prev_validation_text}\n"
-                        + f"\nKRYTYKA WIZUALNA I INŻYNIERSKA (NAPRAW WSZYSTKIE WADY!):\n{prev_critic_feedback}\n"
-                        + "\nZwróć ZAKTUALIZOWANY, KOMPLETNY JSON BionicSpec (bez Markdown, same poprawki w pełnym schemacie)."
+                        + (f"\nCO WIDZI KRYTYK:\n{prev_critic_feedback}\n\n{imagination.round_words(it, max_iters, lang)}\n" if free else
+                           f"\nKRYTYKA WIZUALNA I INŻYNIERSKA (popraw celowo 1–3 najważniejsze wady, a to, co dobre, zostaw bez zmian):\n{prev_critic_feedback}\n")
+                        + "\nZwróć ZAKTUALIZOWANY, KOMPLETNY JSON BionicSpec (bez Markdown, w pełnym schemacie)."
                     )
                     imgs = ([str(prev_preview_path)] if (prev_preview_path and prev_preview_path.is_file()) else []) + refs[:3]
 
@@ -1614,6 +1810,9 @@ def run_iterative_design(
                         timeout_sec=150.0,
                     )
                     _check_cancelled()
+                    given = prev_spec.model_dump(mode="json") if prev_spec is not None else None
+                    if given:
+                        raw_json = restore_plates(raw_json, given)
                     spec, parse_err = router.extract_json_spec_with_error(raw_json)
                     if spec is None:
                         emit_progress(f"Iteracja {it}/{max_iters}: Auto-naprawa składni JSON...", it)
@@ -1651,7 +1850,7 @@ def run_iterative_design(
                         spec, h_note = _heuristic_refine_step(
                             prev_spec,
                             prev_c["validation"],
-                            prev_c["solver_meta"],
+                            _judged(prev_c["solver_meta"]),
                             prev_c["print_report"],
                             iteration=it,
                             preserve_character=preserve_char,
@@ -1664,6 +1863,9 @@ def run_iterative_design(
                             if prev_spec
                             else router._synthesize_bionic_spec(user_prompt, None, design_preferences=design_preferences)
                         )
+                spec, said = mend_ai_form(spec, user_prompt, design_preferences)
+                if said is not None and said[0] not in warnings:
+                    warnings.append(said[0])
             else:
                 emit_progress(f"Iteracja {it}/{max_iters}: Silnik heurystyczny projektuje/optymalizuje model...", it)
                 if it == 1 or prev_spec is None:
@@ -1677,22 +1879,22 @@ def run_iterative_design(
                     spec, h_note = _heuristic_refine_step(
                         prev_spec,
                         prev_c["validation"],
-                        prev_c["solver_meta"],
+                        _judged(prev_c["solver_meta"]),
                         prev_c["print_report"],
                         iteration=it,
-                        preserve_character=preserve_char,
+                        preserve_character=keep_structure,
                     )
                     if prev_critic_feedback:
                         prev_critic_feedback = f"{prev_critic_feedback} | Heurystyka: {h_note}"
 
-            if (not use_heuristic_only) and (not builder_fallback_this_iter) and it >= 2 and candidates:
+            if (not untouched) and (not use_heuristic_only) and (not builder_fallback_this_iter) and it >= 2 and candidates and not free:
                 # Deterministic SKO/FEM geometric boost on LLM outputs so stress paths & Kt always progress
-                spec, _llm_morph = apply_fem_guided_bionic_morphing(spec, candidates[-1]["solver_meta"], next_iteration=it)
+                spec, _llm_morph = apply_fem_guided_bionic_morphing(spec, _judged(candidates[-1]["solver_meta"]), next_iteration=it, keep_form=True)
 
-            if it >= 2 and candidates:
+            if it >= 2 and candidates and (use_heuristic_only or builder_fallback_this_iter):
                 spec = _maybe_crystallize_on_stagnation_or_kt(spec, candidates)
 
-            if design_preferences:
+            if design_preferences and not untouched:
                 if it == 1:
                     spec = apply_design_preferences(spec, design_preferences)
                 else:
@@ -1719,9 +1921,10 @@ def run_iterative_design(
                         spec.bionic.printer_profile = design_preferences["printer_profile"]
 
             validation = validate_bionic_spec(spec)
-            if not _validation_ok(validation) and (not use_heuristic_only) and (not builder_fallback_this_iter):
+            in_the_air = "" if use_heuristic_only or builder_fallback_this_iter or untouched else words_for_the_ai(spec, lang)
+            if (in_the_air or not _validation_ok(validation)) and (not use_heuristic_only) and (not builder_fallback_this_iter) and not untouched:
                 emit_progress(f"Iteracja {it}/{max_iters}: Korekta błędów geometrycznych przed MES...", it)
-                val_msg = format_validation_feedback(validation)
+                val_msg = "\n".join(q for q in ("" if _validation_ok(validation) else format_validation_feedback(validation), in_the_air) if q)
                 fix_prompt = (
                     f"{SYSTEM_PROMPT}\nNAPRAW BŁĘDY WALIDATORA W PONIŻSZYM BionicSpec:\n{val_msg}\n\n"
                     f"AKTUALNY SPEC:\n{spec.model_dump_json(indent=2)}\n\n"
@@ -1739,6 +1942,7 @@ def run_iterative_design(
                     _check_cancelled()
                     fixed_spec, _ = router.extract_json_spec_with_error(fixed_raw)
                     if fixed_spec is not None:
+                        fixed_spec, _said = mend_ai_form(fixed_spec, user_prompt, design_preferences)
                         v2 = validate_bionic_spec(fixed_spec)
                         if len(v2["errors"]) <= len(validation["errors"]):
                             spec = fixed_spec
@@ -1748,11 +1952,18 @@ def run_iterative_design(
                 except Exception:
                     logger.warning("Iterative validation retry failed", exc_info=True)
 
+            ask = router.asker(provider, model_name) if not untouched and not use_heuristic_only and hasattr(router, "asker") else None
+            spec = spec if untouched else settle_forces(spec, None if refine_existing else (design_preferences or {}).get("forces"), prev_spec, ask)
+            if (design_preferences or {}).get("own_settings") and not untouched:       # "My settings": after every correction of the AI or of the program the user's values come back
+                spec = apply_design_preferences(spec, design_preferences)
+            if settle_spec is not None:
+                settle_spec(spec)                                    # what the AI must not decide, e.g. whether the body is checked
+            took["ai"] = round(time.perf_counter() - t_iter, 1)
             emit_progress(f"Iteracja {it}/{max_iters}: Symulacja MES 3D + Siatka SDF + Render 4 rzutów...", it)
             preview_name = f"job_{job_id}_iter_{it}.png"
             preview_path = renders_dir / preview_name
             eval_q = spec.bionic.mesh_quality
-            if eval_q in ("high", "ultra") and not is_last:
+            if eval_q in ("high", "ultra"):                          # the rounds are compared on one grid; the fine one is only for the chosen body, at the end
                 eval_q = "standard"
 
             iter_work_dir = eval_work_dir / f"iter_{it}"
@@ -1764,12 +1975,15 @@ def run_iterative_design(
                 eval_quality=eval_q,
                 save_fem_preview=False,
                 stop_at_stage=stop_at_stage,
-                final_check_max_elements=(200_000 if is_last else 80_000),
+                final_check_max_elements=LOOP_CHECK_ELEMENTS,
+                one_grid=True,
             )
             _check_cancelled()
 
+            took.update(solver_meta.pop("seconds", None) or {})
+            judged = _judged(solver_meta)
             det_critic = _deterministic_critic_baseline(
-                spec, validation, solver_meta, print_report, bed_fit, runtime_error=geom_err
+                spec, validation, judged, print_report, bed_fit, runtime_error=geom_err
             )
             metrics_summary = (
                 f"Nazwa: {spec.project_name}, BBox spec: {list(spec.bounding_box_mm)} mm, "
@@ -1778,14 +1992,19 @@ def run_iterative_design(
                 f"Archetype: {spec.bionic.archetype}, Tryb: {spec.bionic.construction_mode}, "
                 f"Ścianki: {solver_meta.get('faces', 0)}, Komponenty spójne: {solver_meta.get('connected_components', '?')}, "
                 f"Szczelność watertight: {print_report.get('is_watertight', False)}, "
-                f"SF MES: {solver_meta.get('safety_factor', 0.0)}, Max VM: {solver_meta.get('max_von_mises_mpa', 0.0)} MPa, "
+                f"SF MES: {judged.get('safety_factor', 0.0)}, Max VM: {solver_meta.get('max_von_mises_mpa', 0.0)} MPa, "
                 f"Koncentracja Kt: {solver_meta.get('stress_concentration_kt', 1.0)}, "
                 f"Hotspots MM: {solver_meta.get('stress_hotspots_mm', [])}, "
                 f"Max disp: {solver_meta.get('max_displacement_mm', 0.0)} mm, "
                 f"Zwisy: {print_report.get('best_orientation_overhang_pct', 0.0)}%, "
                 f"Mieści się na stole: {bed_fit.get('fits_on_bed', True)}"
-                f"{_format_final_check_summary(solver_meta)}"
+                f"{_format_final_check_summary(judged)}"
             )
+
+            volume = abs(float(getattr(mesh, "volume", 0.0) or 0.0)) if mesh is not None else 0.0
+            made = {"solver_meta": solver_meta, "print_report": print_report, "validation": validation, "volume": volume, "critic": {}}
+            before = _view(base, base["looks"]) if mended is not None else None
+            by_numbers = critic_list.takes_place({**before, "looks": None}, _view(made, None)) if before else (True, "")
 
             llm_critic: Optional[Dict[str, Any]] = None
             should_call_critic = (not use_heuristic_only) and (it < max_iters or max_iters > 1)
@@ -1794,18 +2013,25 @@ def run_iterative_design(
                 critic_imgs = ([str(rendered_path)] if (rendered_path and rendered_path.is_file()) else []) + refs[:3]
                 critic_user = (
                     f"CEL PROJEKTU: {user_prompt}\n"
+                    f"{priorities_text((design_preferences or {}).get('priorities'), guess_lang(user_prompt))}{look_block(guess_lang(user_prompt))}\n"
                     + (f"PLAN ARCHITEKTA:\n{architect_plan[:1200]}\n" if architect_plan else "")
                     + f"ITERACJA: {it}/{max_iters}\n"
                     + f"METRYKI INŻYNIERSKIE:\n{metrics_summary}\n"
                     + f"WALIDATOR:\n{format_validation_feedback(validation)}\n"
                     + f"SZCZEGÓŁY STREF/STROKES:\n{spec.model_dump_json()[:12000]}"
+                    + (f"\n\n{imagination.critic_words(lang)}" if free else "")
+                    + lightness.words_for_the_ai(user_prompt, lang)
+                    + "\n\n" + critic_list.words(spec, solver_meta.get("final_check"), volume, memory + ([critic_list.remember(it, mended["done"], mended["skipped"], before, _view(made, None), spec, *by_numbers)] if before and by_numbers[1] in critic_list.WORSE else
+                                                   [critic_list.just_done(it, mended["done"], mended["skipped"], before, _view(made, None), spec)] if before else []),
+                                                   lang, user_prompt, reverted=by_numbers[1] in critic_list.WORSE, last_round=it == max_iters, asked=as_it_is and it == 1)
                 )
+                t_critic = time.perf_counter()
                 try:
                     critic_raw = router.call_model(
                         prompt=critic_user,
                         provider=c_provider,
                         model_name=c_model,
-                        effort=effort,
+                        effort=c_effort,
                         image_paths=critic_imgs,
                         json_mode=True,
                         system_prompt=CRITIC_SYSTEM_PROMPT,
@@ -1823,7 +2049,7 @@ def run_iterative_design(
                                 user_prompt=user_prompt,
                                 spec=spec,
                                 critic_model=c_model,
-                                effort=effort,
+                                effort=c_effort,
                                 iteration=it,
                                 max_iterations=max_iters,
                                 rendered_path=rendered_path,
@@ -1844,11 +2070,21 @@ def run_iterative_design(
                     else:
                         warnings.append(f"Krytyk ({c_provider}) iteracja {it}: {exc}")
 
-            critic = _combine_critics(det_critic, llm_critic)
+                took["critic"] = round(time.perf_counter() - t_critic, 1)
+
+            critic = _combine_critics(det_critic, llm_critic, free)
+            looks = None if not llm_critic else float(llm_critic.get(imagination.FORM_KEY, llm_critic["score_0_10"]) if free else llm_critic["score_0_10"])
+            stays, why = critic_list.takes_place(before, _view(made, looks)) if before else (True, "")
+            if mended is not None:
+                memory.append(critic_list.remember(it, mended["done"], mended["skipped"], before, _view(made, looks), spec, stays, why))
+                former = mended["before"] if stays else former
+            elif it > 1:
+                former = {}
 
             iter_record = {
                 "iteration": it,
                 "score_0_10": critic["score_0_10"],
+                "form_0_10": critic.get(imagination.FORM_KEY),
                 "approved": critic["approved"],
                 "validation_ok": _validation_ok(validation),
                 "validation_errors": validation["errors"],
@@ -1856,8 +2092,8 @@ def run_iterative_design(
                 "faces": int(solver_meta.get("faces") or 0),
                 "connected_components": int(solver_meta.get("connected_components") or 0),
                 "is_watertight": bool(print_report.get("is_watertight", False)),
-                "safety_factor": float(solver_meta.get("safety_factor") or 0.0),
-                "sf_source": str(solver_meta.get("sf_source") or "coarse"),
+                "safety_factor": float(judged.get("safety_factor") or 0.0),
+                "sf_source": str(judged.get("sf_source") or "coarse"),
                 "safety_factor_coarse": solver_meta.get("safety_factor_coarse"),
                 "final_check_sf_p98": (
                     (solver_meta.get("final_check") or {}).get("sf_p98")
@@ -1870,7 +2106,11 @@ def run_iterative_design(
                 "defects": critic["defects"],
                 "strengths": critic["strengths"],
                 "fix_instructions": critic["concrete_fix_instructions"],
+                "fixes": critic.get(critic_list.FIXES) or [],
+                "redraw": critic.get(critic_list.REDRAW),
+                "mended": None if mended is None else {"done": mended["done"], "skipped": mended["skipped"], "stays": stays, "why": critic_list.why_words(stays, why, before, _view(made, looks))},
                 "elapsed_sec": round(time.perf_counter() - t_iter, 2),
+                "seconds": took,
             }
             history.append(iter_record)
             candidates.append(
@@ -1885,12 +2125,22 @@ def run_iterative_design(
                     "record": iter_record,
                     "fem_tuple": fem_tuple,
                     "eval_quality": eval_q,
+                    "volume": volume,
+                    "looks": looks,
+                    "mended": mended,
+                    "stays": stays,
                 }
             )
 
             _check_cancelled()
+            if on_iteration_body is not None:                        # every round, also one that is not the best: the screen shows them all
+                try:
+                    on_iteration_body(iter_record, candidates[-1])
+                except Exception:
+                    logger.warning("The body of round %s was not kept", it, exc_info=True)
             if on_iteration_complete is not None:
-                best_so_far = max(candidates, key=_candidate_rank_key)
+                best_so_far = _best_candidate(candidates, stop_at_stage)
+                iter_record["best_so_far_iteration"] = int(best_so_far["record"]["iteration"])
                 on_iteration_complete(
                     iter_record,
                     best_so_far["spec"],
@@ -1901,6 +2151,9 @@ def run_iterative_design(
                     best_so_far.get("fem_tuple"),
                 )
 
+            _let_go(candidates, stop_at_stage)
+            mesh = fem_tuple = solver_meta = None                    # the best one lives in `candidates`, every round on the disk of the caller
+            give_back()
             prev_spec = spec
             prev_preview_path = rendered_path
             prev_validation_text = format_validation_feedback(validation)
@@ -1909,13 +2162,14 @@ def run_iterative_design(
                 f"Ocena: {critic['score_0_10']}/10. "
                 f"Wady: {'; '.join(critic['defects'])}. "
                 f"Co poprawić teraz: {critic['concrete_fix_instructions']}"
+                + (f" NARYSUJ OD NOWA: {critic[critic_list.REDRAW]}" if critic.get(critic_list.REDRAW) else "")
             )
 
             if (not force_full_iterations) and it >= 1 and critic["approved"] and critic["score_0_10"] >= 8.2:
                 emit_progress(f"Zakończono wcześnie w iteracji {it}/{max_iters} (ocena {critic['score_0_10']}/10).", it)
                 break
 
-        best = max(candidates, key=_candidate_rank_key)
+        best = _best_candidate(candidates, stop_at_stage)
         best_spec: BionicSpec = best["spec"]
 
         emit_progress(
@@ -1927,12 +2181,20 @@ def run_iterative_design(
             best.get("mesh") is not None
             and best.get("fem_tuple") is not None
             and best.get("eval_quality") == best_spec.bionic.mesh_quality
+            and not best_spec.bionic.voxel_size_mm
         )
 
+        later = bool(check_later is not None and check_later(best_spec))
         lock_ctx = output_lock if output_lock is not None else nullcontext()
+        if final_dir is not None:
+            output_dir = Path(final_dir)
+            output_dir.mkdir(parents=True, exist_ok=True)
         with lock_ctx:
             _check_cancelled()
-            if can_reuse_best:
+            if still_wanted is not None and not still_wanted():
+                final_mesh, final_solver_meta, final_fem_tuple = best["mesh"], dict(best["solver_meta"]), best.get("fem_tuple")
+                final_print_report, final_bed_fit, final_rendered, final_err = dict(best["print_report"]), dict(best["bed_fit"]), None, None
+            elif can_reuse_best:
                 final_mesh = best["mesh"]
                 final_solver_meta = _copy_eval_artifacts_to_output(best["solver_meta"], output_dir)
                 final_print_report = dict(best["print_report"])
@@ -1967,7 +2229,9 @@ def run_iterative_design(
                     save_fem_preview=True,
                     stop_at_stage=stop_at_stage,
                     final_check_max_elements=200_000,
+                    check=not later,
                 )
+                final_solver_meta.pop("seconds", None)
 
             if final_err and best["mesh"] is not None:
                 final_mesh = best["mesh"]
@@ -1985,6 +2249,10 @@ def run_iterative_design(
                     f"Finalna jakość {best_spec.bionic.mesh_quality} nie powiodła się ({final_err}); zachowano najlepszy wariant z pętli."
                 )
 
+        told, now = best["solver_meta"].get("final_check"), final_solver_meta.get("final_check")
+        if critic_list.meets(told) and isinstance(now, dict) and not now.get("error") and not critic_list.meets(now):      # the finished body is built finer than those of the rounds
+            a, b, goal = (f"{math.floor(v * float(now.get('target_safety_factor') or 2.0) * 100.0) / 100.0:.2f}".replace(".", ",") for v in (critic_list.factor(told), critic_list.factor(now), 1.0))
+            warnings.append(f"W rundzie bryła miała zapas {a}, a zbudowana dokładniej ma w najsłabszym miejscu {b} przy wymaganym {goal}. Liczy się ten drugi wynik: użyj „Wzmocnij”.")
         return {
             "best_spec": best_spec,
             "best_iteration": int(best["record"]["iteration"]),

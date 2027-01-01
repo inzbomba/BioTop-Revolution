@@ -286,6 +286,10 @@ def _apply_profile_override(entry: Dict[str, Any], override: Optional[Dict[str, 
     out = dict(entry)
     if isinstance(override, dict) and isinstance(override.get("reality_calibration"), dict):
         out["reality_calibration"] = dict(override["reality_calibration"])
+    if isinstance(out.get("reality_calibration"), dict):
+        from biotopo.print3d.reality_bridge import honest_calibration
+
+        out["reality_calibration"] = honest_calibration(out["reality_calibration"])
     return out
 
 
@@ -452,19 +456,15 @@ def calibrate_printer_profile(
     else:
         clean_cal = {
             "calibrated_wall_offset_mm": round(float(raw.get("calibrated_wall_offset_mm", 0.0)), 4),
-            "calibrated_seam_clearance_mm": round(
-                float(
-                    raw.get(
-                        "calibrated_seam_clearance_mm",
-                        base_profile.get("default_clearance_mm", 0.20),
-                    )
-                ),
-                3,
-            ),
+            # a gap nobody measured stays empty: the splitter then picks one for each joint
+            "calibrated_seam_clearance_mm": None if raw.get("calibrated_seam_clearance_mm") is None else round(float(raw["calibrated_seam_clearance_mm"]), 3),
             "xy_shrinkage_comp_pct": round(float(raw.get("xy_shrinkage_comp_pct", 0.0)), 4),
             "measured_strength_factor": round(float(raw.get("measured_strength_factor", 1.0)), 3),
             "calibrated_at": str(raw.get("calibrated_at") or datetime.now(timezone.utc).isoformat()),
         }
+        # a number given now was measured; a whole old record (it has its date) without the mark proves nothing
+        if clean_cal["calibrated_seam_clearance_mm"] is not None and (raw.get("seam_clearance_measured") is True or not raw.get("calibrated_at")):
+            clean_cal["seam_clearance_measured"] = True
         for extra_k in (
             "nominal_wall_mm",
             "measured_wall_mm",

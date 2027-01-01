@@ -36,16 +36,25 @@ BLOCKED_DEMO_PATHS_ANY_METHOD = frozenset({
 
 BLOCKED_DEMO_POST_PATHS = frozenset({
     "/api/ai/settings",
+    "/api/ai/connect_key",
 })
 
 COMPUTE_QUEUE_PATHS = frozenset({
+    "/api/atlas/rebuild",
+    "/api/atlas/touch",
+    "/api/atlas/chat/build",
     "/api/evolve",
     "/api/stage/fem",
     "/api/stage/mesh",
     "/api/stage/print_prep",
     "/api/final_check",
+    "/api/body/import",
+    "/api/sketch",
+    "/api/split/check",
+    "/api/project/import_bundle",
     "/api/bench/evaluate",
 })
+COMPUTE_QUEUE_PREFIXES = ("/api/sketch/",)                              # from_text, beside, {id}/use, {id}/edit: each of them computes a body
 
 SESSION_COOKIE_NAME = "biotop_session"
 SESSION_HEADER_NAME = "X-Biotop-Session"
@@ -94,6 +103,12 @@ def is_blocked_in_demo(path: str, method: str) -> bool:
     if m in ("POST", "PUT", "PATCH", "DELETE") and norm in BLOCKED_DEMO_POST_PATHS:
         return True
     return False
+
+
+def uses_compute_queue(path: str, method: str) -> bool:
+    """Heavy requests of the demo wait for one of a few places (`demo_max_concurrent_compute`)."""
+    norm = str(path or "").rstrip("/") or "/"
+    return str(method or "GET").upper() == "POST" and (norm in COMPUTE_QUEUE_PATHS or norm.startswith(COMPUTE_QUEUE_PREFIXES))
 
 
 def extract_byok_context(headers: Mapping[str, str]) -> Dict[str, Optional[str]]:

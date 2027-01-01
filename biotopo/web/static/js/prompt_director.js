@@ -1,5 +1,17 @@
 // Prompt-First Auto-Director, 3-Step Wizard, Nature Strategy Autofusion, Refinement Dock, Version Timeline & Recipes
 
+import { paramLabel } from './ai_copilot.js?v=20261231a';
+import { added, changed, listHtml } from './plan_forces.js';
+import { factorText, finalVerdict, massText, ownMass } from './status_texts.js';
+
+/** What the server says about an error, in the language of the page; never an object or a bare code when there are words. */
+function errorWords(detail, status) {
+  const en = window.currentLang === 'en';
+  if (Array.isArray(detail)) return detail.map((d) => d.msg || d.problem || '').filter(Boolean).join('; ') || `HTTP ${status}`;
+  if (detail && typeof detail === 'object') return (en ? detail.en : detail.pl) || detail.message || `HTTP ${status}`;
+  return detail || `HTTP ${status}`;
+}
+
 function esc(val) {
   return String(val ?? '')
     .replace(/&/g, '&amp;')
@@ -104,9 +116,14 @@ export function createPromptDirectorController(deps) {
     uploadReferenceFile,
     captureViewportPngDataUrl,
     showToast,
+    getPhysicsByHand,
   } = deps;
 
-  let autoMode = true;
+  const MODE = 'biotop_create_mode';                                  // 'own': the user's settings, 'auto': the AI picks them; remembered between visits
+  let autoMode = (() => { try { return localStorage.getItem(MODE) !== 'own'; } catch (_e) { return true; } })();
+  const keepMode = () => { try { localStorage.setItem(MODE, autoMode ? 'auto' : 'own'); } catch (_e) { /* works without memory too */ } };
+  /** What the user set, for the server: in "My settings" everything on the tabs, else only what was pinned. */
+  const wishes = () => (autoMode ? { manual_overrides: { ...manualOverrides, ...(getPhysicsByHand ? getPhysicsByHand() : {}) } } : { manual_overrides: window.getOwnSettings?.() || {}, own_settings: true });
   let wizardMode = false;
   try {
     wizardMode = localStorage.getItem('biotop_wizard_mode') === '1';
@@ -130,13 +147,15 @@ export function createPromptDirectorController(deps) {
     const strokes = Array.isArray(spec.strokes) ? spec.strokes.length : 0;
     return zones > 0 || strokes > 0 || Boolean(lastStateData?.stl_url);
   }
-  let refineDockPrefs = { mode: 'bottom', left: null, top: null, width: null };
+  let refineDockPrefs = { mode: window.innerWidth <= 640 ? 'min' : 'bottom', left: null, top: null, width: null };      // on a phone the open bar would cover the body
   try {
     const rawPrefs = localStorage.getItem('biotop_refine_dock_prefs');
     if (rawPrefs) refineDockPrefs = { ...refineDockPrefs, ...JSON.parse(rawPrefs) };
   } catch (_e) {}
   let manualOverrides = {};
   let currentAutoPlan = null;
+  let forces = null; // {items, extra, checked, say, prompt, mine}: the list on the card; `mine`: not built yet, so a new state does not replace it
+  let forcesOf = ''; // the project the list belongs to
   let strategyCatalog = { ...DEFAULT_STRATEGY_META };
   let seeds = [];
   let savedRecipes = [];
@@ -361,9 +380,8 @@ export function createPromptDirectorController(deps) {
 
       const st = lastStateData;
       const spec = st?.spec || window.getCurrentStudioSpec?.();
-      const sfVal = st?.fem_report?.safety_factor;
-      const matId = spec?.material || 'pla';
-      const massVal = st?.print_report?.mass_estimates_g?.[matId];
+      const checked = finalVerdict(st?.solver_meta) ? st.solver_meta.final_check.sf_p98 : null;             // only the check of the finished body gives this number
+      const mass = ownMass(st?.solver_meta, st?.print_report, Boolean(spec?.external_body));
       const coreVal = st?.solver_meta?.effective_core_mode || spec?.bionic?.internal_core_mode || '-';
       const boneIdx = st?.solver_meta?.core_efficiency?.bone_efficiency_index;
       const massSave = st?.solver_meta?.core_efficiency?.mass_saving_vs_monolith_pct;
@@ -372,11 +390,11 @@ export function createPromptDirectorController(deps) {
       const elMass = document.getElementById('wizMetMass');
       const elCore = document.getElementById('wizMetCore');
       const elBone = document.getElementById('wizMetBoneIdx');
-      if (elSf) elSf.textContent = sfVal != null ? `${Number(sfVal).toFixed(2)}×` : '-';
-      if (elMass) elMass.textContent = massVal != null ? `${Math.round(Number(massVal))} g` : '-';
+      if (elSf) { elSf.textContent = checked === null ? (en ? 'not checked' : 'nie sprawdzono') : `${factorText(checked, en)}×`; }
+      if (elMass) elMass.textContent = mass ? massText(mass.kg, en) : '-';
       if (elCore) {
-        elCore.textContent = String(coreVal);
-        elCore.title = String(coreVal);
+        elCore.textContent = window.nameOfChoice(coreVal, 'conceptualCoreSelect');
+        elCore.title = elCore.textContent;
       }
       if (elBone) {
         elBone.textContent = boneIdx != null
@@ -674,6 +692,7 @@ export function createPromptDirectorController(deps) {
       }
     }
     card.style.display = 'flex';
+    if (!opts.preserveSliders) renderForces();
 
     const weights = effective.strategy_weights || {};
     const barEl = document.getElementById('strategyFusionBar');
@@ -736,7 +755,7 @@ export function createPromptDirectorController(deps) {
         { key: 'material', lbl: en ? 'Material' : 'Materiał', val: String(p.material || 'pla').toUpperCase() },
         { key: 'bounding_box_mm', lbl: en ? 'Size' : 'Wymiary', val: dims },
         { key: 'design_scope', lbl: en ? 'Scope' : 'Tryb', val: p.design_scope === 'print_3d' ? (en ? '3D Print' : 'Druk 3D') : (en ? 'Conceptual' : 'Koncepcyjny') },
-        { key: 'construction_mode', lbl: en ? 'Form' : 'Forma', val: p.construction_mode || '-' },
+        { key: 'construction_mode', lbl: en ? 'Form' : 'Forma', val: p.construction_mode ? window.nameOfChoice(p.construction_mode, 'constructionMode') : '-' },
         { key: 'bionic_flair', lbl: en ? 'Flair' : 'Polot', val: Number(p.bionic_flair ?? 0.55).toFixed(2) },
         { key: 'target_safety_factor', lbl: 'SF', val: Number(p.target_safety_factor ?? 2.0).toFixed(1) },
       ];
@@ -778,6 +797,63 @@ export function createPromptDirectorController(deps) {
     syncOverrideInputs(effective, opts);
   }
 
+  // The list of forces: proposed, changed by the user, and after the build what was really computed.
+  const promptNow = () => document.getElementById('aiPromptInput')?.value.trim() || '';
+  const otherWords = () => Boolean(forces?.prompt && promptNow() && forces.prompt.trim() !== promptNow());
+
+  function renderForces() {
+    const box = document.getElementById('aiForcesList');
+    if (!box) return;
+    const en = isEn();
+    const note = otherWords() ? (en ? 'The description has changed: the forces will be chosen anew. A change below keeps this list.' : 'Opis się zmienił: siły zostaną dobrane od nowa. Zmiana poniżej zachowa tę listę.') : '';
+    box.innerHTML = listHtml(forces || { items: [], say: { pl: 'Kliknij „Decyzje AI”, a program zaproponuje siły, albo dodaj własną.', en: 'Click “AI Decisions” and the program proposes the forces, or add your own.' } }, en, esc, note);
+    const set = (items) => { forces = { ...(forces || {}), items, prompt: promptNow() || forces?.prompt || '', mine: true }; renderForces(); };
+    box.querySelectorAll('[data-force]').forEach((row) => {
+      const [on, value] = row.querySelectorAll('input');
+      on.addEventListener('change', () => set(changed(forces.items, row.dataset.force, { on: on.checked })));
+      value.addEventListener('change', () => { if (Number(value.value) >= 0 && value.value !== '') set(changed(forces.items, row.dataset.force, { value: Number(value.value) })); });
+    });
+    const add = () => {
+      const value = Number(document.getElementById('pfValue').value);
+      if (!(value > 0)) { document.getElementById('pfValue').focus(); return; }
+      set(added(forces?.items || [], document.getElementById('pfName').value.trim(), value, document.getElementById('pfUnit').value));
+    };
+    document.getElementById('pfAdd').addEventListener('click', add);
+    document.getElementById('pfValue').addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
+  }
+
+  /** A list from the plan or from MorfoPilot: the next "Create" uses it. */
+  function useForces(list) {
+    if (!list || !Array.isArray(list.items)) return false;
+    forces = { ...list, prompt: list.prompt || promptNow(), mine: true };
+    renderForces();
+    return true;
+  }
+
+  /** "Create" with the user's own settings and without a preview: the forces are asked for all the same. */
+  async function askForces(provider, model) {
+    if (forcesForRequest() || !promptNow() || provider === 'heuristic_bionic') return;
+    try {
+      const res = await apiFetch('/api/ai/assistant/command', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: isEn() ? 'What forces?' : 'Jakie siły?', lang: isEn() ? 'en' : 'pl', provider, model, description: promptNow() }),
+      });
+      if (res.ok) useForces((await res.json()).forces);
+    } catch (_e) { /* without a list the designer reads the description itself */ }
+  }
+
+  /** The list for a request, or null when it belongs to another description. */
+  const forcesForRequest = () => (forces?.items && !otherWords() && (forces.prompt || forces.mine) ? { items: forces.items.map(({ counted, state, ...q }) => q), say: forces.say || null, prompt: forces.prompt || promptNow() } : null);
+
+  function syncForces(data) {
+    const project = `${data.current_version_id || ''}|${data.active_project_id || ''}|${data.spec?.project_name || ''}`;
+    if (!data.forces || (forces?.mine && project === forcesOf && !data.version_entry)) return;
+    forcesOf = project;
+    const planned = data.last_auto_plan?.forces;
+    forces = { ...data.forces, say: data.forces.extra?.length ? null : planned?.say || null, prompt: planned?.prompt || '' };
+    renderForces();
+  }
+
   function buildPlanFromCurrentSpec(specOverride = null) {
     const spec = specOverride || (window.getCurrentStudioSpec ? window.getCurrentStudioSpec() : null);
     if (!spec) return null;
@@ -817,6 +893,13 @@ export function createPromptDirectorController(deps) {
     bio_patterns_mix: { pl: 'Miks strategii', en: 'Bio mix' },
     bounding_box_mm: { pl: 'Wymiary (mm)', en: 'Dimensions (mm)' },
     strategy_weights: { pl: 'Proporcje fuzji', en: 'Fusion weights' },
+    spatial_freedom: { pl: 'Wyjście poza obrys', en: 'Spatial freedom' },
+    optimizer_method: { pl: 'Metoda optymalizacji', en: 'Optimizer' },
+    optimizer_methods_mix: { pl: 'Miks metod', en: 'Optimizer mix' },
+    primary_load_mode: { pl: 'Obciążenie główne', en: 'Main load' },
+    primary_load_dir: { pl: 'Kierunek obciążenia', en: 'Load direction' },
+    nozzle_mm: { pl: 'Dysza', en: 'Nozzle' },
+    print_structure_mode: { pl: 'Struktura druku', en: 'Print structure' },
   };
 
   function formatPinnedValue(key, val) {
@@ -837,11 +920,7 @@ export function createPromptDirectorController(deps) {
     const btnClear = document.getElementById('btnClearPinnedOverrides');
     if (!strip || !txtEl) return;
     const en = isEn();
-    const spec = window.getLiveStudioSpec?.() || window.getCurrentStudioSpec?.() || {};
-    const b = spec.bionic || {};
     const pinKeys = Object.keys(manualOverrides || {}).filter(k => manualOverrides[k] !== undefined);
-    const matLabel = document.getElementById('materialSelect')?.selectedOptions?.[0]?.textContent?.trim()
-      || spec.material || 'PLA';
 
     strip.classList.toggle('is-manual', !autoMode);
     if (autoMode) {
@@ -858,13 +937,11 @@ export function createPromptDirectorController(deps) {
       }
       if (btnClear) btnClear.style.display = pinKeys.length > 0 ? 'inline-flex' : 'none';
     } else {
-      const dims = Array.isArray(spec.bounding_box_mm)
-        ? `${Math.round(spec.bounding_box_mm[0] || 0)}×${Math.round(spec.bounding_box_mm[1] || 0)}×${Math.round(spec.bounding_box_mm[2] || 0)} mm`
-        : '';
-      const pat = b.bio_pattern || 'trabecular_bone';
+      const own = window.getOwnSettings?.() || {}, mat = document.getElementById('materialSelect')?.selectedOptions?.[0]?.textContent?.split(/ [([]/)[0]?.trim() || own.material;
+      const some = own.bounding_box_mm ? `${own.bounding_box_mm.map((v) => Math.round(v)).join(' × ')} mm, ${mat}, ${en ? 'imagination' : 'fantazja'} ${Math.round((own.bionic?.bionic_flair ?? 0.55) * 100)}%` : '';
       txtEl.textContent = en
-        ? `🎛️ Uses your tabs: ${matLabel} · ${pat} · ${dims}`
-        : `🎛️ Użyje Twoich zakładek: ${matLabel} · ${pat} · ${dims}`;
+        ? `🎛️ The AI draws only the shape. All settings from the tabs stay yours${some ? `: ${some}, and the rest` : ''}`
+        : `🎛️ AI rysuje tylko kształt. Zostają wszystkie Twoje ustawienia z zakładek${some ? `: ${some} i pozostałe` : ''}`;
       if (btnClear) btnClear.style.display = 'none';
     }
   }
@@ -947,7 +1024,7 @@ export function createPromptDirectorController(deps) {
     if (autoMode) {
       runAutoGenerate();
     } else {
-      window.generateWithAI?.(false, { forceManualSettings: true });
+      window.generateWithAI?.(false);
     }
   }
 
@@ -1169,7 +1246,7 @@ export function createPromptDirectorController(deps) {
 
     const verBadge = document.getElementById('refineActiveVersionBadge');
     if (verBadge) {
-      verBadge.textContent = currentVersionId || (en ? 'active' : 'model');
+      verBadge.textContent = currentVersionId || 'model';
     }
 
     const timelineEl = document.getElementById('versionTimelineBar');
@@ -1223,13 +1300,13 @@ export function createPromptDirectorController(deps) {
       items.push(`<span class="diff-pill diff-strat">${esc(lbl)}: ${Math.round(sc.old * 100)}% → ${Math.round(sc.new * 100)}% (${sign}${Math.round(sc.delta * 100)}%)</span>`);
     }
     for (const pc of (diffObj.param_changes || []).slice(0, 8)) {
-      const oldS = Array.isArray(pc.old) ? pc.old.join(',') : String(pc.old);
-      const newS = Array.isArray(pc.new) ? pc.new.join(',') : String(pc.new);
-      items.push(`<span class="diff-pill diff-param"><strong>${esc(pc.field)}</strong>: ${esc(oldS)} → ${esc(newS)}</span>`);
+      const words = (v) => (Array.isArray(v) ? (v.some((q) => q && typeof q === 'object') ? String(v.length) : v.join(' × ')) : v === true ? (en ? 'yes' : 'tak') : v === false ? (en ? 'no' : 'nie') : v === null || v === undefined ? '-' : window.nameOfChoice ? window.nameOfChoice(v) : String(v));
+      const oldS = words(pc.old), newS = words(pc.new);
+      items.push(`<span class="diff-pill diff-param"><strong>${esc(paramLabel(pc.field, en))}</strong>: ${esc(oldS)} → ${esc(newS)}</span>`);
     }
     for (const mc of (diffObj.metric_changes || []).slice(0, 4)) {
       const sign = mc.delta >= 0 ? '+' : '';
-      items.push(`<span class="diff-pill diff-metric">${esc(mc.metric)}: ${esc(mc.old)} → ${esc(mc.new)} (${sign}${esc(mc.delta)})</span>`);
+      items.push(`<span class="diff-pill diff-metric">${esc(paramLabel(mc.metric, en))}: ${esc(mc.old)} → ${esc(mc.new)} (${sign}${esc(mc.delta)})</span>`);
     }
     box.innerHTML = `<div class="diff-header">📊 ${esc(summary)}</div><div class="diff-pills-wrap">${items.join('')}</div>`;
   }
@@ -1251,7 +1328,7 @@ export function createPromptDirectorController(deps) {
           prompt,
           provider,
           model_name,
-          manual_overrides: manualOverrides,
+          ...wishes(),
           lang: isEn() ? 'en' : 'pl',
         }),
       });
@@ -1259,6 +1336,7 @@ export function createPromptDirectorController(deps) {
       const data = await resp.json();
       if (data.strategy_catalog) strategyCatalog = { ...DEFAULT_STRATEGY_META, ...data.strategy_catalog };
       currentAutoPlan = data.auto_plan;
+      useForces(data.auto_plan.forces);
       lastAutoPlannedPrompt = prompt;
       generationStages = data.generation_stages || [];
       setStatusPill('aiDecisionsStatusPill', isEn() ? 'AI Ready' : 'AI Gotowe');
@@ -1285,6 +1363,7 @@ export function createPromptDirectorController(deps) {
     }
     const provider = getActiveProvider ? getActiveProvider() : 'heuristic_bionic';
     const model_name = getActiveModel ? getActiveModel() : null;
+    if (window.aiReady && !window.aiReady(provider)) return;
 
     generationStages = [
       { id: 'analyze_word', label_pl: 'Analiza słowa', label_en: 'Analyzing prompt', status: 'active' },
@@ -1303,8 +1382,9 @@ export function createPromptDirectorController(deps) {
           prompt,
           provider,
           model_name,
-          manual_overrides: manualOverrides,
-          auto_plan: currentAutoPlan,
+          ...wishes(),
+          priorities: window.getPriorities ? window.getPriorities() : [],
+          auto_plan: { ...(currentAutoPlan || {}), forces: forcesForRequest() },
           reference_ids: getSelectedRefIds ? getSelectedRefIds() : [],
           stop_at_stage: 4,
           lang: isEn() ? 'en' : 'pl',
@@ -1312,7 +1392,7 @@ export function createPromptDirectorController(deps) {
       });
       if (!resp.ok) {
         const errData = await resp.json().catch(() => ({}));
-        throw new Error(errData.detail || `HTTP ${resp.status}`);
+        throw new Error(errorWords(errData.detail, resp.status));
       }
       const data = await resp.json();
       if (data.auto_plan) currentAutoPlan = data.auto_plan;
@@ -1360,6 +1440,7 @@ export function createPromptDirectorController(deps) {
       return;
     }
     const model_name = getActiveModel ? getActiveModel() : null;
+    if (window.aiReady && !window.aiReady(provider)) return;
     showLoading(isEn() ? 'Applying targeted refinement...' : 'Wprowadzanie celowanej poprawki...');
     try {
       const resp = await apiFetch('/api/ai/refine_model', {
@@ -1370,20 +1451,22 @@ export function createPromptDirectorController(deps) {
           provider,
           model_name,
           base_version_id: currentVersionId,
-          manual_overrides: manualOverrides,
+          priorities: window.getPriorities ? window.getPriorities() : [],
+          ...(autoMode ? { manual_overrides: manualOverrides } : wishes()),
           stop_at_stage: 4,
           lang: isEn() ? 'en' : 'pl',
         }),
       });
       if (!resp.ok) {
         const errData = await resp.json().catch(() => ({}));
-        throw new Error(errData.detail || `HTTP ${resp.status}`);
+        throw new Error(errorWords(errData.detail, resp.status));
       }
       const data = await resp.json();
       lastDiff = data.diff || data.version_entry?.diff_from_parent || null;
       if (lastDiff) refineExpanded = true;
       if (data.generation_stages) generationStages = data.generation_stages;
       applyStateToUI(data, false);
+      if (data.ai_warning && !data.ai_fallback) window.sayToast?.(`⚠️ ${data.ai_warning}`, 'warn', 10000);
       if (inp) inp.value = '';
       const wizInp = document.getElementById('wizStep3RefineInput');
       if (wizInp) wizInp.value = '';
@@ -1489,18 +1572,21 @@ export function createPromptDirectorController(deps) {
   function wireDomEvents() {
     document.getElementById('chkAutoDirectorMode')?.addEventListener('change', (e) => {
       autoMode = Boolean(e.target.checked);
+      keepMode();
       renderModeControls();
       setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
     });
 
     document.getElementById('btnCreateModeAuto')?.addEventListener('click', () => {
       autoMode = true;
+      keepMode();
       renderModeControls();
       setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
     });
 
     document.getElementById('btnCreateModeManual')?.addEventListener('click', () => {
       autoMode = false;
+      keepMode();
       renderModeControls();
       syncFromLiveControls();
       setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
@@ -2023,6 +2109,7 @@ export function createPromptDirectorController(deps) {
           effort: 'high',
           max_iterations: 1,
           reference_ids: getSelectedRefIds ? getSelectedRefIds() : [],
+          ...(autoMode ? {} : { design_preferences: window.getDesignPreferences?.(isRef) }),
         }),
       });
       if (resp.ok) {
@@ -2095,6 +2182,7 @@ export function createPromptDirectorController(deps) {
           as_refinement: isRef,
           prompt_note: promptNote,
           strict: true,
+          ...(autoMode ? {} : { own_settings: window.getOwnSettings?.() }),
         }),
       });
       if (!resp.ok) {
@@ -2110,6 +2198,7 @@ export function createPromptDirectorController(deps) {
                 as_refinement: isRef,
                 prompt_note: promptNote,
                 strict: false,
+                ...(autoMode ? {} : { own_settings: window.getOwnSettings?.() }),
               },
               refitCamera: !isRef,
               onApplied: (d) => {
@@ -2180,6 +2269,7 @@ export function createPromptDirectorController(deps) {
     if (!data) return;
     lastStateData = data;
     if (Array.isArray(data.versions)) versions = data.versions;
+    if (!versions.length) lastDiff = null;                 // another project: the last change belongs to the previous one
     if (data.current_version_id !== undefined) currentVersionId = data.current_version_id;
     if (data.auto_plan && typeof data.auto_plan === 'object') {
       currentAutoPlan = data.auto_plan;
@@ -2189,6 +2279,7 @@ export function createPromptDirectorController(deps) {
     if (Array.isArray(data.generation_stages) && data.generation_stages.length) {
       generationStages = data.generation_stages;
     }
+    syncForces(data);
     setStatusPill('aiDecisionsStatusPill', currentAutoPlan ? 'Auto' : (isEn() ? 'Current' : 'Bieżące'));
     renderModeControls();
     renderDecisionsCard(currentAutoPlan);
@@ -2205,7 +2296,13 @@ export function createPromptDirectorController(deps) {
     renderCreateModeSummary();
   }
 
+  const PILL_WORDS = [['Bieżące', 'Current'], ['Ręczne', 'Manual'], ['AI Gotowe', 'AI Ready'], ['Tryb lokalny', 'Fallback'], ['Analizuję...', 'Analyzing...']];
+
   function refreshLanguage() {
+    const pill = document.getElementById('aiDecisionsStatusPill'), words = PILL_WORDS.find((pair) => pair.includes(pill?.textContent.trim()));
+    if (words) pill.textContent = words[isEn() ? 1 : 0];
+    const show = document.getElementById('btnShowRefinementPill');
+    if (show) show.textContent = isEn() ? '🛠️ Refinements' : '🛠️ Poprawki';
     renderModeControls();
     renderDecisionsCard(currentAutoPlan);
     renderGenerationStages(generationStages);
@@ -2215,6 +2312,7 @@ export function createPromptDirectorController(deps) {
   }
 
   wireDomEvents();
+  document.getElementById('aiPromptInput')?.addEventListener('change', renderForces);
   loadRecipesAndSeeds();
   renderModeControls();
   renderRefinementDock();
@@ -2232,6 +2330,12 @@ export function createPromptDirectorController(deps) {
     pinManualOverride,
     unpinManualOverride,
     clearPinnedOverrides,
+    useForces,
+    askForces,
+    shownForces: () => (forces?.mine ? forcesForRequest() : null),
+    getForces: () => { const list = forcesForRequest()?.items?.length ? forcesForRequest().items : null; if (forces) forces.mine = false; return list; },      // the project that comes back brings its own list
+    getManualOverrides: () => ({ ...manualOverrides }),
+    setManualOverrides: (saved) => { manualOverrides = { ...(saved || {}) }; renderPinnedChips(); renderCreateModeSummary(); },
     setAutoMode: (enabled) => { autoMode = Boolean(enabled); renderModeControls(); },
     isAutoMode: () => autoMode,
   };

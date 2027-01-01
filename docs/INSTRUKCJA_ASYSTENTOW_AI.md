@@ -1,6 +1,6 @@
 # Instrukcja Wymiany Danych z Asystentami AI — BIOTOP (`biotopo.ai_exchange.v1`)
 
-**BIOTOP (BioTop Studio)** udostępnia ustandaryzowany, dwukierunkowy mechanizm wymiany danych z zewnętrznymi asystentami i agentami AI — w szczególności z **OpenClaw**, **Antigravity IDE**, **Claude Desktop / Claude Code**, **Cursor / Windsurf**, czatami WWW (**ChatGPT**, **SuperGrok**, **Claude Web**) oraz własnymi botami i potokami automatyzacji (**n8n**, **Make**, skrypty CLI).
+**BIOTOP (BioTop Studio)** udostępnia ustandaryzowany, dwukierunkowy mechanizm wymiany danych z zewnętrznymi asystentami i agentami AI — w szczególności z **OpenClaw**, **Antigravity IDE**, **Claude Desktop / Claude Code**, **Cursor / Windsurf**, czatami WWW (**ChatGPT**, **Grok**, **Claude Web**) oraz własnymi botami i potokami automatyzacji (**n8n**, **Make**, skrypty CLI).
 
 ---
 
@@ -10,9 +10,9 @@
 2. [Integracja z OpenClaw (Skill + CLI + REST API + MCP)](#2-integracja-z-openclaw-skill--cli--rest-api--mcp)
 3. [Integracja z Antigravity IDE (MCP `biotopo-studio` i tryb Krytyka)](#3-integracja-z-antigravity-ide-mcp-biotopo-studio-i-tryb-krytyka)
 4. [Integracja z Claude Desktop / Claude Code / Cursor / Windsurf](#4-integracja-z-claude-desktop--claude-code--cursor--windsurf)
-5. [Integracja z czatami WWW (ChatGPT / SuperGrok / Claude Web)](#5-integracja-z-czatami-www-chatgpt--supergrok--claude-web)
+5. [Integracja z czatami WWW (ChatGPT / Grok / Claude Web)](#5-integracja-z-czatami-www-chatgpt--grok--claude-web)
 6. [Współdzielona skrzynka zadań AI (`workspace/ai_inbox`)](#6-współdzielona-skrzynka-zadań-ai-workspaceai_inbox)
-7. [Konwersacyjny Asystent Parametrów (`/api/ai/assistant/*` i most Grok Bot)](#7-konwersacyjny-asystent-parametrów-apiaiassistant-i-most-grok-bot)
+7. [Konwersacyjny Asystent Parametrów (`/api/ai/assistant/*`)](#7-konwersacyjny-asystent-parametrów-apiaiassistant)
 8. [Referencja endpointów AI Exchange i nagłówków bezpieczeństwa](#8-referencja-endpointów-ai-exchange-i-nagłówków-bezpieczeństwa)
 
 ---
@@ -23,7 +23,7 @@ Każdy asystent AI może połączyć się z działającym serwerem BioTop Studio
 
 1. **HTTP REST (`biotopo.ai_exchange.v1`):** ustandaryzowany pakiet JSON łączący stan projektu, pełny `BionicSpec`, metryki MES 3D i DfAM, raport walidacji, linki do plików STL/STEP/PLY/ZIP, opcjonalny rzut 4-widokowy PNG w `base64` oraz listę wgranych referencji.
 2. **Zdalny CLI (`./biotop_cli.sh exchange ...`):** przyjazny dla agentów powłokowych (takich jak **OpenClaw** czy skrypty bash) z flagą `--json`.
-3. **Serwer MCP (`stdio`):** `.venv/bin/python -m biotopo.mcp_server` (17 natywnych narzędzi wraz z obrazami PNG dla modeli multimodalnych).
+3. **Serwer MCP (`stdio`):** `.venv/bin/python -m biotopo.mcp_server` (30 natywnych narzędzi wraz z obrazami PNG dla modeli multimodalnych).
 4. **Automatyczne odkrywanie (`/llms.txt` i `/api/ai/exchange/manifest`):** punkty wejścia pozwalające agentom automatycznie poznać adresy endpointów, regułę układu współrzędnych i tryby importu.
 
 > **Zasada krytyczna układu współrzędnych:**
@@ -47,6 +47,7 @@ Backend raportuje rzeczywisty tryb wykonania każdego dostawcy AI poprzez pola:
 
 ### Nowe parametry bioniczne i audyt DfAM w Walidatorze oraz Krytyku
 - **`bionic.bionic_flair`** (`0.0..1.0`, domyślnie `0.55`): steruje rzeźbiarską ekspresją krzywych `OrganicStroke` oraz wytycznymi wyobraźni architektonicznej AI.
+- **`bionic.material_purpose`** (`0.0..1.0` albo puste): po co materiał. `0` = oszczędnie, `1` = hojnie dla wygody i wyglądu. Wysłane samo w poprawce przelicza grubości otwartego projektu; nie zmienia sił ani wymaganego zapasu. Pola `purpose_base` nie wypełniaj.
 - **`OrganicStroke.mode_hint` / `flat_top` / `surface_pressure_kpa`**: opcjonalne per-krzywa lokalne nadpisanie trybu konstrukcyjnego (`mode_hint`), idealnie płaskie połacie dachowe (`flat_top`) oraz rozłożone obciążenie powierzchniowe (`surface_pressure_kpa`) bez dodawania wystających klocków sił (`FunctionalZone.add_solid_boss=false`).
 - **`bionic.scale_model_mode` / `clip_to_bounding_box` / fenestracja**: automatyczne pogrubianie makiet z raportem skali `1:1`, przycinanie do obrysu `bounding_box_mm` oraz wycinanie świetlików w płytach (`fenestration_max_area_pct`, `fenestration_stress_threshold_mpa`).
 - **`bionic.nozzle_mm`** (`0.15..2.0`, domyślnie `0.4`) oraz **audyt ścianek 3D EDT**: zarówno pre-flight `validate_bionic_spec` (`/api/ai/validate_spec`), jak i pętla Krytyka (`/api/ai/critique`, `critic_context`) weryfikują `print_report.wall_audit` (`measured_min_wall_mm`, `min_wall_target_mm`, `thin_wall_pct`, `wall_thickness_ok`, `nozzle_mm`), a walidator dodatkowo ostrzega przed krzywymi cieńszymi niż `1.5×` rozmiar woksela.
@@ -107,14 +108,14 @@ Alternatywnie (lub równolegle) możesz podpiąć serwer **MCP (`stdio`)** z [`i
 **Antigravity IDE** komunikuje się z BIOTOP przez natywny serwer MCP (`biotopo-studio`, 20 narzędzi).
 
 ### Pierwsze połączenie (raz):
-1. Uruchom BioTop i kliknij **🤖 Połącz AI**.
-2. Kliknij **📋 Kopiuj prompt** i wklej go w czacie Antigravity. Agent dopisze serwer MCP `biotopo-studio` do swojej konfiguracji.
+1. Uruchom BioTop, otwórz **Kto tworzy** (napis „Zmień” obok nazwy AI) i przy **Antigravity** naciśnij **Podłącz**.
+2. Naciśnij **Kopiuj wiadomość** i wklej ją w czacie Antigravity. Agent dopisze serwer MCP `biotopo-studio` do swojej konfiguracji.
 3. W Antigravity odśwież listę: panel agenta → **…** → **MCP Servers** → **Manage MCP Servers**.
 
 ### Przepływ z UI BioTop Studio → Antigravity:
 1. W zakładce **✨ AI Projektant** wybierz dostawcę **Antigravity IDE MCP** (`antigravity_mcp`), opisz konstrukcję i kliknij przycisk akcji — Studio zapisze zadanie w `workspace/ai_inbox/active_task.json` i `active_task.md`.
 2. Agent w Antigravity pobiera zadanie przez `biotopo_get_pending_task()` (lub `biotopo_export_exchange_bundle()`), ogląda załączone zdjęcia/klatki wideo przez `read_file` i projektuje w pętli:
-   - `biotopo_validate_spec` → `biotopo_apply_spec(stop_at_stage=1)` / `biotopo_patch_spec` → `biotopo_run_stage(4, split_for_bed=..., split_style="bio_wave_2d", seam_clearance_mm=0.20, stress_guided=True)` → `biotopo_render_preview()` (inspekcja 4 rzutów PNG przez `read_file`).
+   - `biotopo_validate_spec` → `biotopo_apply_spec(stop_at_stage=1)` / `biotopo_patch_spec` → `biotopo_run_stage(4, split_for_bed=..., split_mode="auto", stress_guided=True)` → `biotopo_render_preview()` (inspekcja 4 rzutów PNG przez `read_file`).
 3. Na koniec agent zamyka zlecenie przez `biotopo_complete_pending_task(status="completed", notes="...")`.
 
 ### Zewnętrzne porównanie koncepcji (Galeria Wariantów A/B/C):
@@ -124,6 +125,31 @@ Zewnętrzne skrypty i agenty mogą wywołać `POST /api/variants/generate` (do 3
 Gdy jako Budowniczego wybierzesz np. `claude_cli` lub `gemini_api`, a jako **Rolę Krytyka** wskażesz **Antigravity Pro / Flash**, pętla w backendzie wyrenderuje 4 rzuty PNG i wystawi zadanie z `task_type == "critic_review"` oraz `critic_context`. Antigravity ocenia obraz i odblokowuje kolejną iterację narzędziem `biotopo_submit_critic_review(...)`.
 
 ---
+
+### Zacznij tutaj: Ty projektujesz, generator robi bryłę (v1.6)
+
+Agent dostaje to samo polecenie projektowe co AI na ekranie programu i oddaje bryłę z generatora.
+
+1. `biotopo_get_design_knowledge(task="polecenie użytkownika")`: polecenie projektowe, metoda i zasady pasujące do zadania. REST: `GET /api/ai/knowledge?task=…&prompt=1`.
+   Cele użytkownika są opcjonalne (`priorities`): `daylight`, `water_snow_runoff`, `easy_cleaning`, `simple_smooth`, `low_material`. Podawaj tylko te, które użytkownik wymienił albo zaznaczył; bez nich polecenie zostaje bez zmian.
+2. Pomyśl, którędy siły płyną do podłoża, wyprowadź z tego całą formę i napisz pełny projekt. Charakter formy wynika ze słów użytkownika. `biotopo_build_form(project={…})` oddaje obraz, uwagi i plik STL (`body_file`). REST: `POST /api/ai/exchange/import` z `spec` i `stop_at_stage: 3`.
+   Siły zapisz też słowami w `loads.forces`, np. `{"id": "F1", "label": {"pl": "Książki", "en": "Books"}, "value": 40, "unit": "kg", "direction": "down", "why": {"pl": "…", "en": "…"}, "source": "assumed", "carried_by": ["polka_load"]}`. `source`: `described` = liczba od użytkownika, `assumed` = Twoje założenie. Ten wpis sam niczego nie obciąża: siłę niesie strefa `load`, płyta z `surface_pressure_kpa`, `surface_loads` albo `snow_kpa`. Jednostki: `kg`, `kg/m2`, `N`, `kPa`. Pchnięcie z każdej strony (`direction: "any_side"`) ma `carried_by: []`, a niosą je cztery przypadki `push_x+`, `push_x-`, `push_y+`, `push_y-` z `push_n`. Przypadek `point` liczy samą siłę `P`, bez stref, płyt i śniegu. Okno i `forces` w stanie pokazują obok, co naprawdę policzono. Rzecz, która niczego nie dźwiga (wazon, rzeźba): `loads.carries_nothing: true` i bez wymyślonych sił; kontrola liczy wtedy ciężar własny i mówi o tym. Propozycję sił od AI programu daje `POST /api/ai/auto_plan` (`auto_plan.forces`).
+3. Obejrzyj obraz: całość, łączenia, detal. Nazwij 1–3 konkretne wady i popraw tylko je: `biotopo_build_form(changes={"upsert_strokes": […], "remove_strokes": […], "bionic": {…}})`. Co najmniej jedna taka runda.
+4. O wytrzymałości decyduje kontrola gotowej bryły: `biotopo_final_check`. Najpierw przychodzą naprężenia i ugięcia, potem zgrubne wyboczenie z przedziałem; resztę odda albo przerwie `biotopo_check_progress`. `buckling: "exact"` tylko wtedy, gdy jest potrzebne.
+   `loads_left_out` w wyniku to obciążenia, których nie ma w całości w żadnym przypadku, a `forces_left_out` to siły z `loads.forces` bez miejsca w projekcie. Dopóki są, werdykt jest `incomplete`. Gdy podajesz `zones` w `load_cases`, wpisz tam też obciążone płyty, `surface_loads` i `snieg`. Uwaga `load_not_computed` ma w `fix.patch` brakujące przypadki; `listed_force_not_computed` ma `fix` (na wierzchu) i `skip` (wyłącz siłę; REST: `skip: true`).
+   `forces_too_small` to siły z listy, dla których policzono wyraźnie mniej (ponad 10%), niż jest na liście, w innym kierunku, przy `any_side` nie z każdej strony, a przy `both: true` tylko w jedną stronę. Werdykt też jest wtedy `incomplete`, np. „na liście 500 kg, policzono 2 kg”. Liczy się największa siła działająca naraz: `value` × `times`, bez `dynamic_factor` większego od 1, kilka sił na jednym nośniku razem. Uwaga `listed_force_smaller` ma `fix` (ustaw siłę według listy) i `skip` (popraw listę według policzonego). Policzono więcej: nie blokuje, `forces` w stanie pokazuje obie liczby.
+   `own_weight_missing`: ciężar własny jest wyłączony (`include_self_weight: false`, `gravity_g: 0`, `self_weight: 0` w każdym przypadku), a to ponad 5% policzonych sił. Werdykt jest `incomplete`; uwaga `own_weight_not_computed` ma w `fix` jego doliczenie. Nie wyłączaj ciężaru własnego, żeby przyspieszyć albo poprawić wynik.
+   Uwagi `half_load_not_checked` i `side_push_not_checked` mówią, czego werdykt nie obejmuje. Gotowa zmiana jest w `fix.patch` (`biotopo_patch_spec`) i zachowuje dotychczasowe `load_cases`. REST: `POST /api/notices/fix` z `code`; siłę pchnięcia z `fix.ask` można zmienić polem `value` (N). Proponowane 10% ciężaru to przybliżenie, nie norma: powiedz to użytkownikowi.
+5. Oddaj `body_file` bez przeróbek. Projekt zostaje w programie i użytkownik może go dalej zmieniać.
+
+Generator robi też rzeczy dokładne: płaski wierzch (`flat_top`), płaski spód (`flat_base_cut`), otwór na śrubę (strefa `anchor` z `hole_radius`), miejsce wolne (`keep_out`), wycięcie (`cutout`) i wymiary w milimetrach. Płyta (`plate`) kończy się o pół grubości za skrajnymi punktami: deska 800 mm o grubości 18 mm ma punkty w -391 i 391.
+
+### Pomocnicze: podgląd dróg sił i kontrola obcej bryły (v1.6)
+
+- `biotopo_force_sketch(name, surfaces=[…], supports=[…], loads=[…], keep_out=[…])` albo `POST /api/sketch` pokazuje w kilkanaście sekund, którędy płyną siły. Najprostsze wejście: `{"name": "blat", "x": [-220, 220], "y": [-220, 220], "z": 500, "total_n": 600}`. Szkic zna pręty i płaskie płyty, nie zna powłok, łuków ani żeber, więc jest podpowiedzią, a nie projektem ani szkieletem. `biotopo_edit_sketch` zmienia pojedyncze ramiona, `biotopo_use_sketch` pokazuje go ponownie albo liczy zgrubnie.
+- `biotopo_check_body` sprawdza bryłę, którą użytkownik już ma: szczelność, jednostki, kawałki, a potem ta sama kontrola co dla brył z programu. „Nie wytrzyma” też jest wynikiem. Taka bryła jest dla programu gotową siatką: nie da się zmienić jej żeber ani wymiarów.
+- `biotopo_concept_start` i `biotopo_concept_step` prowadzą przez kroki z dowodami i kończą kartą koncepcji dla klienta (PL i EN). Każda liczba ma oznaczenie: policzone w BioTopie, policzone przez agenta albo szacunek. Pominięty krok wymaga powodu.
+- `biotopo_show_view` przygotowuje widok dla ludzi w oknie BioTopu: naprężenia, przekrój, sylwetkę człowieka, rozsunięte elementy.
 
 ## 4. Integracja z Claude Desktop / Claude Code / Cursor / Windsurf
 
@@ -146,7 +172,7 @@ Jeśli serwer ma włączone uwierzytelnianie (`BIOTOPO_API_KEY`), dopisz `"BIOTO
 
 ---
 
-## 5. Integracja z czatami WWW (ChatGPT / SuperGrok / Claude Web)
+## 5. Integracja z czatami WWW (ChatGPT / Grok / Claude Web)
 
 Dla modeli używanych wyłącznie w przeglądarce (bez lokalnego dostępu do terminala ani MCP):
 1. W zakładce **✨ AI Projektant** kliknij **`📋 Eksport / Import JSON (Czat Web / Ręczny)`**.
@@ -167,14 +193,13 @@ Dzięki polom `target_assistant`, `claimed_by` i `completed_by` interfejs Web UI
 
 ---
 
-## 7. Konwersacyjny Asystent Parametrów (`/api/ai/assistant/*` i most Grok Bot)
+## 7. Konwersacyjny Asystent Parametrów (`/api/ai/assistant/*`)
 
-Oprócz projektowania pełnych brył `BionicSpec`, w Web UI funkcje konwersacyjnego doboru parametrów i szybkich komend 3D skonsolidowano w **MorfoPilot AI (`Ctrl+K`)** oraz **Dyrektorze Promptów** (poprzednia osobna karta `#assistCard` została usunięta z UI). Natomiast cały interfejs API Asystenta Parametrów pozostaje aktywny dla klientów zewnętrznych i mostów:
+Oprócz projektowania pełnych brył `BionicSpec`, w Web UI funkcje konwersacyjnego doboru parametrów i szybkich komend 3D skonsolidowano w **MorfoPilot AI (`Ctrl+K`)** oraz **Dyrektorze Promptów** (poprzednia osobna karta `#assistCard` została usunięta z UI). Natomiast cały interfejs API Asystenta Parametrów pozostaje aktywny dla klientów zewnętrznych:
 
-- **`GET /api/ai/assistant/providers`** — zwraca uporządkowaną listę dostawców wraz z oznaczeniem kosztów/rozliczeń (`subscription` dla `claude_cli` i `grok_bridge`, `local` dla `ollama_local`, `paid_api` dla `gemini_api`/`claude_api`/`openai_api`, `offline` dla `heuristic_assistant`).
-- **`POST /api/ai/assistant/chat`** — wysyła historię rozmowy (`messages`), język (`"pl"` / `"en"`), wybranego dostawcę (`provider`, `model`, `effort`) oraz aktualny stan suwaków (`current_params`). Dla `grok_bridge` zleca zadanie przez most plikowy i zwraca `{"ok": true, "pending": true, "request_id": "..."}`. W razie niedostępności dostawcy automatycznie przechodzi na lokalny tryb `heuristic_assistant`.
-- **`GET /api/ai/assistant/poll/{request_id}?lang=pl|en`** — odpytuje wynik asynchronicznej tury dla `grok_bridge`.
-
+- **`GET /api/ai/assistant/providers`** — zwraca uporządkowaną listę dostawców wraz z oznaczeniem kosztów/rozliczeń (`subscription` dla `claude_cli` i `codex_cli`, `local` dla `ollama_local`, `paid_api` dla `gemini_api`/`claude_api`/`openai_api`, `offline` dla `heuristic_assistant`).
+- **`POST /api/ai/assistant/chat`** — wysyła historię rozmowy (`messages`), język (`"pl"` / `"en"`), wybranego dostawcę (`provider`, `model`, `effort`) oraz aktualny stan suwaków (`current_params`). Gdy odpowiedź ma przyjść później, zwraca `{"ok": true, "pending": true, "request_id": "..."}`. W razie niedostępności dostawcy automatycznie przechodzi na lokalny tryb `heuristic_assistant`.
+- **`GET /api/ai/assistant/poll/{request_id}?lang=pl|en`** — odpytuje o wynik tury, która zwróciła `pending`.
 
 ---
 
@@ -183,6 +208,7 @@ Oprócz projektowania pełnych brył `BionicSpec`, w Web UI funkcje konwersacyjn
 | Metoda i ścieżka | Opis |
 | :--- | :--- |
 | `GET /llms.txt` | Zwięzły opis tekstowy API i zasad dla agentów AI (zawsze otwarty bez `BIOTOPO_API_KEY`). |
+| `GET /api/ai/knowledge?task=...&lang=pl` | Wiedza projektowa do zadania: metoda „najpierw siły, potem kształt” i najwyżej 3 pasujące karty. `cards=id,id` wybiera karty, `cards=all` zwraca całość. To samo daje narzędzie MCP `biotopo_get_design_knowledge`; źródło: `biotopo/ai/design_knowledge.py`. |
 | `GET /api/ai/exchange/manifest` | Maszynowy manifest JSON (`protocol: "biotopo.ai_exchange.v1"`, endpointy, CLI, MCP, OpenClaw skill). |
 | `GET /api/ai/exchange/bundle` | Eksport pakietu wymiany. Parametry query: `include_spec`, `render_preview`, `include_preview_base64`, `include_schema_summary`, `include_references`. |
 | `POST /api/ai/exchange/import` | Import `spec`, `patch` lub `raw_text` (wyciąga JSON nawet z odpowiedzi Markdown). Obsługuje `assistant_name`, `stop_at_stage` (`1..4`), `validate_only`, `render_preview`, `include_preview_base64`, `complete_pending_task`, `task_status`, `notes`, `critic_review`. |
@@ -195,9 +221,9 @@ Oprócz projektowania pełnych brył `BionicSpec`, w Web UI funkcje konwersacyjn
 | `POST /api/ai/exchange/task` | Wysłanie zlecenia do współdzielonej skrzynki AI (`target_assistant`: `"openclaw"`, `"antigravity"`, `"any"` itd.). |
 | `GET /api/ai/exchange/task` | Odczyt aktywnego zadania (`?claim=true&assistant=openclaw` oznacza zadanie jako `in_progress`). |
 | `POST /api/ai/exchange/task/complete` | Zamknięcie zadania w skrzynce AI (z opcjonalnym `critic_review` i `assistant_name`). |
-| `GET /api/ai/assistant/providers` | Lista dostawców Konwersacyjnego Asystenta Parametrów oraz status mostu Grok Bot. |
-| `POST /api/ai/assistant/chat` | Tura konwersacyjnego doboru parametrów (synchroniczna lub asynchroniczna dla `grok_bridge`). |
-| `GET /api/ai/assistant/poll/{request_id}` | Odczyt wyniku tury asynchronicznej `grok_bridge`. |
+| `GET /api/ai/assistant/providers` | Lista dostawców Konwersacyjnego Asystenta Parametrów. |
+| `POST /api/ai/assistant/chat` | Tura konwersacyjnego doboru parametrów (odpowiedź od razu albo `pending`). |
+| `GET /api/ai/assistant/poll/{request_id}` | Odczyt wyniku tury, która zwróciła `pending`. |
 | `POST /api/variants/generate` / `GET /api/variants/latest` / `POST /api/variants/select` | Izolowane generowanie do 3 wariantów A/B/C (`workspace/outputs/variants/var_*`, rotacja do 10 paczek), podgląd metryk i wybór zwycięskiego wariantu do HD Etapu 4. |
 | `POST /api/project/clear` | Resetuje aktywny model, siatkę, pamięć podręczną MES oraz warianty w bieżącej sesji. |
 | `POST /api/ai/antigravity/launch` | Uruchamia nową konwersację Antigravity przez `ConversationService/CreateConversation` (wymaga `ANTIGRAVITY_LS_ADDRESS` i `ANTIGRAVITY_CSRF_TOKEN`). |

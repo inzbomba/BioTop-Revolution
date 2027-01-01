@@ -47,7 +47,7 @@ class BiotopoClient:
         base_url: Optional[str] = None,
         *,
         api_key: Optional[str] = None,
-        timeout: float = 900.0,  # covers server AI timeouts for strong models (see router.recommended_timeout_sec)
+        timeout: float = 1500.0,  # covers server AI timeouts for strong models (see router.recommended_timeout_sec)
         http_client: Optional[httpx.Client] = None,
     ) -> None:
         env_url = os.getenv("BIOTOPO_STUDIO_URL", "http://127.0.0.1:8080")
@@ -432,6 +432,7 @@ class BiotopoClient:
         reference_ids: Optional[Iterable[str]] = None,
         critic_provider: Optional[str] = None,
         critic_model: Optional[str] = None,
+        critic_effort: Optional[str] = None,
         architect_provider: Optional[str] = None,
         architect_model: Optional[str] = None,
         design_preferences: Optional[Dict[str, Any]] = None,
@@ -453,6 +454,8 @@ class BiotopoClient:
             body["critic_provider"] = critic_provider
         if critic_model is not None:
             body["critic_model"] = critic_model
+        if critic_effort is not None:
+            body["critic_effort"] = critic_effort
         if architect_provider is not None:
             body["architect_provider"] = architect_provider
         if architect_model is not None:

@@ -50,10 +50,10 @@ def _xml_escape(val: str) -> str:
     )
 
 
-def _format_mesh_xml(obj_id: int, name: str, mesh: trimesh.Trimesh, obj_type: str = "model") -> str:
+def _format_mesh_xml(obj_id: int, name: str, mesh: trimesh.Trimesh, obj_type: str = "model", digits: int = 4) -> str:
     verts = np.asarray(mesh.vertices, dtype=np.float64)
     faces = np.asarray(mesh.faces, dtype=np.int64)
-    v_lines = [f'          <vertex x="{v[0]:.4f}" y="{v[1]:.4f}" z="{v[2]:.4f}"/>' for v in verts]
+    v_lines = [f'          <vertex x="{v[0]:.{digits}f}" y="{v[1]:.{digits}f}" z="{v[2]:.{digits}f}"/>' for v in verts]
     t_lines = [f'          <triangle v1="{f[0]}" v2="{f[1]}" v3="{f[2]}"/>' for f in faces]
     return (
         f'    <object id="{obj_id}" name="{_xml_escape(name)}" type="{obj_type}">\n'

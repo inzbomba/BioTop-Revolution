@@ -19,6 +19,8 @@ import numpy as np
 import trimesh
 from PIL import Image, ImageDraw, ImageFont
 
+from biotopo.engine.sheet_footer import VIEWS, clean_lang, footer, word
+
 if TYPE_CHECKING:
     from biotopo.models import BionicSpec
 
@@ -1175,6 +1177,7 @@ def render_multiview_sheet(
     cull_backfaces: bool = True,
     show_stress: bool = True,
     annotate_engineering_grid: bool = False,
+    lang: str = "pl",
 ) -> Path:
     """Create a 2x2 CAD inspection sheet (Iso 3D, Front XZ, Side YZ, Top XY) with metrics footer.
 
@@ -1188,12 +1191,7 @@ def render_multiview_sheet(
     panel_w = max(160, min(4096, int(520 if panel_w is None else panel_w)))
     panel_h = max(120, min(4096, int(400 if panel_h is None else panel_h)))
 
-    views = (
-        ("Izometria 3D", 26.0, 38.0),
-        ("Przod (XZ)", 0.0, 0.0),
-        ("Bok (YZ)", 0.0, 90.0),
-        ("Gora (XY)", 90.0, 0.0),
-    )
+    views = tuple((name, el, az) for name, (el, az) in zip(VIEWS[clean_lang(lang)], ((26.0, 38.0), (0.0, 0.0), (0.0, 90.0), (90.0, 0.0))))
 
     footer_h = 56
     sheet = Image.new("RGB", (panel_w * 2, panel_h * 2 + footer_h), (11, 15, 24))
@@ -1276,12 +1274,11 @@ def render_multiview_sheet(
     font_title = _load_font(12)
     font_small = _load_font(11)
     m = meta or {}
-    ext_str = "-"
+    size_mm = None
     if mesh is not None and len(getattr(mesh, "vertices", [])) > 0:
-        ext = mesh.extents
-        ext_str = f"{ext[0]:.1f}x{ext[1]:.1f}x{ext[2]:.1f} mm"
+        size_mm = mesh.extents
     elif bounds_mm is not None:
-        ext_str = f"{bounds_mm[0]:.1f}x{bounds_mm[1]:.1f}x{bounds_mm[2]:.1f} mm"
+        size_mm = bounds_mm
 
     has_stress_legend = show_stress and _mesh_has_stress_colormap(mesh, m)
     bar_w = min(190, max(60, panel_w // 2))
@@ -1291,54 +1288,26 @@ def render_multiview_sheet(
     max_text_w = (bar_x0 - 26) if has_stress_legend else (panel_w * 2 - 28)
 
     proj_disp = project_name or "BioTopo"
-    line1_suffix = (
-        f" | Wymiary: {ext_str} | "
-        f"Trojkaty: {m.get('faces', len(mesh.faces) if mesh is not None else 0)} | "
-        f"Komponenty: {m.get('connected_components', '?')} | "
-        f"WT: {m.get('is_watertight', '?')}"
-    )
-    line1_full = f"Projekt: {proj_disp}{line1_suffix}"
+    words = footer(m, len(mesh.faces) if mesh is not None else 0, size_mm, lang)
+    line1_suffix = f" | {words['about']}"
+    head = word("project", lang)
+    line1_full = f"{head}: {proj_disp}{line1_suffix}"
     if int(draw.textbbox((0, 0), line1_full, font=font_title)[2]) > max_text_w:
-        suf_w = int(draw.textbbox((0, 0), f"Projekt: {line1_suffix}", font=font_title)[2])
+        suf_w = int(draw.textbbox((0, 0), f"{head}: {line1_suffix}", font=font_title)[2])
         if max_text_w - suf_w >= 48:
             proj_fit = _fit_text_width(draw, proj_disp, font_title, max_text_w - suf_w)
-            line1 = f"Projekt: {proj_fit}{line1_suffix}"
+            line1 = f"{head}: {proj_fit}{line1_suffix}"
         else:
             line1 = _fit_text_width(draw, line1_full, font_title, max_text_w)
     else:
         line1 = line1_full
 
-    vm_str = m.get("max_von_mises_mpa", "-")
-    kt_str = m.get("stress_concentration_kt", m.get("fem_kt_ratio", "-"))
-    gc_str = ""
-    if int(m.get("ground_contact_count") or 0) > 0:
-        gc_str = f" | Styk: {m.get('ground_contact_area_cm2', '-')} cm2 ({m.get('ground_max_pressure_mpa', '-')} MPa)"
-    sf_unreliable = bool(m.get("coarse_sf_unreliable")) and m.get("sf_source") != "final_body"
-    sf_label = (
-        "SF MES: niewiarygodny (siatka za rzadka)"
-        if sf_unreliable
-        else f"SF MES: {m.get('safety_factor', '-')}"
-    )
-    line2 = _fit_text_width(
-        draw,
-        (
-            f"{sf_label} | "
-            f"Max VM: {vm_str} MPa | "
-            f"Kt: {kt_str} | "
-            f"Obj: {m.get('volume_cm3', '-')} cm3 | "
-            f"Masa: {m.get('selected_mass_g', '-')} g{gc_str}"
-        ),
-        font_small,
-        max_text_w,
-    )
+    line2 = _fit_text_width(draw, words["strength"], font_small, max_text_w)
     draw.text((14, panel_h * 2 + 8), line1, fill=(241, 245, 249), font=font_title)
     draw.text((14, panel_h * 2 + 30), line2, fill=(148, 163, 184), font=font_small)
 
     if annotate_engineering_grid:
-        legend = (
-            f"Siatka {ann_step:g} mm | A podpora (zielone) | L obciazenie + sila (czerwone) | "
-            f"K wykluczenie/otwor (niebieskie) | HS hotspot VM (max 3, mm)"
-        )
+        legend = word("grid", lang).format(step=f"{ann_step:g}")
         draw.text((14, panel_h * 2 + 44), _fit_text_width(draw, legend, _ann_font(10), max_text_w), fill=(125, 211, 252), font=_ann_font(10))
 
     # Compact Von Mises stress colorbar legend only when mesh actually carries stress vertex colors
@@ -1358,7 +1327,7 @@ def render_multiview_sheet(
             col = tuple(int(round(c0[k] + (c1[k] - c0[k]) * local_t)) for k in range(3))
             draw.line([(bar_x0 + px, bar_y0), (bar_x0 + px, bar_y0 + bar_h)], fill=col)
         draw.rectangle([bar_x0, bar_y0, bar_x0 + bar_w, bar_y0 + bar_h], outline=(100, 116, 139), width=1)
-        draw.text((bar_x0, panel_h * 2 + 10), "VM: Niskie -> Opt. -> Wysokie", fill=(203, 213, 225), font=font_small)
+        draw.text((bar_x0, panel_h * 2 + 10), word("scale", lang), fill=(203, 213, 225), font=font_small)
 
     # D7: zlib level 9 + filter search (optimize=True) cost ~0.4 s for the 1040x856 sheet (>> the whole render);
     # level 6 is ~8x faster for a file ~10% larger, with identical pixels. BIOTOP_PNG_OPTIMIZE=1 restores the old behaviour.
@@ -1376,7 +1345,11 @@ def _build_zone_preview_mesh(z: Any) -> trimesh.Trimesh:
     hr = float(z.hole_radius)
     h = max(1.0, float(z.height))
 
-    if z.shape == "sphere":
+    if z.shape == "polygon" and len(getattr(z, "polygon_xy", None) or ()) >= 3:
+        from biotopo.engine.precision import manifold_to_trimesh, zone_to_manifold
+
+        m = manifold_to_trimesh(zone_to_manifold(z))
+    elif z.shape == "sphere":
         m = trimesh.creation.icosphere(subdivisions=2, radius=r)
         m.apply_translation([cx, cy, cz])
     elif z.shape == "ellipsoid":
@@ -1412,6 +1385,15 @@ def _build_zone_preview_mesh(z: Any) -> trimesh.Trimesh:
     rgba = np.array([col[0], col[1], col[2], 255], dtype=np.uint8)
     m.visual.face_colors = np.tile(rgba, (len(m.faces), 1))
     return m
+
+
+def _explicit(st: Any, key: str, frac: float) -> Optional[float]:
+    """Explicit `width` / `thickness` of a stroke at `frac` of its path; None when the section comes from the radius."""
+    a, b = getattr(st, f"{key}_start", None), getattr(st, f"{key}_end", None)
+    if a is None and b is None:
+        return None
+    v0, v1 = float(a if a is not None else b), float(b if b is not None else a)
+    return v0 + (v1 - v0) * frac
 
 
 def _build_stroke_preview_mesh(st: Any) -> Optional[trimesh.Trimesh]:
@@ -1460,8 +1442,11 @@ def _build_stroke_preview_mesh(st: Any) -> Optional[trimesh.Trimesh]:
             continue
         t_mid = (i + 0.5) / n_seg
         rm = max(0.6, r0 + (r1 - r0) * t_mid)
-        if kind == "plate":
-            box = trimesh.creation.box(extents=[max(1.0, rm * 2.0 * fy), max(0.8, rm * 2.0 * fz), seg_len])
+        width, thick = _explicit(st, "width", t_mid), _explicit(st, "thickness", t_mid)
+        normal = getattr(st, "plane_normal", None)
+        if kind == "plate" or width is not None or thick is not None:
+            box = trimesh.creation.box(extents=[max(1.0, width if width is not None else rm * 2.0 * fy),
+                                                max(0.8, thick if thick is not None else rm * 2.0 * fz), seg_len])
             box = box.subdivide()
             dir_v = (vec / seg_len).astype(np.float64)
             if abs(float(dir_v[2])) > 0.94:
@@ -1470,6 +1455,12 @@ def _build_stroke_preview_mesh(st: Any) -> Optional[trimesh.Trimesh]:
                 u_dir = np.cross(z_up, dir_v)
                 u_dir /= max(float(np.linalg.norm(u_dir)), 1e-6)
             v_dir = np.cross(dir_v, u_dir)
+            if normal is not None:
+                v_n = np.asarray(normal, dtype=np.float64)
+                v_n = v_n - float(v_n @ dir_v) * dir_v
+                if float(np.linalg.norm(v_n)) > 1e-4:
+                    v_dir = v_n / float(np.linalg.norm(v_n))
+                    u_dir = np.cross(v_dir, dir_v)
             rot4 = np.eye(4, dtype=np.float64)
             rot4[:3, 0] = u_dir
             rot4[:3, 1] = v_dir
@@ -1502,6 +1493,7 @@ def render_stage1_blueprint(
     out_path: Union[Path, str],
     panel_w: int = 520,
     panel_h: int = 400,
+    lang: str = "pl",
 ) -> Path:
     """Fast Stage 1 conceptual 4-view render of FunctionalZones & OrganicStrokes before 3D FEM/SDF."""
     parts: List[trimesh.Trimesh] = []
@@ -1535,7 +1527,7 @@ def render_stage1_blueprint(
     return render_multiview_sheet(
         mesh=combined,
         out_path=out_path,
-        project_name=f"{spec.project_name} [Szkic Etap 1]",
+        project_name=f"{spec.project_name} [{word('stage1', lang)}]",
         meta=meta,
         zones=spec_eff.zones,
         strokes=spec_eff.strokes,
@@ -1543,4 +1535,5 @@ def render_stage1_blueprint(
         panel_h=panel_h,
         bounds_mm=spec.bounding_box_mm,
         cull_backfaces=False,
+        lang=lang,
     )

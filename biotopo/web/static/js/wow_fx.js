@@ -647,24 +647,24 @@ export function createWowFxController({
     const geo = new THREE.ShapeGeometry(shape);
     geo.rotateX(Math.PI / 2);
     const fillMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
+      color: 0x7dd3fc,
       transparent: true,
-      opacity: 0.16,
+      opacity: 0.62,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     const edgeGeo = new THREE.EdgesGeometry(geo);
     const edgeMat = new THREE.LineBasicMaterial({
-      color: 0x38bdf8,
+      color: 0xe0f2fe,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.95,
     });
     g.add(new THREE.Mesh(geo, fillMat));
     g.add(new THREE.LineSegments(edgeGeo, edgeMat));
 
     const label = createHudLabelSprite(THREE, '1.75 m', '#38bdf8');
     label.position.set(0, 0, heightMm + Math.max(8, heightMm * 0.08));
-    label.scale.set(heightMm * 0.34, heightMm * 0.085, 1);
+    label.scale.set(heightMm * 0.62, heightMm * 0.155, 1);
     g.add(label);
     return g;
   }
@@ -794,7 +794,9 @@ export function createWowFxController({
     if (refType === 'human') {
       const humanHeightModel = 1750.0 / lastModelScale;
       obj = buildHumanSilhouette(humanHeightModel);
-      obj.position.set(lastBox.max.x + margin, _boxCenter.y, lastBox.min.z);
+      // beside the body, not somewhere behind it: a long thing gets the person in front of its nearer end
+      if (_boxSize.x > 3 * humanHeightModel) obj.position.set(lastBox.max.x - 0.16 * _boxSize.x, lastBox.min.y - 0.45 * humanHeightModel, lastBox.min.z);
+      else obj.position.set(lastBox.max.x + 0.4 * humanHeightModel, _boxCenter.y, lastBox.min.z);
     } else if (refType === 'hand') {
       const handHeightModel = 185.0 / lastModelScale;
       obj = buildHandSilhouette(handHeightModel);

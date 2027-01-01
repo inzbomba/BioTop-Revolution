@@ -3,21 +3,27 @@
 from __future__ import annotations
 import argparse
 import base64
+import functools
 import hmac
 import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import quote
 import httpx
-from mcp.server.mcpserver import Image, MCPServer
+import anyio.from_thread
+from mcp.server.mcpserver import Context, Image, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from biotopo.ai.router import ANTIGRAVITY_MODELS, EFFORT_LEVELS, SYSTEM_PROMPT
+from biotopo.ai.design_knowledge import CORE, get_cards, guess_lang, knowledge_full, knowledge_index, look_block, process_text, select_cards
+from biotopo.ai.router import ANTIGRAVITY_MODELS, EFFORT_LEVELS, PRIORITIES, SYSTEM_PROMPT, clean_priorities, priorities_text
 from biotopo.ai.validator import format_validation_feedback, validate_bionic_spec
 from biotopo.materials import MATERIALS
 from biotopo.models import BionicSpec, INTERNAL_CORE_MODES, PRESETS
+from biotopo import check_choice
+from biotopo.notices import collect_notices
 from biotopo.print3d.splitter import PRINTER_PROFILES
 
 STUDIO_URL = os.getenv("BIOTOPO_STUDIO_URL", "http://127.0.0.1:8080").rstrip("/")
@@ -38,14 +44,144 @@ mcp = MCPServer(
         "podglądem 4-rzutowym PNG, pętlą iteracyjną i eksportem CAD z poziomu Antigravity."
     ),
     instructions=(
-        "Aby projektować złożone modele 3D wysokiej jakości w BioTop Studio (http://127.0.0.1:8080):\n"
-        "1. Sprawdź `biotopo_get_pending_task` (jeśli użytkownik kliknął zlecenie w UI) oraz `biotopo_get_spec_schema` / `biotopo_list_references`.\n"
-        "2. Uwzględnij nadrzędny tryb `bionic.design_scope`: `'conceptual'` to Preludium technologii przyszłości (ZERO ograniczeń produkcji/szalunku — preferuj struktury wewnętrzne jak kość, TPMS lub pustą powłokę, a przy litym materiale jak beton/żelbet/metal ignoruj kwestię szalunku) vs `'print_3d'` (JEDYNY tryb realiów dzisiejszego druku 3D z audytem `printer_profile`, `printer_bed_mm`, `nozzle_mm` i wyborem `bionic.print_structure_mode`: `'auto'` | `'solid_slicer'` | `'bionic_infill'` | `'hollow_shell'` | `'formwork_fill'`).\n"
-        "3. Podziel pracę między role/podagenty: Architekt + Krytyk Wizualny (`pro`) planują geometrię w układzie (0,0,0)=środek i oceniają rzuty, a Budowniczy (`flash`) buduje i waliduje BionicSpec.\n"
-        "4. Zawsze najpierw uruchom `biotopo_validate_spec`, następnie `biotopo_apply_spec(stop_at_stage=1)` lub `biotopo_patch_spec`, i obejrzyj model przez `biotopo_render_preview`.\n"
-        "5. Przejdź przez etapy `biotopo_run_stage(2/3/4)`, ponownie wywołaj `biotopo_render_preview` i iteruj (`Wytwórz -> Oceń -> Popraw`), aż connected_components==1, is_watertight==true oraz sylwetka w 4 rzutach pasuje do celu."
+        "BioTop Studio (" + STUDIO_URL + ") ma generator, który rzeźbi formy z Twojego projektu, od uchwytu na śruby po dach: powłoki, żebra, pnie, gałęzie, otwory, zmienną grubość. Ty projektujesz, generator robi bryłę, program ją sprawdza. Oddajesz bryłę z generatora.\n"
+        "1. `biotopo_get_design_knowledge(task=\"polecenie użytkownika\")`: to samo polecenie projektowe, które dostaje AI na ekranie programu, i metoda. Cele, które wymienił użytkownik (np. dużo światła), podaj w `priorities`; sam ich nie dopisuj.\n"
+        "2. Opisz zadanie najpierw samymi siłami, bez nazwy rzeczy, bo nazwa podsuwa wzór z katalogu. Wyprowadź z nich całą formę, wróć do słów użytkownika, sprawdź, czy rzecz robi to, do czego służy, i napisz pełny projekt (BionicSpec: `bounding_box_mm`, `material`, `zones`, `strokes`, `bionic`, `loads`). Oddaj go do `biotopo_build_form(project=...)`: po 1–3 minutach masz obraz, uwagi i gotowy plik STL (`body_file`).\n"
+        "3. OBEJRZYJ obraz: całość, łączenia, detal. Nazwij 1–3 konkretne wady i popraw tylko je: `biotopo_build_form(changes=...)`. Co najmniej jedna taka runda; pierwsza wersja bywa niedopracowana i właśnie poprawki robią z niej dobrą formę.\n"
+        "Siły wpisz też słowami do `loads.forces`: [{id, label: {pl, en}, value, unit: 'kg'|'kg/m2'|'N'|'kPa', direction: 'down'|'up'|'side'|'any_side', why: {pl, en}, source: 'described' (liczba użytkownika) | 'assumed' (Twoje założenie), carried_by: [nazwy stref, płyt, `surface_loads` albo 'snow_kpa'/'wind_kpa']}]. Pchnięcie z każdej strony (`any_side`) niesie nie strefa, tylko cztery `load_cases`: `push_x+`, `push_x-`, `push_y+`, `push_y-` z `push_n` (N); wtedy `carried_by: []`. Kontrola porównuje wielkości: strefa o nazwie z listy, ale z mniejszą siłą, zatrzymuje werdykt „Wytrzyma”. Okno pokaże je użytkownikowi obok tego, co naprawdę policzono.\n"
+        "4. SPRAWDŹ gotową bryłę: `biotopo_final_check`. Najpierw przychodzą naprężenia i ugięcia, potem zgrubne wyboczenie; resztę odda `biotopo_check_progress`. O wytrzymałości mówi tylko ten werdykt.\n"
+        "5. ODDAJ plik `body_file` bez przeróbek. Jedna dobra forma z poprawkami wystarcza; trzy różne formy są potrzebne tylko do karty koncepcji (`biotopo_concept_start`) albo gdy użytkownik chce wybierać. Projekt zostaje w programie i użytkownik może go dalej zmieniać: wymiary, żebra, materiał, podział do druku. Bryła z własnego kodu to dla niego martwa siatka.\n"
+        "Generator robi też rzeczy dokładne, więc nie są powodem do własnego kodu: płaski wierzch (`flat_top: true`), płaski spód (`flat_base_cut: true`), otwór na śrubę (strefa `anchor` z `hole_radius`), miejsce wolne (`keep_out`), wycięcie (`cutout`), wymiary w milimetrach, druk bez podpór (`design_scope: print_3d`).\n"
+        "Prostopadłościan, belka i płyta z przyzwyczajenia to nawyk ze zwykłego CAD-a. Prosta forma jest dobra, gdy wynika z sił, z funkcji albo ze słów użytkownika. Charakteru (gładki, ażurowy, rozgałęziony) nie dodawaj od siebie.\n"
+        "W każdej odpowiedzi przeczytaj `next_step` i `notices`: program pisze tam, co dalej, czego nie zrobił tak, jak kazano, i którym liczbom nie wierzyć. Przekaż to użytkownikowi. Uwaga z `fix` ma gotową zmianę (`fix.patch`): po zgodzie użytkownika podaj ją do `biotopo_patch_spec`; liczbę opisaną w `fix.ask` (np. siła pchnięcia z boku) może wybrać sam.\n"
+        "Narzędzia pomocnicze: `biotopo_force_sketch` pokazuje drogi sił, gdy nie wiesz, którędy pójdą (pręty i płyty, to podgląd, nie projekt). `biotopo_check_body` sprawdza bryłę, którą użytkownik już ma. Schemat wszystkich pól: `biotopo_get_spec_schema`; zlecenia z ekranu: `biotopo_get_pending_task`; podział do druku: etap 4 z `split_mode=\"auto\"`; praca z kartą koncepcji dla klienta: `biotopo_concept_start`.\n"
+        "EN: YOU DESIGN, THE GENERATOR MAKES THE BODY, THE PROGRAM CHECKS IT. 1. `biotopo_get_design_knowledge(task)`. 2. Describe the task by its forces first, without the name of the thing (a name suggests a catalogue pattern), derive the whole form, check against the words of the user that it does what it is for, and write the project; `biotopo_build_form(project=...)` returns a picture, notices and the STL (`body_file`). "
+        "3. Look, name 1–3 concrete flaws, correct only those with `biotopo_build_form(changes=...)`, at least once. 4. `biotopo_final_check`. 5. Hand over `body_file` as it is. Flat tops, screw holes, free places and exact sizes are made by the generator too, so they are no reason for own code: such a body is a dead mesh to the user. "
+        "Write the forces in words to `loads.forces` too (id, label, value, unit: 'kg'|'kg/m2'|'N'|'kPa', direction, why, source: 'described' = the user's number, 'assumed' = yours, carried_by). A push from any side (`any_side`) is carried by no zone but by four `load_cases`, `push_x+`, `push_x-`, `push_y+`, `push_y-` with `push_n` (N); its `carried_by` stays []. The check compares the sizes: a zone with a smaller force than the list says stops “Holds”. One good form with corrections is enough; three different forms are only for the concept card or when the user wants to choose. The window shows the forces beside what was really computed. "
+        "`biotopo_force_sketch` is only a preview of the force paths; `biotopo_check_body` checks a body the user already has. Read `next_step` and `notices`; a notice with `fix` has a ready change (`fix.patch`) for `biotopo_patch_spec`, and the user may choose the number named in `fix.ask`."
     ),
 )
+
+_REMOTE = True                       # main() lifts it for stdio only: over HTTP the caller is not the owner of this disk
+_MAX_FILE = 150 * 1024 * 1024
+
+
+def _local_file(path: str, what: str) -> Path:
+    """File named by the agent. Over stdio the agent runs as the same user; over HTTP only BIOTOPO_FILE_ROOTS are readable."""
+    from biotopo.engine.external_body import resolve_allowed
+
+    if _REMOTE:
+        roots = [Path(p).expanduser().resolve() for p in os.getenv("BIOTOPO_FILE_ROOTS", "").split(os.pathsep) if p.strip()]
+        return resolve_allowed(path, roots)
+    p = Path(str(path)).expanduser()
+    if not p.is_file():
+        raise ValueError(f"Nie ma pliku {what}: {path} / File not found.")
+    return p.resolve()
+
+
+def _file_bytes(path: str, what: str) -> Tuple[str, bytes]:
+    p = _local_file(path, what)
+    if p.stat().st_size > _MAX_FILE:                      # refused before it fills the memory of this process
+        raise ValueError(f"Plik {what} jest większy niż 150 MB: {p.name} / The file is larger than 150 MB.")
+    return p.name, p.read_bytes()
+
+
+def _api_form(path: str, data: Dict[str, Any], files: List[Any], timeout: float, tool_name: str) -> Dict[str, Any]:
+    """POST multipart to the studio; a refused request comes back as {'error': ...} so that the agent can correct it."""
+    headers = {"X-Biotopo-Client": "antigravity_mcp", "X-Biotopo-Tool": tool_name}
+    if key := os.getenv("BIOTOPO_API_KEY", "").strip():
+        headers["X-API-Key"] = key
+    try:
+        with httpx.Client(timeout=timeout, headers=headers) as client:
+            resp = client.post(f"{STUDIO_URL}{path}", data=data, files=files or None)
+    except httpx.TimeoutException as exc:
+        raise RuntimeError(f"Przekroczono {int(timeout)} s. Podaj większe h_mm albo uprość siatkę. / Timed out: use a larger h_mm or a simpler mesh.") from exc
+    except httpx.ConnectError as exc:
+        raise RuntimeError(f"BioTop Studio nie odpowiada pod {STUDIO_URL}. Uruchom serwer. / BioTop Studio does not answer, start the server.") from exc
+    if resp.status_code in (404, 409, 413, 422):
+        try:
+            return {"error": resp.json().get("detail")}
+        except ValueError:
+            return {"error": resp.text[:2000]}
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Błąd BioTop Studio HTTP {resp.status_code}: {resp.text[:2000]}")
+    return resp.json()
+
+
+def _as_dict(value: Any, what: str) -> Dict[str, Any]:
+    """Some clients send an object argument as JSON text."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value) if value.strip() else {}
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{what}: to nie jest poprawny JSON ({exc}). / {what} is not valid JSON.") from exc
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{what}: podaj obiekt, nie {type(value).__name__}. / Give an object.")
+    return value
+
+
+_START = {
+    "pl": "Nowa rzecz: `biotopo_get_design_knowledge(task)` po polecenie projektowe, potem pełny projekt do `biotopo_build_form(project=...)`. Generator oddaje obraz i gotowy plik STL; poprawki idą przez `biotopo_build_form(changes=...)`. Płaskie wierzchy, otwory na śruby i dokładne wymiary też robi generator.",
+    "en": "A new thing: `biotopo_get_design_knowledge(task)` for the design prompt, then the whole project to `biotopo_build_form(project=...)`. The generator returns a picture and the finished STL; corrections go through `biotopo_build_form(changes=...)`. Flat tops, screw holes and exact sizes are made by the generator too.",
+}
+
+_CHECK_KEYS = ("verdict", "sf_p98", "sf_max_excl", "target_safety_factor", "deflection", "tension", "loads", "load_cases", "envelope", "supports_missed", "not_modelled", "modal", "buckling",
+               "self_weight", "hotspot_mm", "load_path_ok", "load_zones_missed", "loads_left_out", "cases_left_out", "forces_opposed", "forces_left_out", "forces_too_small", "own_weight_missing", "own_weight_left_out", "loose_parts", "loose_volume_pct", "h_mm", "elements", "elements_per_wall", "estimate", "step_times_s", "time_s", "in_file", "error", "error_en", "pending", "form", "tipping", "foundation")
+
+
+def _short_check(fc: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    return {k: fc[k] for k in _CHECK_KEYS if k in (fc or {})}
+
+
+def _follow_check(wait_s: float, ctx: Optional[Context], tool_name: str, number: Optional[int] = None, whole: bool = False) -> Dict[str, Any]:
+    """Waits for the running check at most `wait_s`, passing its progress to the client every few seconds."""
+    end = time.monotonic() + max(0.0, min(1500.0, float(wait_s)))
+    while True:
+        left = end - time.monotonic()
+        c = _api("GET", f"/api/check/progress?wait_s={max(0.0, min(4.0, left)):.1f}&id={int(number or 0)}", timeout=40.0, tool_name=tool_name)
+        if ctx is not None:
+            try:
+                anyio.from_thread.run(ctx.report_progress, float(c.get("elapsed_s") or 0.0), None, f"{c.get('pl', '')} / {c.get('en', '')}")
+            except Exception:                                        # a client that takes no progress still gets the result
+                ctx = None
+        if c["state"] not in ("running", "waiting") or time.monotonic() >= end:
+            break
+    fc = c.get("final_check") or c.get("partial")
+    out: Dict[str, Any] = {"check_status": {"done": "completed", "error": "failed"}.get(c["state"], c["state"]), "check_id": c.get("id"), "elapsed_s": c.get("elapsed_s"), "check": dict(fc or {}) if whole else _short_check(fc)}
+    if c["state"] == "gone":
+        out["next_step"] = "Program nie pamięta już tej kontroli: uruchom ją jeszcze raz. / The program no longer remembers this check: run it again."
+    if c["state"] in ("running", "waiting"):
+        out.update(now=c.get("pl"), now_en=c.get("en"), pending=c.get("pending") or ["static"],
+                   next_step="Kontrola liczy dalej. Wywołaj `biotopo_check_progress(check_id)` po resztę; `cancel: true` przerywa i zostawia gotowe naprężenia. / Still computing: call `biotopo_check_progress` for the rest.")
+        if fc:
+            out["preliminary"] = "To nie jest wynik: naprężenia i ugięcia są już policzone, ale reszta jeszcze się liczy i może zmienić ocenę. / This is not the result: stresses and deflections are computed, but the rest is still being computed and may change the verdict."
+    return out
+
+
+_register_tool = mcp.tool
+
+
+def _tool(**options: Any) -> Any:
+    """`mcp.tool` that lets the agent read why a call failed: the library shows only the text of a ToolError and hides the
+    rest behind “Error executing tool”. The function itself stays as written, for direct callers."""
+
+    def register(fn: Any) -> Any:
+        @functools.wraps(fn)
+        def run(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return fn(*args, **kwargs)
+            except (RuntimeError, ValueError, OSError) as exc:
+                raise ToolError(str(exc) or type(exc).__name__) from exc
+
+        _register_tool(**options)(run)
+        return fn
+
+    return register
+
+
+mcp.tool = _tool  # type: ignore[method-assign]
 
 
 def _api(
@@ -94,6 +230,7 @@ def _compact_state(data: Dict[str, Any], include_spec: bool = False) -> Dict[str
     sr = data.get("split_report")
     summary: Dict[str, Any] = {
         "studio_url": STUDIO_URL,
+        "new_design": _START["pl"] + " / " + _START["en"],
         "state_version": data.get("state_version"),
         "project_name": spec.get("project_name"),
         "active_stage": data.get("active_stage"),
@@ -110,11 +247,16 @@ def _compact_state(data: Dict[str, Any], include_spec: bool = False) -> Dict[str
         "construction_modes_mix": (spec.get("bionic") or {}).get("construction_modes_mix") or [],
         "spatial_freedom": (spec.get("bionic") or {}).get("spatial_freedom"),
         "bionic_flair": (spec.get("bionic") or {}).get("bionic_flair"),
+        "material_purpose": (spec.get("bionic") or {}).get("material_purpose"),
         "bio_pattern": (spec.get("bionic") or {}).get("bio_pattern"),
         "mesh_quality": (spec.get("bionic") or {}).get("mesh_quality"),
         "hollow_wall_mm": (spec.get("bionic") or {}).get("hollow_wall_mm"),
         "bed_fit": data.get("bed_fit"),
         "preview_render_path": data.get("preview_render_path"),
+        # settings carried out differently than asked, or numbers not to be trusted: read these before judging the result
+        "notices": data.get("notices") or [],
+        # the forces in plain words, as the window lists them: `counted` is what the check really had, `extra` presses too but is not on the list
+        "forces": data.get("forces"),
         "solver_meta": {
             k: sm.get(k)
             for k in (
@@ -126,9 +268,12 @@ def _compact_state(data: Dict[str, Any], include_spec: bool = False) -> Dict[str
                 "max_von_mises_mpa",
                 "allowable_stress_mpa",
                 "design_allowable_mpa",
+                "strength_checked",
                 "safety_factor",
+                "safety_factor_coarse",
                 "target_safety_factor",
                 "strength_target_met",
+                "verdict",
                 "stress_utilization_pct",
                 "stress_concentration_kt",
                 "first_eigenfreq_hz",
@@ -210,15 +355,23 @@ def _compact_state(data: Dict[str, Any], include_spec: bool = False) -> Dict[str
             "parts_count": sr.get("parts_count", sr.get("part_count")),
             "split_style": sr.get("split_style"),
             "seam_clearance_mm": sr.get("seam_clearance_mm"),
+            **({"seam_gaps": sr["seam_gaps"]} if sr.get("seam_gaps") else {}),
             "stress_guided_used": sr.get("stress_guided_used"),
             "zip_path": sr.get("zip_path"),
-            **({"assembly_manifest": sr.get("assembly_manifest")} if sr.get("assembly_manifest") else {}),
+            **({k: sr[k] for k in ("split_mode", "styles_used", "notices", "problems") if sr.get(k)}),
+            **({"seams": [{k: q.get(k) for k in ("seam", "parts", "style", "load", "why", "glue", "pins", "clearance_mm", "look", "visible_because")} for q in sr["seams"]]} if sr.get("seams") else {}),
+            **({"assembly": [{k: q.get(k) for k in ("step", "moving", "fixed", "direction", "twist", "motion", "text", "ok")} for q in sr["assembly_plan"]]} if sr.get("assembly_plan") else {}),
+            **({"plates": [{"plate": q["plate"], "parts": [p["part_id"] for p in q["parts"]], "height_mm": q["height_mm"]} for q in sr["bed_layout"]["plates"]], "not_on_any_plate": sr["bed_layout"]["not_placed"]} if sr.get("bed_layout") else {}),
+            **({"bone_core": {k: v for k, v in sr["bone_core"].items() if k not in ("parts", "section_url")}} if sr.get("bone_core") else {}),
+            **({"assembly_ready": sr["assembly_view"]["ready"], "assembly_why_not": None if sr["assembly_view"]["ready"] else sr["assembly_view"]["why"]} if sr.get("assembly_view") else {}),
+            **({"assembly_manifest": sr.get("assembly_manifest")} if sr.get("assembly_manifest") and not sr.get("seams") else {}),
             "parts": [
                 {
                     "name": p.get("name", p.get("part_name")),
                     "extents_mm": p.get("extents_mm", p.get("size_mm")),
                     "volume_cm3": p.get("volume_cm3"),
                     "is_watertight": p.get("is_watertight"),
+                    **({"bone_core": {k: p["bone_core"].get(k) for k in ("hollow", "why_not", "mass_g", "mass_full_g", "lighter_pct", "drains")}} if p.get("bone_core") else {}),
                     **({"role": p.get("role")} if p.get("role") else {}),
                     **({"assembly_step": p.get("assembly_step")} if p.get("assembly_step") is not None else {}),
                 }
@@ -254,16 +407,229 @@ def _api_bytes(
         raise RuntimeError(f"BioTop Studio nie odpowiada pod {STUDIO_URL}.") from exc
 
 
+def _as_list(value: Any, what: str) -> List[Any]:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value) if value.strip() else []
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{what}: to nie jest poprawny JSON ({exc}). / {what} is not valid JSON.") from exc
+    if value is None:
+        return []
+    return [value] if isinstance(value, dict) else list(value)
+
+
+def _sketch_brief(out: Dict[str, Any]) -> Dict[str, Any]:
+    keep = ("name", "idea", "line", "mass_kg", "plate_thickness", "weakest_euler", "sketch_deflection", "tipping", "print", "notices", "files")
+    return {"sketch_id": out["id"], "level": "sketch", "says": out["says"], "variants": [{"variant": n, **{k: v[k] for k in keep if v.get(k) is not None}, "limbs": len(v["limbs"])} for n, v in enumerate(out["variants"], 1)],
+            "left_out": out["left_out"], "load_cases": out["load_cases"], "picture_path": out["picture_path"], "picture_url": f"{STUDIO_URL}{out['picture_url']}", "time_s": out["time_s"]}
+
+
+def _edit_examples(out: Dict[str, Any], more: Any) -> Dict[str, Any]:
+    """Corrections with the real limb numbers of the first variant: to copy and change, not to look up."""
+    limbs, task = out["variants"][0]["limbs"], out["task"]
+    if not limbs:
+        return {}
+    long_ = max(limbs, key=lambda q: float(q["length"]))
+    thin = min(limbs, key=lambda q: float(q["diameter"]))
+    step = float(f"{0.12 * float(out['variants'][0]['size_mm']) / {'mm': 1.0, 'cm': 10.0, 'm': 1000.0}[task.get('units', 'mm')]:.2g}")
+    ex: Dict[str, Any] = {"tool": f"biotopo_edit_sketch(sketch_id=\"{out['id']}\", variant=1, edits=[...])",
+                          "ramie przeszkadza dloni albo rzeczy / a limb is in the way": {"op": "move", "limb": long_["limb"], "point": "middle", "by": [step, 0, 0]},
+                          "za cienkie / too thin": {"op": "thickness", "limbs": [thin["limb"]], "times": 1.4}, "niepotrzebne / not needed": {"op": "remove", "limbs": [thin["limb"]]}}
+    tops = [s for s in task.get("surfaces", []) if not s.get("rim")]
+    if tops:
+        s = tops[0]
+        ex["rzecz ma sie nie zsuwac / nothing may slide off"] = f"nowy szkic z `\"rim\"` (wysokosc rantu) w powierzchni / sketch again with a `rim` in the surface: {json.dumps({**{k: s[k] for k in ('name', 'x', 'y', 'z') if k in s}, 'rim': float(f'{0.1 * step:.2g}')}, ensure_ascii=False)}"
+        y = s["y"][1]
+        ex["porecz, haczyk, uchwyt / rail, hook, handle"] = {"op": "extra", "name": "uchwyt", "points": [[s["x"][0], y, s["z"]], [s["x"][0], y, s["z"] + step], [s["x"][1], y, s["z"] + step], [s["x"][1], y, s["z"]]], "diameter": float(f"{0.12 * step:.2g}")}
+    return ex
+
+
+@mcp.tool(annotations=_ANN_READ)
+def biotopo_get_design_knowledge(task: str = "", card_ids: Optional[List[str]] = None, lang: Optional[str] = None, priorities: Optional[List[str]] = None) -> Dict[str, Any]:
+    """KROK 1 każdego projektu: polecenie projektowe BioTop (to samo, które dostaje AI na ekranie), metoda „najpierw siły, potem kształt” i lista kart; treść karty dostaniesz przez `card_ids` (kość, rura, łuk, drzewo, powłoka, kręgi, styki, szew, ściana, pułapki, kryteria). STEP 1 of every design: the design prompt, the method and the list of cards (text by `card_ids`); lang 'pl' | 'en'.
+
+    `priorities`: cele, które wymienił użytkownik: 'daylight' | 'water_snow_runoff' | 'easy_cleaning' | 'simple_smooth' | 'low_material'. Nie dopisuj ich sam. / goals the user named; do not add any yourself.
+    `task`: opis zadania słowami użytkownika. `card_ids`: konkretne karty z listy `cards` zamiast doboru.
+    """
+    lg = "en" if str(lang or guess_lang(task)).lower().startswith("en") else "pl"
+    if card_ids:
+        try:
+            text = "\n\n".join([CORE[lg]] + [c.text(lg, own_code=True) for c in get_cards(card_ids)])
+        except KeyError as exc:
+            return {"error": str(exc.args[0]), "cards": knowledge_index(lg)}
+    else:
+        text = CORE[lg]                                                # no card is pushed: one picked by a word would favour one form
+    return {"lang": lg, "start_here": _START[lg], "priorities": clean_priorities(priorities), "goals": priorities_text(priorities, lg).strip(), "knowledge": text, "look": look_block(lg), "design_prompt": SYSTEM_PROMPT, "design_prompt_note": "To samo polecenie dostaje AI na ekranie programu. Projekt według niego oddaj do `biotopo_build_form(project=...)`. / The AI on the screen gets the same prompt; hand your project over to `biotopo_build_form(project=...)`.", "procedure": process_text(lg), "matching_cards": [c.id for c in select_cards(task)], "cards": knowledge_index(lg)}
+
+
+def _built(data: Dict[str, Any], pre: Dict[str, Any]) -> List[Any]:
+    """Picture of the grown body, its file and what to look at: the same answer for a new project and for a correction."""
+    state = _compact_state(data)
+    sm = data.get("solver_meta") or {}
+    fc = sm.get("final_check")
+    out: Dict[str, Any] = {
+        "built_by": "generator BioTop", "body_mm": "STL w mm, układ projektu / STL in mm", "body_file": sm.get("stl_path"), "project_name": state.get("project_name"), "description": (data.get("spec") or {}).get("description"), "active_stage": state.get("active_stage"), "bounding_box_mm": state.get("bounding_box_mm"),
+        "body": {k: sm.get(k) for k in ("connected_components", "voxel_size_mm", "self_weight_mass_kg", "measured_min_wall_mm", "safety_factor", "target_safety_factor") if sm.get(k) is not None},
+        "check": _short_check(fc) if isinstance(fc, dict) else {k: v for k, v in check_choice.not_checked_notice().items() if k in ("pl", "en", "call")}, "validation_warnings": pre.get("warnings"),
+        "notices": collect_notices(pre, {"notices": state["notices"]}), "look": look_block("pl"), "look_en": look_block("en"),
+        "next_step": "Obejrzyj obraz i nazwij 1–3 konkretne wady: poszarpany brzeg, dziura w cienkiej płycie, luźna część, kanciaste łączenie. Popraw tylko je: `biotopo_build_form(changes={\"upsert_strokes\": [...], \"remove_strokes\": [...], \"bionic\": {...}})`, a dobre zostaw. Potem `biotopo_final_check` i oddaj plik `body_file` bez przeróbek. "
+                     "/ Look, name 1–3 concrete flaws, correct only those with `changes`, keep the good. Then `biotopo_final_check`, and hand over `body_file` as it is.",
+    }
+    if not sm.get("stl_path") or int(state.get("active_stage") or 0) < 3:
+        out["next_step"] = "Bryła jeszcze nie powstała: popraw błędy z `notices` i `validation_warnings` i wywołaj jeszcze raz. / There is no body yet: correct the errors and call again."
+        return [json.dumps(out, ensure_ascii=False)]
+    picture = [q for q in biotopo_render_preview(include_zones=False, annotate_engineering_grid=False) if isinstance(q, Image)]
+    return [*picture, json.dumps(out, ensure_ascii=False)]
+
+
+@mcp.tool(annotations=_ANN_MUTATE, structured_output=False)
+def biotopo_build_form(project: Optional[Dict[str, Any] | str] = None, changes: Optional[Dict[str, Any] | str] = None) -> List[Any]:
+    """KROK 2, główna droga: generator robi z Twojego projektu gotową bryłę. Oddaje obraz, uwagi i plik STL (`body_file`). Trwa zwykle 1–3 minuty. STEP 2, the main way: the generator makes the body from your project.
+
+    project: pełny BionicSpec. Środek układu (0, 0, 0) leży w środku `bounding_box_mm`, z w górę, jednostki mm. Najczęstsze pola:
+      project_name, description, bounding_box_mm [x, y, z], material, loads {snow_kpa, wind_kpa, model_scale, ...}, bionic {archetype, bio_pattern, construction_mode, organic_blend_radius, mesh_quality, flat_base_cut, design_scope, material_purpose (0 = oszczędnie, 1 = hojnie dla wygody i wyglądu; puste = jak zwykle)}
+      strokes: krzywe, z których rośnie forma [{name, kind, points [[x, y, z], ...], radius_start, radius_end, flatten_y, flatten_z}]:
+        kind 'plate' = powłoka, liść, półka, siedzisko (szerokość = 2·radius·flatten_y, grubość = 2·radius·flatten_z albo width_start/end i thickness_start/end; płaski wierzch: flat_top; punkty po łuku dają powłokę); 'spine' = żebro, pień, gałąź (inny promień na początku i końcu = zbieżność);
+        'ring' = pierścień; 'cutout' = otwór, `applies_to` wskazuje, co wycina; 'wall' = ściana z otworami (`wall_data`)
+      zones: [{name, role 'anchor' | 'ground_contact' | 'load' | 'keep_out' | 'solid_body', shape 'cylinder' | 'box' | 'sphere' | ..., center, radius, height, axis, hole_radius (otwór na śrubę), force_vector [x, y, z] w N}]
+    changes: poprawka projektu, który jest w programie: {"upsert_strokes": [...], "remove_strokes": ["nazwa"], "upsert_zones": [...], "remove_zones": [...], "bionic": {...}}. Reszta zostaje bez zmian. / a correction of the open project.
+    Pełny schemat pól: `biotopo_get_spec_schema`.
+    """
+    new, patch = _as_dict(project, "project"), _as_dict(changes, "changes")
+    if bool(new) == bool(patch):
+        raise ValueError("Podaj `project` (nowy projekt) albo `changes` (poprawka), nie oba naraz. / Give `project` or `changes`, not both.")
+    label = "Projekt agenta (MCP)"
+    if new:
+        try:
+            spec = BionicSpec.model_validate(new)
+        except ValueError as exc:                                      # pydantic: which field and why, so the agent can put it right
+            return [json.dumps({"error": str(exc)[:3000], "next_step": "Popraw wskazane pola i wywołaj jeszcze raz; schemat: `biotopo_get_spec_schema`. / Correct these fields and call again."}, ensure_ascii=False)]
+        pre = validate_bionic_spec(spec)
+        if not pre.get("ok", True):
+            return [json.dumps({"error": pre["errors"], "warnings": pre["warnings"], "next_step": "Popraw błędy projektu i wywołaj jeszcze raz. / Correct the errors of the project and call again."}, ensure_ascii=False)]
+        data = _api("POST", "/api/import_subscription_json", payload={"json_text": spec.model_dump_json(), "stop_at_stage": 3, "provider_label": label, "strict": True}, timeout=1800.0, tool_name="biotopo_build_form")
+    else:
+        data = _api("POST", "/api/ai/patch_spec", payload={"patch": patch, "stop_at_stage": 3, "provider_label": label}, timeout=1800.0, tool_name="biotopo_build_form")
+        pre = validate_bionic_spec(BionicSpec.model_validate(data["spec"])) if isinstance(data.get("spec"), dict) else {}
+    return _built(data, pre)
+
+
+@mcp.tool(annotations=_ANN_MUTATE, structured_output=False)
+def biotopo_force_sketch(
+    name: str,
+    surfaces: Optional[List[Dict[str, Any]] | Dict[str, Any] | str] = None,
+    supports: Optional[List[Dict[str, Any]] | Dict[str, Any] | str] = None,
+    loads: Optional[List[Dict[str, Any]] | Dict[str, Any] | str] = None,
+    keep_out: Optional[List[Dict[str, Any]] | Dict[str, Any] | str] = None,
+    material: str = "gl24h",
+    units: str = "mm",
+    more: Optional[Dict[str, Any] | str] = None,
+) -> List[Any]:
+    """Narzędzie pomocnicze: podgląd dróg sił. Pokazuje w kilkanaście sekund, którędy siły płyną od obciążeń do podpór (pręty i płaskie płyty). To podpowiedź, gdzie poprowadzić żebra i pnie, a nie projekt ani szkielet: formę projektujesz sam dla `biotopo_build_form`. A helper: preview of the force paths, a hint where ribs and stems should run; the form itself goes to `biotopo_build_form`.
+
+    Podajesz tylko, co trzeba utrzymać i gdzie wolno się oprzeć; kształtu nie rysujesz. Z w górę, podłoga z = 0. Najprostsze wejście:
+      surfaces=[{"name": "blat", "x": [-220, 220], "y": [-220, 220], "z": 500, "total_n": 600}]  (bez supports rzecz stoi na podłodze pod powierzchnią)
+    surfaces: powierzchnie użytkowe, ich wierzch zostaje dokładnie tam: [{name, kind 'shelf'|'seat'|'table'|'roof'|'deck', x [od,do], y [od,do], z, kpa albo total_n, thickness, rise (wyniesienie dachu), rim (rant, który trzyma doniczkę lub narzędzie), rounding 0..1}].
+    supports: [{name, box [[x0,x1],[y0,y1],[z0,z1]] (płaski) albo at+radius, kind 'fixed' (przykręcone, fundament)|'stands' (tylko stoi), on 'floor'|'wall_x-'|'wall_x+'|'wall_y-'|'wall_y+'|'ceiling',
+      screws [{at [x,y,z], d}] = gniazdo, otwór i dojście śrubokręta}].
+    loads: siły skupione [{name, at [x,y,z], force_n [x,y,z], either_way true = działa w obie strony}]. keep_out: miejsca wolne [{name, box}] albo [{name, at, radius, height, axis}] (`at` = środek, także wysokości; miejsce na rzecz stojącą na półce zaczyna się na wierzchu półki).
+    more: wind_n, sideways (parcie z boku, domyślnie 0,1), space (gdzie forma może sięgać), target_safety_factor, min_thickness, printable true = druk 3D bez podpór (ramiona strome do stołu, płaski tył albo wierzch na stole), variants 1–4, principles ['tree','arch','bone','gesture','tendons'].
+    Program sam sprawdza obciążenie na połowie i z każdego boku. Szkic nie zna powłok, łuków z płyty ani żeber: równowaga, zginanie ramy i wzór Eulera dla pojedynczych prętów; bez werdyktu o wytrzymałości.
+    """
+    task = {"name": name, "material": material, "units": units, **{k: v for k, v in (("surfaces", _as_list(surfaces, "surfaces")), ("supports", _as_list(supports, "supports")), ("loads", _as_list(loads, "loads")), ("keep_out", _as_list(keep_out, "keep_out"))) if v},
+            **_as_dict(more, "more")}
+    try:
+        out = _api("POST", "/api/sketch", payload={"task": task}, timeout=300.0, tool_name="biotopo_force_sketch")
+    except RuntimeError as exc:
+        if "HTTP 422" not in str(exc):
+            raise
+        return [json.dumps({"error": str(exc).split("HTTP 422: ", 1)[-1], "next_step": "Popraw wskazane pole i wywołaj jeszcze raz. / Correct the named field and call again.",
+                            "example": _api("GET", "/api/sketch/schema", timeout=15.0, tool_name="biotopo_force_sketch")["example"]}, ensure_ascii=False)]
+    brief = _sketch_brief(out)
+    brief["shown"] = out.get("shown")
+    brief["edits_ready_to_use"] = _edit_examples(out, more)
+    brief["next_step"] = ("Zobacz, którędy płyną siły i gdzie się zbierają. Potem zaprojektuj własną, pełną formę i oddaj ją do `biotopo_build_form(project=...)`. Nie przepisuj prętów szkicu jako projektu: szkic nie zna powłok, łuków ani żeber. Chcesz zobaczyć, jak siły popłyną po zmianie ramienia? `biotopo_edit_sketch`, przykłady w `edits_ready_to_use`. "
+                          "/ See where the forces run and gather. Then design your own whole form along those paths and give it to `biotopo_build_form(project=...)`. Do not copy the bars of the sketch: it knows no shells, arches or ribs. To see how the forces run when a limb changes: `biotopo_edit_sketch`, examples in `edits_ready_to_use`.")
+    return [Image(data=_api_bytes(out["picture_url"], tool_name="biotopo_force_sketch"), format="png"), json.dumps(brief, ensure_ascii=False)]
+
+
+@mcp.tool(annotations=_ANN_MUTATE, structured_output=False)
+def biotopo_use_sketch(sketch_id: str, variant: int = 1, how: str = "look", changes: Optional[Dict[str, Any] | str] = None, check: Optional[Dict[str, Any] | str] = None, wait_s: float = 45.0, ctx: Optional[Context] = None) -> List[Any]:
+    """Narzędzie pomocnicze do podglądu dróg sił: obejrzyj szkic jeszcze raz albo policz go zgrubnie. Projekt do oddania idzie przez `biotopo_build_form`. A helper for the preview of the force paths; the design itself goes through `biotopo_build_form`.
+
+    how 'look': obraz szkicu jeszcze raz.
+    how 'check': bryła robocza ze szkicu i jej kontrola (naprężenia, ugięcia, zgrubne wyboczenie, przewrócenie), do porównania z Twoim projektem. `check` jak w `biotopo_check_body`.
+    how 'grow': tylko gdy użytkownik chce właśnie formy ze szkicu: generator robi bryłę z samych prętów i płyt szkicu; `changes` to zmiany projektu. / Only when the user wants the sketch itself as the form.
+    """
+    if how == "look":
+        out = _api("GET", f"/api/sketch/{quote(sketch_id, safe='')}", timeout=30.0, tool_name="biotopo_use_sketch")
+        return [Image(data=_api_bytes(out["picture_url"], tool_name="biotopo_use_sketch"), format="png"), json.dumps(_sketch_brief(out), ensure_ascii=False)]
+    if how == "check":
+        res = _api("POST", f"/api/sketch/{quote(sketch_id, safe='')}/use", payload={"variant": int(variant), "how": "body", "check": {"background": not _as_dict(check, "check").get("estimate_only"), **_as_dict(check, "check")}}, timeout=1800.0, tool_name="biotopo_use_sketch")
+        out = {"shown": res["shown"], "estimate": res.get("estimate"), "body": {k: res["body"][k] for k in ("size_mm", "volume_mm3", "closed", "pieces")}, "notices": res["notices"]}
+        out["hand_over"] = {"pl": "To bryła podglądu dróg sił, z samych prętów i płyt (plik `shown.body`), a nie gotowy projekt. Do oddania zaprojektuj formę i zbuduj ją przez `biotopo_build_form`; liczby stąd służą do porównania.", "en": "This is a body of the preview, made of bars and plates only (file `shown.body`), not a finished design. Design the form and build it with `biotopo_build_form` to hand it over; these numbers are for comparison."}
+        out["check_status"] = res["check_status"]
+        if res["check_status"] == "running":
+            out.update(_follow_check(wait_s, ctx, "biotopo_use_sketch", res.get("check_id")))
+        elif res.get("final_check"):
+            out["check"] = _short_check(res["final_check"])
+        if out["check_status"] == "completed":
+            out.setdefault("next_step", "Wytrzymuje z dużym zapasem? Odchudź. Nie wytrzymuje? Pogrub najsłabsze miejsce albo weź inny wariant. / Slim it down or strengthen the weakest spot.")
+        return [json.dumps(out, ensure_ascii=False)]
+    if how != "grow":
+        raise ValueError("how: 'look', 'check' albo 'grow'.")
+    res = _api("POST", f"/api/sketch/{quote(sketch_id, safe='')}/use", payload={"variant": int(variant), "how": "grow", "changes": _as_dict(changes, "changes")}, timeout=1200.0, tool_name="biotopo_use_sketch")
+    state = _api("GET", "/api/state", timeout=30.0, tool_name="biotopo_use_sketch")
+    text = {"grown": True, "status": res.get("status"), "state": _compact_state(state), "look": look_block("pl"), "look_en": look_block("en"),
+            "next_step": "Obejrzyj obraz: nazwij 1–3 konkretne wady i popraw tylko je. Wada w układzie ramion: `biotopo_edit_sketch` na szkicu i jeszcze raz `biotopo_use_sketch`; w wykończeniu: `biotopo_patch_spec`, potem `biotopo_run_stage(3)`. Brakuje poręczy, oparcia, haczyka? Dodaj je w `biotopo_edit_sketch` (op: extra) albo jako krzywe do tej samej bryły (`upsert_strokes`: `spine` albo `ring`, w tych samych współrzędnych), "
+                         "zamiast budować wszystko od nowa: wyrosną z formy z łagodnym przejściem. Na końcu `biotopo_final_check`. / Look, name 1–3 flaws, correct only those. A rail, a back or a hook is missing? Add it as strokes to this body (`upsert_strokes`) instead of rebuilding everything: it grows out of the form. Then check."}
+    picture = [q for q in biotopo_render_preview(include_zones=False, annotate_engineering_grid=False) if isinstance(q, Image)]
+    return [*picture, json.dumps(text, ensure_ascii=False)]
+
+
+@mcp.tool(annotations=_ANN_MUTATE, structured_output=False)
+def biotopo_edit_sketch(sketch_id: str, edits: List[Dict[str, Any]] | Dict[str, Any] | str, variant: int = 1) -> List[Any]:
+    """Narzędzie pomocnicze: zmień podgląd dróg sił i zobacz, jak siły popłyną wtedy. Liczy się w kilka sekund. A helper: change the preview of the force paths and see how the forces run then.
+
+    Numery ramion są na obrazie. `edits` to lista, wykonywana po kolei (jednostki zadania):
+      {"op": "remove", "limbs": [5]}                                    usuń ramię
+      {"op": "thickness", "limbs": [2, 3], "times": 1.3}                 pogrub (poniżej 1: odchudź, ale nie bardziej, niż pozwalają siły)
+      {"op": "straight", "limbs": [4]}                                  wyprostuj
+      {"op": "move", "limb": 4, "point": "middle", "by": [0, 0, -40]}     przesuń środek, początek ("from") albo koniec ("to"); zamiast by może być to: [x, y, z]
+      {"op": "add", "points": [[0, 0, 300], [0, 120, 0]]}                nowe ramię, które niesie; końce łączą się z najbliższym ramieniem, płytą albo podporą
+      {"op": "extra", "name": "poręcz", "points": [[...], [...]], "diameter": 40, "closed": false, "corners": false}
+                                                                       poręcz, słupek, rant, haczyk, uchwyt: wyrasta z formy, ale szkic nie liczy na nim sił
+    Podaj tylko to, co zmieniasz. Wynik to nowy szkic (nowe sketch_id, wariant 1, nowe numery ramion), poprawiasz dalej albo idziesz do `biotopo_use_sketch`.
+    """
+    try:
+        out = _api("POST", f"/api/sketch/{quote(sketch_id, safe='')}/edit", payload={"variant": int(variant), "edits": _as_list(edits, "edits")}, timeout=300.0, tool_name="biotopo_edit_sketch")
+    except RuntimeError as exc:
+        if "HTTP 422" not in str(exc):
+            raise
+        return [json.dumps({"error": str(exc).split("HTTP 422: ", 1)[-1], "next_step": "Popraw wskazaną zmianę; szkic sprzed zmian dalej istnieje. / Correct the named change; the sketch before it still exists."}, ensure_ascii=False)]
+    brief = _sketch_brief(out)
+    brief["limb_list"] = [{k: v[k] for k in ("limb", "from", "to", "works", "diameter")} for v in out["variants"][0]["limbs"]]
+    brief["shown"] = out.get("shown")
+    brief["next_step"] = "Drogi sił policzone od nowa. Formę zaprojektuj wzdłuż nich sam i oddaj do `biotopo_build_form(project=...)`. / The force paths are solved again. Design the form along them yourself and give it to `biotopo_build_form(project=...)`."
+    return [Image(data=_api_bytes(out["picture_url"], tool_name="biotopo_edit_sketch"), format="png"), json.dumps(brief, ensure_ascii=False)]
+
+
 @mcp.tool(annotations=_ANN_READ)
 def biotopo_get_spec_schema() -> Dict[str, Any]:
-    """Zwraca schemat BionicSpec (w tym bionic.design_scope i bionic.print_structure_mode), reguły projektowe, kształty, listę materiałów i stan skrzynki zadań."""
+    """Zwraca schemat BionicSpec, reguły projektowe, kształty, listę materiałów i stan skrzynki zadań. Projekt według niego oddaj do `biotopo_build_form`.
+
+    Generator robi też rzeczy użytkowe: płaską półkę (`plate` z `flat_top`), gniazda śrub (strefa `anchor` z `hole_radius`), płaski spód (`flat_base_cut`), wycięcia (`cutout`, `keep_out`) i druk (`design_scope: print_3d`).
+    """
     pending = None
     try:
         pending = _api("GET", "/api/ai/pending_task", timeout=10.0, tool_name="biotopo_get_spec_schema")
     except Exception:
         pending = None
     return {
+        "start_here": _START,
         "design_guidelines": SYSTEM_PROMPT,
+        "design_method": CORE["pl"],
+        "design_knowledge_cards": {"tool": "biotopo_get_design_knowledge", "ids": [c["id"] for c in knowledge_index()]},
         "schema": BionicSpec.model_json_schema(),
         "materials": {
             k: {
@@ -278,7 +644,7 @@ def biotopo_get_spec_schema() -> Dict[str, Any]:
         "presets": {k: v.project_name for k, v in PRESETS.items()},
         "printer_presets": PRINTER_PROFILES,
         "zone_roles": ["anchor", "ground_contact", "load", "keep_out", "solid_body", "room_cavity", "opening"],
-        "zone_shapes": ["cylinder", "sphere", "box", "dome", "ellipsoid"],
+        "zone_shapes": ["cylinder", "sphere", "box", "dome", "ellipsoid", "polygon"],
         "stroke_kinds": ["spine", "plate", "ring", "cutout"],
         "construction_mode_options": [
             "solid_shell",
@@ -296,6 +662,7 @@ def biotopo_get_spec_schema() -> Dict[str, Any]:
         ],
         "spatial_freedom_range": [0.0, 1.0],
         "bionic_flair_range": [0.0, 1.0],
+        "material_purpose_range": [0.0, 1.0],
         "bio_pattern_options": [
             "solid",
             "plant_venation",
@@ -315,7 +682,7 @@ def biotopo_get_spec_schema() -> Dict[str, Any]:
             "auto_supreme",
             "hybrid_mix",
         ],
-        "optimizer_method_options": ["simp", "stress_constrained", "bone_remodeling", "sko_tree", "auto_supreme", "hybrid_mix"],
+        "optimizer_method_options": ["simp", "stress_constrained", "bone_remodeling", "sko_tree", "auto_supreme", "hybrid_mix", "force_form"],
         "primary_load_mode_options": ["auto", "custom"],
         "design_scope_options": ["conceptual", "print_3d"],
         "print_structure_mode_options": ["auto", "solid_slicer", "bionic_infill", "hollow_shell", "formwork_fill"],
@@ -417,8 +784,13 @@ def biotopo_submit_critic_review(
     strengths: Optional[List[str]] = None,
     concrete_fix_instructions: Optional[List[str] | str] = None,
     notes: str = "",
+    fixes: Optional[List[Dict[str, Any]]] = None,
+    redraw: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Zapisuje ustrukturyzowaną ocenę Krytyka Antigravity i odblokowuje oczekującą iterację Budowniczego (np. Claude)."""
+    """Zapisuje ustrukturyzowaną ocenę Krytyka Antigravity i odblokowuje oczekującą iterację Budowniczego (np. Claude).
+
+    `fixes`: do 8 poprawek nazwanych części, które program wykona sam w sekundy, np. {"do":"slim","part":"kil","percent":30,"why":"…"}; `do`: slim, thicken, ends, move, remove, add, plate, opening, soften, undo.
+    `redraw`: tylko gdy pomysł jest zły: jaką sylwetkę narysować od nowa."""
     if isinstance(concrete_fix_instructions, list):
         fixes_str = "\n".join(str(x).strip() for x in concrete_fix_instructions if str(x).strip())
     else:
@@ -429,6 +801,8 @@ def biotopo_submit_critic_review(
         "defects": list(defects or []),
         "strengths": list(strengths or []),
         "concrete_fix_instructions": fixes_str,
+        **({"fixes": list(fixes)} if fixes is not None else {}),
+        **({"redraw": redraw} if redraw else {}),
     }
     return _api(
         "POST",
@@ -480,12 +854,19 @@ def biotopo_final_check(
     final_check_solver: Optional[str] = None,
     final_check_threads: Optional[Any] = None,
     precast_joints: Optional[Dict[str, Any]] = None,
+    buckling: Optional[str] = None,
+    modal: Optional[Any] = None,
+    step_limit_s: Optional[float] = None,
+    wait_s: float = 45.0,
+    ctx: Optional[Context] = None,
 ) -> Dict[str, Any]:
     """Sprawdź gotową bryłę: MES na wokselach gotowej siatki (z wnętrzem), warunki brzegowe ze stref spec.
 
     Zwraca `final_check` (sf_p98 — ta sama miara co SF z optymalizacji, sf_max_excl — najsłabsze miejsce poza strefami
     podpór i sił, hotspot_mm, load_path_ok, loose_parts). Używaj przed oddaniem projektu: SF z optymalizacji bywa
     zawyżony na cienkich prętach i nie uwzględnia struktury wewnętrznej.
+    buckling: 'concept' (zgrubnie, z przedziałem) | 'exact' (na siatce naprężeń, trwa dłużej) | 'off'. Najpierw gotowe są naprężenia; po `wait_s`
+    narzędzie oddaje to, co jest, a resztę odda `biotopo_check_progress`. Stresses come first; the rest follows with `biotopo_check_progress`.
     """
     payload: Dict[str, Any] = {}
     if h_mm is not None:
@@ -520,7 +901,219 @@ def biotopo_final_check(
         payload["final_check_threads"] = final_check_threads
     if precast_joints is not None:
         payload["precast_joints"] = dict(precast_joints)
-    return _api("POST", "/api/final_check", payload=payload, timeout=600.0, tool_name="biotopo_final_check")
+    if buckling is not None:
+        payload["buckling"] = str(buckling)
+    if modal is not None:
+        payload["modal"] = modal
+    if step_limit_s is not None:
+        payload["step_limit_s"] = float(step_limit_s)
+    if coating is not None or export_deformation_field:                 # fields travel only with the answer itself
+        return _api("POST", "/api/final_check", payload=payload, timeout=1800.0, tool_name="biotopo_final_check")
+    started = _api("POST", "/api/final_check", payload={**payload, "background": True}, timeout=600.0, tool_name="biotopo_final_check")
+    if started.get("status") != "started":
+        return started
+    res = _follow_check(wait_s, ctx, "biotopo_final_check", started.get("id"), whole=True)
+    return {"status": {"completed": "ok", "failed": "error"}.get(res["check_status"], res["check_status"]), **{k: v for k, v in res.items() if k != "check"}, "final_check": res["check"], "estimate": started.get("estimate")}
+
+
+@mcp.tool(annotations=_ANN_ANALYZE)
+def biotopo_check_progress(check_id: Optional[int] = None, wait_s: float = 30.0, cancel: bool = False, ctx: Optional[Context] = None) -> Dict[str, Any]:
+    """Postęp kontroli bryły: co program teraz liczy, ile to trwa i co już jest gotowe. Progress of the running check.
+
+    Czeka najwyżej `wait_s`. Naprężenia i ugięcia pojawiają się w `check` pierwsze, wyboczenie i drgania później. cancel=true przerywa tę kontrolę; gotowe liczby zostają. check_id: numer z odpowiedzi, która ją zaczęła (bez niego: ostatnia).
+    """
+    if cancel:
+        _api("POST", f"/api/check/cancel?id={int(check_id or 0)}", timeout=15.0, tool_name="biotopo_check_progress")
+    res = _follow_check(wait_s, ctx, "biotopo_check_progress", check_id, whole=True)
+    whole = res["check"]
+    res["check"] = _short_check(whole)
+    if res["check_status"] not in ("running", "waiting", "gone"):       # with the result come its notices, as in every other answer
+        res["notices"] = collect_notices(whole)
+    return res
+
+
+@mcp.tool(annotations=_ANN_MUTATE)
+def biotopo_strengthen(
+    max_rounds: int = 5,
+    keep: Optional[List[str]] = None,
+    wait_s: float = 45.0,
+    follow: bool = False,
+    cancel: bool = False,
+    ctx: Optional[Context] = None,
+) -> Dict[str, Any]:
+    """Program sam poprawia najsłabsze miejsca bryły w rundach: pogrubia je, odchudza części z dużym nadmiarem i liczy znowu. Rounds that strengthen the weakest places of the current body.
+
+    Dla projektów z prętami i płytami. Zostaje najlepsza bryła, nigdy gorsza od początkowej; siły, układy obciążeń i wymagany zapas się nie zmieniają. Każda runda to budowa i pełna kontrola, więc całość trwa minuty.
+    keep: części, których nie wolno ruszać (wymiary podane przez użytkownika wpisz tutaj). follow=true: tylko czekaj na trwające rundy. cancel=true: przerwij, zostaje najlepsza dotąd bryła.
+    O wytrzymałości mówi tylko `verdict` w wierszu ostatniej zatrzymanej rundy; „incomplete” znaczy „Nierozstrzygnięte”.
+    """
+    if cancel:
+        _api("POST", "/api/rounds/cancel", timeout=15.0, tool_name="biotopo_strengthen")
+    elif not follow:
+        _api("POST", "/api/rounds", payload={"max_rounds": int(max_rounds), "keep": list(keep or []), "background": True}, timeout=60.0, tool_name="biotopo_strengthen")
+    end = time.monotonic() + max(0.0, min(1500.0, float(wait_s)))
+    while True:
+        c = _api("GET", f"/api/rounds/progress?wait_s={max(0.0, min(4.0, end - time.monotonic())):.1f}", timeout=40.0, tool_name="biotopo_strengthen")
+        if ctx is not None:
+            try:
+                anyio.from_thread.run(ctx.report_progress, float(c.get("round") or 0), float(c.get("max_rounds") or max_rounds), f"{c.get('pl', '')} / {c.get('en', '')}")
+            except Exception:                                        # a client that takes no progress still gets the result
+                ctx = None
+        if c["state"] != "running" or time.monotonic() >= end:
+            break
+    if c["state"] == "running":
+        c["next_step"] = "Rundy trwają. Wywołaj `biotopo_strengthen(follow=true)` po resztę albo `cancel=true`. / Still running: call again with follow=true, or cancel=true."
+    return c
+
+
+@mcp.tool(annotations=_ANN_MUTATE)
+def biotopo_check_body(
+    file_path: str,
+    setup: Dict[str, Any] | str,
+    check: Optional[Dict[str, Any] | str] = None,
+    parts_path: Optional[str] = None,
+    wait_s: float = 45.0,
+    compare: bool = True,
+    ctx: Optional[Context] = None,
+) -> Dict[str, Any]:
+    """Narzędzie pomocnicze: sprawdza bryłę zrobioną poza programem (np. plik użytkownika) i pokazuje ją w oknie. Nowy projekt buduj generatorem: `biotopo_build_form`. A helper: checks a body made elsewhere, e.g. a file of the user; build a new design with `biotopo_build_form`.
+
+    Obok dostajesz szkic z sił dla tych samych podpór i obciążeń oraz różnice (`force_sketch_beside`; compare=false wyłącza).
+
+    file_path: STL, OBJ, GLB lub 3MF. Bryła musi być szczelna i jednym układem; program jej nie zmienia, naprawia tylko na polecenie (`repair`).
+    setup (miejsca w jednostkach pliku, siły w N / places in file units, forces in N):
+      units 'mm'|'cm'|'m'|'in' (wymagane), material (id z biotopo://materials, wymagane), scale, up_axis 'z'|'y', expected_size [x,y,z], repair ['union','fill_holes','fix_normals'],
+      supports [{name, box [[x0,x1],[y0,y1],[z0,z1]] albo center+radius(+height+axis), fix 'xyz'|'z'|'yz'..., kind 'fixed'|'stands' (tylko stoi: program powie, czy się nie przewróci)}], loads [{..., force_n [x,y,z]}],
+      surface_loads [{name, kpa albo total_n, x [od,do], y, z, permanent true = nawierzchnia, wyposażenie}], load_cases ['full','half_x-','side_y+', {...}],
+      snow_kpa, wind_kpa, target_safety_factor, name, made_by, story {principle, load_path, strategy} (pokazywane na ekranie: skąd ta forma),
+      elements [{at [x,y,z], name, move [x,y,z]}] do widoku rozstrzelonego.
+    check: opcje kontroli, np. {"h_mm": 2, "modal": 3, "e_mode": "long"}; {"estimate_only": true} mówi tylko, ile to potrwa. parts_path: te same elementy jako osobne bryły, tylko do rozstrzelenia.
+    Wyboczenie program liczy domyślnie zgrubnie, z przedziałem niepewności ({"buckling": "concept"}); {"buckling": "exact"} liczy je na siatce naprężeń i trwa dłużej, więc proś o nie dopiero przy wybranej formie.
+    Naprężenia i ugięcia są gotowe pierwsze. Po `wait_s` sekundach narzędzie oddaje to, co jest (`check_status: running`), a resztę odda `biotopo_check_progress`.
+    load_cases: 'full' wszędzie; 'half_x-'/'half_x+' tylko połowa; 'half_y-'/'side_y+' tylko bok; {"pattern": "point", "x":, "y":, "P": N w dół}.
+    Zwraca werdykt, liczby, uwagi i miejsca w układzie Twojego pliku (`in_file`). `deflection.max_mm` to pełne przesunięcie; `max_displacement_mm` w `load_cases` to jego największa składowa. Zapas 99 znaczy „99 albo więcej”.
+    Podpory trzymają bryłę. Przewrócenie program liczy tylko dla podpór `kind: "stands"`, przesunięcie podaje jako zapas tarcia (`tipping.slide_factor`). Tipping is checked only for supports that merely stand.
+    """
+    files = [("file", _file_bytes(file_path, "bryły"))] + ([("parts", _file_bytes(parts_path, "elementów"))] if parts_path else [])
+    setup, options = _as_dict(setup, "setup"), _as_dict(check, "check")
+    res = _api_form("/api/body/import", {"request": json.dumps(setup), "check": json.dumps({"background": not options.get("estimate_only"), **options})}, files, 1800.0, "biotopo_check_body")
+    if "error" in res:
+        if isinstance(res["error"], list):                # wrong fields: the schema helps; for any other reason it would only hide it
+            try:
+                res["setup_schema"] = _api("GET", "/api/body/schema", timeout=15.0, tool_name="biotopo_check_body")["schema"]
+            except RuntimeError:
+                pass
+        return res
+    body = {k: v for k, v in res["body"].items() if k != "notices"}
+    out = {"status": res["status"], "check_status": res["check_status"], "body_source": res["body_source"], "body": body, "notices": res["notices"], "studio_url": STUDIO_URL}
+    if res["check_status"] != "running":
+        out.update({"estimate": res["estimate"]} if res["check_status"] == "estimated" else {"check": _short_check(res.get("final_check"))})
+        return out
+    out.update(_follow_check(wait_s, ctx, "biotopo_check_body", res.get("check_id")))
+    try:
+        out["notices"] = _api("GET", "/api/state", timeout=30.0, tool_name="biotopo_check_body").get("notices") or out["notices"]
+    except RuntimeError:
+        pass
+    if out["check_status"] == "completed" and compare:
+        try:
+            beside = _api("POST", "/api/sketch/beside", payload={}, timeout=120.0, tool_name="biotopo_check_body")
+        except RuntimeError as exc:
+            beside = {"status": "not_possible", "pl": str(exc)}
+        if beside["status"] != "is_a_sketch":
+            out["force_sketch_beside"] = beside
+        if beside["status"] == "ok":
+            out["next_step"] = (f"Obok jest podgląd dróg sił dla tych samych obciążeń (`biotopo_use_sketch(\"{beside['sketch_id']}\", how=\"look\")`): porównaj, gdzie bryła idzie za siłami, a gdzie nie. "
+                                "/ A preview of the force paths for the same loads is beside your body: compare where the body follows the forces and where it does not.")
+    if (out.get("body_source") or {}).get("kind") == "agent":
+        out["generator"] = {"pl": "Ta bryła nie powstała w generatorze, więc użytkownik nie może jej zmieniać. Jeśli to Twój projekt, zbuduj go przez `biotopo_build_form` i oddaj tamten plik.", "en": "This body was not made by the generator, so the user cannot change it. If it is your design, build it with `biotopo_build_form` and hand over that file."}
+    return out
+
+
+@mcp.tool(annotations=_ANN_MUTATE)
+def biotopo_check_split(file_paths: List[str], setup: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Sprawdza podział na części zrobiony Twoim kodem tą samą kontrolą, co podziały BioTopu, i pokazuje go w oknie. Checks a split made by your own code.
+
+    Program porównuje części z bryłą, która jest w nim otwarta (najpierw `biotopo_check_body` albo etap 3), i mierzy: szczelność, nachodzenie, prawdziwy luz, brakujący i dodany materiał, stół, składanie bez kolizji.
+    file_paths: po jednym pliku STL/OBJ/GLB/3MF na część (albo jeden plik ze wszystkimi). Części leżą na swoich miejscach w modelu, w jego osiach.
+    setup: units 'mm'|'cm'|'m'|'in', up_axis, clearance_mm (luz, z jakim robiłeś szwy), bed_mm [x,y,z], names, made_by,
+      assembly [{part | parts, onto, direction [x,y,z] = kierunek ostatniego ruchu, twist {axis, axis_point_mm, angle_deg}, motion {kind: screw|arc, axis = oś wychodzenia, axis_point_mm, lead_mm|radius_mm, travel_mm} zamiast twist dla śruby i łuku}] w kolejności składania, każdy krok łączy dwa zespoły; bez tego program szuka kolejności sam (proste ruchy wzdłuż osi),
+      seams [{parts: [a, b], joint, why}] do pokazania przy częściach.
+    Niczego nie poprawia: `problems` to błędy, `remarks` to odchylenia, o których trzeba powiedzieć człowiekowi. Wytrzymałości szwów ta kontrola nie liczy. The check does not cover the strength of the seams.
+    """
+    files = [("files", _file_bytes(p, "części")) for p in file_paths]
+    res = _api_form("/api/split/check", {"request": json.dumps(setup or {})}, files, 1800.0, "biotopo_check_split")
+    if "error" in res:
+        return res
+    ver = res["verification"]
+    return {"status": res["status"], "problems": res["problems"], "remarks": res["remarks"], "assembly": [{k: q.get(k) for k in ("step", "moving", "fixed", "direction", "twist", "motion", "text", "ok", "collision_mm3")} for q in res["assembly_plan"]],
+            "gap_median_mm": ver["gap_median_mm"], "volume": ver["volume"], "pairs": ver["pairs"], "studio_url": STUDIO_URL,
+            "parts": [{k: q.get(k) for k in ("index", "name", "extents_mm", "volume_cm3", "is_watertight", "fits_bed", "print_position")} for q in res["parts"]]}
+
+
+@mcp.tool(annotations=_ANN_MUTATE, structured_output=False)
+def biotopo_show_view(view: Dict[str, Any], capture: bool = True, wait_s: float = 20.0) -> List[Any]:
+    """Ustawia widok w otwartym oknie BioTop i oddaje jego obraz. Sets the view in the open BioTop window and returns its picture.
+
+    view: mode 'stress'|'active_mat'|'bone'|'xray'|'wireframe'; camera 'iso'|'front'|'side'|'top' albo direction [x,y,z] od bryły do widza; zoom;
+    section 'x'|'y'|'z'|'off' + section_at 0..1; split true (kształt | naprężenia); scale_figure 'human'|'hand'|'off'; force_lines; exploded; zones.
+    """
+    res = _api("POST", "/api/view", payload={**view, "capture": bool(capture)}, timeout=30.0, tool_name="biotopo_show_view")
+    if capture:
+        end = time.monotonic() + max(1.0, min(90.0, wait_s))
+        while (left := end - time.monotonic()) > 0:
+            try:
+                png = _api_bytes(f"/api/view/snapshot?id={res['view']['id']}", timeout=max(1.0, min(20.0, left)), tool_name="biotopo_show_view")
+                return [Image(data=png, format="png"), json.dumps(res, ensure_ascii=False)]
+            except RuntimeError as exc:
+                if "HTTP 404" not in str(exc):             # 404 = not there yet; anything else is a real failure
+                    raise
+                time.sleep(1.0)
+        res["picture"] = f"Brak obrazu: otwórz {STUDIO_URL} w przeglądarce. / No picture: open {STUDIO_URL} in a browser."
+    return [json.dumps(res, ensure_ascii=False)]
+
+
+@mcp.tool(annotations=_ANN_MUTATE)
+def biotopo_concept_start(title: str | Dict[str, str], scope: str = "full", author: str = "") -> Dict[str, Any]:
+    """Zaczyna procedurę projektową z bramkami, która kończy się kartą koncepcji. Starts the design procedure that ends with a concept card.
+
+    title: tekst albo {"pl": ..., "en": ...}. scope: 'full' (obiekt, mebel, most: 6 kroków) albo 'simple' (uchwyt, wieszak: 3 kroki).
+    Zwraca procedurę i pole `next`: co zrobić teraz i jaki dowód wysłać (`next.send` to schemat danych).
+    """
+    return _api("POST", "/api/concept/start", payload={"title": title, "scope": scope, "author": author}, timeout=30.0, tool_name="biotopo_concept_start")
+
+
+@mcp.tool(annotations=_ANN_MUTATE)
+def biotopo_concept_step(
+    concept_id: str,
+    step: str,
+    data: Optional[Dict[str, Any]] = None,
+    skip_reason: Optional[str | Dict[str, str]] = None,
+    images: Optional[List[str]] = None,
+    save_card_to: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Przechodzi jedną bramkę procedury: forces → variants → choice → development → check → card. Passes one gate of the design procedure.
+
+    data: dowód według `next.send`. Teksty podawaj jako {"pl": ..., "en": ...}, bo karta jest dwujęzyczna. images: ścieżki PNG/JPG/WebP; w danych wskazuj je nazwą pliku.
+    skip_reason: jawne pominięcie kroku z powodem, który trafi na kartę. save_card_to: folder, w którym zapisać gotową kartę (HTML i JSON).
+    Krok check bierze bryłę sprawdzoną ostatnio w programie (zobacz `checked` w odpowiedzi) i rysuje ją na karcie; tam są też klucze `biotop:...` do porównania.
+    `passed: false` znaczy: przeczytaj `problems`, popraw i wyślij jeszcze raz.
+    """
+    names = [Path(str(i)).name for i in images or []]
+    if len(names) > 12 or len(set(names)) < len(names):
+        raise ValueError("Najwyżej 12 obrazów naraz i każdy o innej nazwie pliku: dane kroku wskazują je nazwą. / At most 12 pictures at a time, each with its own file name.")
+    files = [("files", _file_bytes(i, "obrazu")) for i in images or []]
+    form = {"step": step, "data": json.dumps(data or {}), "skip": "" if not skip_reason else (json.dumps(skip_reason) if isinstance(skip_reason, dict) else skip_reason)}
+    res = _api_form(f"/api/concept/{quote(concept_id, safe='')}/step", form, files, 300.0, "biotopo_concept_step")
+    if res.get("card"):
+        res["card"]["open"] = f"{STUDIO_URL}{res['card']['url']}"
+        if save_card_to and not _REMOTE:
+            folder = Path(save_card_to).expanduser()
+            folder.mkdir(parents=True, exist_ok=True)
+            for fmt in ("html", "json"):
+                out = folder / f"karta-koncepcji-{concept_id}.{fmt}"
+                out.write_bytes(_api_bytes(f"{res['card']['url']}?format={fmt}", tool_name="biotopo_concept_step"))
+                res["card"][f"saved_{fmt}"] = str(out)
+    return res
 
 
 @mcp.tool(annotations=_ANN_ANALYZE)
@@ -627,7 +1220,10 @@ def biotopo_apply_spec(
         "is_valid": pre_val.get("is_valid"),
         "errors": pre_val.get("errors"),
         "warnings": pre_val.get("warnings"),
+        "notices": pre_val.get("notices"),
     }
+    # the server gets the parsed spec, so only this side still knows the dropped field names
+    compact["notices"] = collect_notices(pre_val, {"notices": compact["notices"]})
     return compact
 
 
@@ -686,18 +1282,21 @@ def biotopo_patch_spec(
 def biotopo_render_preview(
     include_zones: bool = True,
     annotate_engineering_grid: bool = True,
+    lang: str = "pl",
 ) -> List[Any]:
-    """Renderuje aktualny model 3D (lub szkic Etapu 1) w 4 rzutach: Iso 3D, Przód XZ, Bok YZ, Góra XY wraz z wymiarami i metrykami.
+    """Renderuje aktualny model 3D (lub szkic Etapu 1) w 4 rzutach: Iso 3D, Przód XZ, Bok YZ, Góra XY wraz z wymiarami i metrykami. `lang`: napisy na obrazie, "pl" albo "en".
 
     Zwraca bezpośrednio obraz PNG do oceny wzrokowej oraz dokładną ścieżkę pliku `preview_path` i statystyki.
     """
     res = _api(
         "POST",
         f"/api/preview_render?include_zones={'true' if include_zones else 'false'}"
-        f"&annotate_engineering_grid={'true' if annotate_engineering_grid else 'false'}",
+        f"&annotate_engineering_grid={'true' if annotate_engineering_grid else 'false'}&lang={'en' if lang == 'en' else 'pl'}",
         timeout=60.0,
         tool_name="biotopo_render_preview",
     )
+    res["look"] = look_block("pl")
+    res["next_step"] = "Nazwij 1–3 konkretne wady tego obrazu i popraw tylko je, zachowując to, co dobre. / Name 1–3 concrete flaws of this picture and correct only those."
     preview_raw = res.get("preview_path")
     preview_path = Path(preview_raw) if preview_raw else None
     meta_json = json.dumps(res, ensure_ascii=False, indent=2)
@@ -732,6 +1331,7 @@ def biotopo_run_iterative_job(
     wait: bool = True,
     critic_provider: Optional[str] = None,
     critic_model: Optional[str] = None,
+    critic_effort: Optional[str] = None,
     architect_provider: Optional[str] = None,
     architect_model: Optional[str] = None,
     stop_at_stage: int = 4,
@@ -752,6 +1352,7 @@ def biotopo_run_iterative_job(
             "stop_at_stage": max(1, min(4, int(stop_at_stage))),
             "critic_provider": critic_provider,
             "critic_model": critic_model,
+            "critic_effort": critic_effort,
             "architect_provider": architect_provider,
             "architect_model": architect_model,
             "design_preferences": design_preferences,
@@ -822,7 +1423,7 @@ def biotopo_run_stage(
     add_dowel_pins: bool = True,
     printer_profile: Optional[str] = None,
     split_style: str = "bio_wave_2d",
-    seam_clearance_mm: float = 0.20,
+    seam_clearance_mm: Optional[float] = None,
     stress_guided: bool = True,
     split_trigger: str = "bed_overflow",
     target_modules: Optional[int] = None,
@@ -831,8 +1432,29 @@ def biotopo_run_stage(
     wedge_angle_deg: Optional[float] = None,
     tendon_diameter_mm: float = 4.5,
     engine: Optional[str] = None,
+    split_mode: Optional[str] = None,
+    mix_styles: Optional[List[str]] = None,
+    allow_substitute: bool = False,
+    swell_seams: bool = False,
+    seam_look: str = "visible",
+    cut_places: Optional[List[Dict[str, Any]]] = None,
+    bone_core: Optional[Union[bool, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Uruchamia wybrany etap rurociągu (1=Layout, 2=MES 3D, 3=Siatka HD + CAD, 4=DfAM/Podział pod stół).
+
+    Podział modelu większego niż stół (stage 4, `split_for_bed=True`): daj `split_mode="auto"`. Program tnie i łączy każdą gałąź osobno, przy każdym szwie mówi, dlaczego takie łączenie, i sprawdza składanie.
+    "manual" = jedno łączenie (`split_style`) wszędzie, "mix" = kilka (`mix_styles`). Gdy łączenie nie pasuje, dostaniesz odmowę z propozycją; `allow_substitute=True` pozwala dać tam łączenie na klej dobrane przez program.
+    Łączenia, które wyrastają z formy: `grown_bud` (pąk, wkręcany), `grown_liana` (dwa długie płatki), `grown_calyx` (kielich, na klej; w rurze korona), `grown_suture` (szew pancerza, z boku). Auto bierze je samo. Proste zamki (`tapered_dovetail`, `branch_bayonet`, `locking_suture`, `voussoir_wedge`) tylko na wyraźne życzenie.
+    `seam_look="hidden"` chowa płatki pąka, liany i kielicha w gałęzi: na zewnątrz widać jedną spokojną linię, a zaczep jest słabszy. Tylko na życzenie. Gdzie gałąź jest za cienka albo łączenie idzie przez całą ściankę, szew zostaje widoczny z powodem w `visible_because`. Hides the petals inside, only when asked; where it cannot be done the seam stays visible and says why.
+    Łączenie ustawia części i ułatwia składanie, a wiąże je klej: zalecaj sklejenie każdego łączenia na całej powierzchni; na sucho tylko do przymiarki i lekkich rzeczy. The joint lines the parts up, glue binds them: recommend glue over the whole face of every joint, dry assembly only for a trial fit and light things.
+    `cut_places` [{point_mm: [x,y,z], joint, clearance_mm, look, slide_direction}] tnie w poprzek wskazanych gałęzi zamiast całego modelu. `swell_seams=True` pogrubia gałęzie przy szwach i dodaje materiał.
+    `seam_clearance_mm` podawaj tylko na życzenie: jeden luz dla wszystkich szwów. Bez niego bierze go kalibracja drukarki, a gdy jej nie ma: 0,10 mm w pąku, lianie, kielichu, koronie i szwie pancerza, 0,20 mm w fali i płaskim cięciu.
+    0,10 mm pochodzi z jednej próby (PLA, szwy ok. 10 mm, pąk, liana, kielich i szew pancerza). Korony, fali i dużych szwów nie drukowano; przy innym materiale albo drukarce zaproponuj małą próbę. Nie obiecuj wytrzymałości ani tego, że trzymają bez kleju.
+    Leave `seam_clearance_mm` out unless asked: the program picks 0.10 mm for joints that grow from the form (one PLA test print, seams about 10 mm) and 0.20 mm for waves and plain cuts. Do not promise strength or a hold without glue.
+    `bone_core=True` daje częściom środek jak w kości: pusty tam, gdzie siły są małe, pełny przy łączeniach, śrubach i w cienkich szyjkach. Albo {strength: 0 (lżej)..1 (mocniej), cortical_shell_mm, trabecular_porosity, trabecular_scale_mm}. Tylko na życzenie; działa też bez podziału, gdy model mieści się na stole. Najlepiej po kontroli gotowej bryły, bo z niej bierze naprężenia.
+    Powiedz wtedy użytkownikowi: drukować ze 100% wypełnienia i w ułożeniu z pliku. Podaj masę z `split_report.bone_core` i przeczytaj `notices`. Wytrzymałości nikt nie sprawdził próbą, więc jej nie obiecuj. Małe i cienkie części zostają pełne.
+    `bone_core=True` gives the parts a middle like in a bone, only when asked. Print with 100% infill, lying as in the file; quote the mass, promise no strength: no such part has been broken in a test.
+    Bez `split_mode` działa podział z 1.5: jeden styl na całą bryłę. Splitting a model larger than the bed: use `split_mode="auto"`.
 
     Args:
         engine: Opcjonalne przełączenie silnika obliczeniowego (`"classic"` lub `"v2"`) przed uruchomieniem etapu.
@@ -865,11 +1487,21 @@ def biotopo_run_stage(
             "split_for_bed": bool(split_for_bed),
             "add_dowel_pins": bool(add_dowel_pins),
             "split_style": split_style,
-            "seam_clearance_mm": float(seam_clearance_mm),
+            **({} if seam_clearance_mm is None else {"seam_clearance_mm": float(seam_clearance_mm)}),
             "stress_guided": bool(stress_guided),
             "split_trigger": split_trigger,
             "tendon_diameter_mm": float(tendon_diameter_mm),
         }
+        if split_mode is not None:
+            payload.update(split_mode=split_mode, allow_substitute=bool(allow_substitute), **({"mix_styles": list(mix_styles)} if mix_styles else {}))
+        if swell_seams:
+            payload["swell_seams"] = True
+        if seam_look != "visible":
+            payload["seam_look"] = seam_look
+        if cut_places:
+            payload["cut_places"] = list(cut_places)
+        if bone_core is not None and bone_core is not False:
+            payload["bone_core"] = bone_core
         if printer_profile is not None:
             payload["printer_profile"] = printer_profile
         if target_modules is not None:
@@ -983,9 +1615,13 @@ def resource_metrics() -> str:
     payload = {
         "state_version": data.get("state_version"),
         "active_stage": data.get("active_stage"),
+        "strength_checked": sm.get("strength_checked"),
         "safety_factor": sm.get("safety_factor"),
+        "safety_factor_coarse": sm.get("safety_factor_coarse"),
         "target_safety_factor": sm.get("target_safety_factor"),
         "sf_source": sm.get("sf_source"),
+        "verdict": sm.get("verdict"),
+        "notices": data.get("notices") or [],
         "max_von_mises_mpa": sm.get("max_von_mises_mpa"),
         "max_displacement_mm": sm.get("max_displacement_mm"),
         "first_eigenfreq_hz": sm.get("first_eigenfreq_hz"),
@@ -1039,6 +1675,17 @@ def resource_materials() -> str:
 
 
 @mcp.resource(
+    "biotopo://design-knowledge",
+    name="biotopo_design_knowledge",
+    title="Design knowledge (EN) / Wiedza projektowa",
+    description="Full design method and all cards in English; per task and in Polish: tool biotopo_get_design_knowledge.",
+    mime_type="text/markdown",
+)
+def resource_design_knowledge() -> str:
+    return knowledge_full("en")
+
+
+@mcp.resource(
     "biotopo://presets",
     name="biotopo_presets",
     title="Katalog wzorców startowych",
@@ -1088,7 +1735,7 @@ def prompt_zero_bias_architect(
         f"- Tryb `bionic.design_scope`: `{scope}` (`conceptual` = czysta fizyka bez limitów produkcji; `print_3d` = audyt DfAM).\n"
         f"- Orientacyjne wymiary gabarytowe: `{dimensions_mm}` mm (układ ze środkiem w `(0,0,0)`).\n"
         "Przepływ obowiązkowy:\n"
-        "1. Odczytaj zasób `biotopo://materials` oraz wywołaj `biotopo_get_spec_schema`.\n"
+        "1. Odczytaj zasób `biotopo://materials` oraz wywołaj `biotopo_get_spec_schema` i `biotopo_get_design_knowledge(task=cel)`: najpierw droga sił, potem kształt.\n"
         "2. Zwaliduj JSON przez `biotopo_validate_spec` i wgraj szkic `biotopo_apply_spec(stop_at_stage=1)`.\n"
         "3. Obejrzyj `biotopo_render_preview`, popraw proporcje przez `biotopo_patch_spec`.\n"
         "4. Uruchom kolejno `biotopo_run_stage(2)`, `biotopo_run_stage(3)`, `biotopo_run_stage(4)`.\n"
@@ -1111,7 +1758,7 @@ def prompt_dfam_critic(
         "1. Odczytaj `biotopo://metrics` oraz uruchom `biotopo_final_check()`.\n"
         "2. Wyrenderuj 4 rzuty przez `biotopo_render_preview(include_zones=True)` i sprawdź hotspoty naprężeń.\n"
         "3. Oceń: `is_watertight`, `connected_components`, `measured_min_wall_mm`, `best_orientation_overhang_pct`, `supports_needed`.\n"
-        "4. Jeśli model przekracza stół roboczy, zaproponuj podział `biotopo_run_stage(4, split_for_bed=True, split_style='voussoir_wedge')`.\n"
+        "4. Jeśli model przekracza stół roboczy, podziel go: `biotopo_run_stage(4, split_for_bed=True, split_mode='auto')`.\n"
         "5. Zwróć listę konkretnych zaleceń `concrete_fix_instructions` do poprawy w `biotopo_patch_spec`."
     )
 
@@ -1119,7 +1766,7 @@ def prompt_dfam_critic(
 @mcp.prompt(
     name="keystone_bridge",
     title="Keystone Voussoir Arch Bridge",
-    description="Szybki start dla 7-elementowego mostu łukowego bez kleju ze zwornikiem Keystone.",
+    description="Szybki start dla 7-elementowego mostu łukowego ze zwornikiem Keystone.",
 )
 def prompt_keystone_bridge(
     span_mm: float = 360.0,
@@ -1127,7 +1774,7 @@ def prompt_keystone_bridge(
 ) -> str:
     return (
         f"Stwórz modułowy bioniczny most łukowy o rozpiętości `{span_mm}` mm przenoszący obciążenie `{load_n}` N "
-        "w trybie `print_3d` z podziałem samoklinującym `voussoir_wedge` (ze zwornikiem *Keystone*, bez kleju).\n"
+        "w trybie `print_3d` z podziałem samoklinującym `voussoir_wedge` (ze zwornikiem *Keystone*; kliny domyka docisk, przed drukiem docelowym zrób próbę).\n"
         "1. Przygotuj specyfikację z dwiema strefami `ground_contact` na końcach i strefą `load` w szczycie łuku.\n"
         "2. Ustaw `material: 'petg'` lub `'pla_plus'`, `optimizer.target_safety_factor: 2.2`, `bionic.design_scope: 'print_3d'`.\n"
         "3. Zbuduj model do Etapu 3, następnie uruchom `biotopo_run_stage(4, split_for_bed=True, split_style='voussoir_wedge', target_modules=7)`.\n"
@@ -1369,6 +2016,8 @@ def main(argv: Optional[List[str]] = None) -> None:
     parser.add_argument("--path", default=os.getenv("BIOTOPO_MCP_PATH", "/mcp"))
     parser.add_argument("--stateless", action="store_true", help="Tryb bezstanowy HTTP MCP.")
     args = parser.parse_args(argv)
+    global _REMOTE
+    _REMOTE = args.transport != "stdio"
 
     if args.transport == "streamable-http":
         import uvicorn

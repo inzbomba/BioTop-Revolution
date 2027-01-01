@@ -11,7 +11,7 @@ import numpy as np
 import trimesh
 from skimage.measure import marching_cubes
 
-from biotopo.engine.topo_solver import _stroke_sdf_single, zone_sdf
+from biotopo.engine.topo_solver import _stroke_sdf_single, inset_explicit_plate, zone_sdf
 from biotopo.formwork_materials import FILL_MATERIALS
 from biotopo.materials import MATERIALS, get_material
 from biotopo.models import BionicSpec
@@ -123,9 +123,13 @@ def apply_mattheck_bio_fillets(
     else:
         k_field = np.float32(base_k)
 
+    from biotopo.engine.topo_solver import _load_zone_adds_boss
+
+    plates = [st for st in spec.strokes if st.kind == "plate"]
     out = sdf.astype(np.float32, copy=True)
     for z in spec.zones:
-        if z.role in ("anchor", "load", "ground_contact"):
+        # A load that is only a force has no body to flare from: its whole zone used to become a cushion on the back and to fill the openings in it.
+        if z.role in ("anchor", "ground_contact") or (z.role == "load" and _load_zone_adds_boss(z, plates)):
             bz_sdf = zone_sdf(X, Y, Z, z, use_hole=False)
             # Only flare within a reasonable neighborhood of the boss so distant geometry stays crisp
             out = _smin_field(out, bz_sdf, k_field)
@@ -450,6 +454,7 @@ def apply_bionic_fenestration(
                         "radius_start": max(1.0, float(pst.radius_start) - rim_w_guard),
                         "radius_end": max(1.0, float(pst.radius_end) - rim_w_guard),
                         "flatten_z": max(float(pst.flatten_z), 0.25),
+                        **inset_explicit_plate(pst, rim_w_guard, thicken=1.5),
                     }
                 )
                 plate_inner_mask |= _stroke_sdf_single(X, Y, Z, pst_in) < 0.0

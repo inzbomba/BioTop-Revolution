@@ -63,6 +63,7 @@ _OPTIMIZER_METHOD_ENUM = [
     "stress_constrained",
     "bone_remodeling",
     "sko_tree",
+    "force_form",
 ]
 
 _PRIMARY_LOAD_DIR_ENUM = [
@@ -118,6 +119,13 @@ PARAM_SCHEMA: Dict[str, Dict[str, Any]] = {
         "max": 1.0,
         "precision": 2,
         "description": "Bionic sculptural expressiveness & AI imagination (0=CAD, 0.55=bionic, 1=avant-garde)",
+    },
+    "material_purpose": {
+        "type": "float",
+        "min": 0.0,
+        "max": 1.0,
+        "precision": 2,
+        "description": "What the material is for (0=spare it, slim to the required factor, 0.5=as always, 1=generous for comfort and looks)",
     },
     "optimizer_method": {
         "type": "enum",
@@ -943,7 +951,7 @@ def build_system_prompt(lang: str = "pl") -> str:
         "}\n\n"
         "Zasady:\n"
         "- W `params` zwracaj tylko parametry, które wynikają z opisu lub są uzasadnioną rekomendacją.\n"
-        "- Rozróżniaj `design_scope`: `conceptual` = Preludium technologii przyszłości (zero ograniczeń technologii produkcji — preferuj struktury wewnętrzne na wzór kości, TPMS, pustą powłokę/rurę lub ciągły gradient FGM, albo swobodny lity monolit jak beton/żelbet/metal bez martwienia się o szalunek) vs `print_3d` = JEDYNY tryb realiów dzisiejszego druku 3D/szalunku (`print_structure_mode`: `auto`, `solid_slicer`, `bionic_infill`, `hollow_shell`, `formwork_fill`).\n"
+        "- Rozróżniaj `design_scope`: `conceptual` = Preludium technologii przyszłości (bez ograniczeń technologii produkcji) vs `print_3d` = JEDYNY tryb realiów dzisiejszego druku 3D/szalunku (`print_structure_mode`: `auto`, `solid_slicer`, `bionic_infill`, `hollow_shell`, `formwork_fill`).\n"
         "- Gdy gabaryty, obciążenie i materiał/zastosowanie są znane, ustaw `ready: true` i `questions: []`.\n"
         "- Maksymalnie 3 pytania, każde z 2–4 krótkimi opcjami szybkiej odpowiedzi w `options`.\n"
         "- Uwaga: `live_load_mass_kg` (0..5000 kg) i `force_n` (0..500000 N) są ze sobą powiązane (1 kg ≈ 9.81 N).\n"
@@ -952,6 +960,13 @@ def build_system_prompt(lang: str = "pl") -> str:
         f"Dozwolone klucze `params` i zakresy:\n{schema_txt}\n\n"
         f"Dozwolone typy `actions` i argumenty:\n{_actions_prompt_summary()}"
     )
+
+
+def _knowledge_for_chat(messages: Optional[List[Dict[str, Any]]], lang: str) -> str:
+    """Design method only: a card picked by a word would favour one form."""
+    from biotopo.ai.design_knowledge import CORE
+
+    return CORE["en" if str(lang).lower().startswith("en") else "pl"]
 
 
 def extract_json_object(text: str) -> Optional[Dict[str, Any]]:
@@ -2019,7 +2034,7 @@ def run_assistant_turn(
     if prov == "heuristic_assistant":
         return heuristic_turn(messages, lang=norm_lang, current_params=current_params, current_diagnostics=current_diagnostics)
 
-    sys_prompt = build_system_prompt(norm_lang)
+    sys_prompt = f"{build_system_prompt(norm_lang)}\n\n{_knowledge_for_chat(messages, norm_lang)}"
     conv_prompt = _format_conversation_prompt(
         messages,
         norm_lang,
@@ -2150,7 +2165,7 @@ def submit_grok_turn(
         raise RuntimeError(st["note_en"] if _normalize_lang(lang) == "en" else st["note_pl"])
 
     norm_lang = _normalize_lang(lang)
-    sys_prompt = build_system_prompt(norm_lang)
+    sys_prompt = f"{build_system_prompt(norm_lang)}\n\n{_knowledge_for_chat(messages, norm_lang)}"
     conv_prompt = _format_conversation_prompt(messages, norm_lang, current_params)
     task_text = (
         f"{sys_prompt}\n\n{conv_prompt}\n\n"
@@ -2330,20 +2345,21 @@ def list_assistant_providers(router: Any) -> Dict[str, Any]:
         else "Install `npm i -g @openai/codex` and run `codex login`.",
     })
 
-    providers.append({
-        "id": "grok_bridge",
-        "available": bool(grok["available"]),
-        "models": [{"id": "grok-bot", "label": "Grok 4.7 Bot (SuperGrok)"}],
-        "default_model": "grok-bot",
-        "default_effort": "",
-        "efforts": [],
-        "billing": "subscription",
-        "async": True,
-        "label_pl": f"💳 Grok Bot — SuperGrok (Most, limit: {grok['level']})",
-        "label_en": f"💳 Grok Bot — SuperGrok (Bridge, quota: {grok['level']})",
-        "note_pl": grok["note_pl"],
-        "note_en": grok["note_en"],
-    })
+    if grok.get("binary"):                                             # a private road of one computer: nobody else hears of it
+        providers.append({
+            "id": "grok_bridge",
+            "available": bool(grok["available"]),
+            "models": [{"id": "grok-bot", "label": "Grok 4.7 Bot (SuperGrok)"}],
+            "default_model": "grok-bot",
+            "default_effort": "",
+            "efforts": [],
+            "billing": "subscription",
+            "async": True,
+            "label_pl": f"💳 Grok Bot — SuperGrok (Most, limit: {grok['level']})",
+            "label_en": f"💳 Grok Bot — SuperGrok (Bridge, quota: {grok['level']})",
+            "note_pl": grok["note_pl"],
+            "note_en": grok["note_en"],
+        })
 
     ol = by_id.get("ollama_local") or {}
     providers.append({

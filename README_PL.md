@@ -4,7 +4,7 @@
 
 > 🌐 **Język / Language:** 🇬🇧 **[English (`README.md`)](README.md)** · 🇵🇱 Polski (poniżej)
 >
-> **`v1.5.1`** | **`Python 3.10+`** | **`FFT RVE + Hex8 MES · Tsai-Wu · Wyboczenie · BioTop-Bench`** | **`wgpu/Numba · 25-Tool MCP 2.0 + 3D App`** | **Dual-License: [`PolyForm NC 1.0.0 / Commercial`](LICENSE)**
+> **`v1.8.0`** | **`Python 3.10+`** | **`FFT RVE + Hex8 MES · Tsai-Wu · Wyboczenie · BioTop-Bench`** | **`wgpu/Numba · 37-Tool MCP 2.0 + 3D App`** | **Dual-License: [`PolyForm NC 1.0.0 / Commercial`](LICENSE)**
 >
 > 🌐 **[QuantumIdea.pl](https://quantumidea.pl)** · **[QuantumIdea.tech](https://quantumidea.tech)** · ✨ **[Dusza Projektu](docs/DUSZA_PROJEKTU.md)** · 📋 **[Changelog](CHANGELOG.md)** · 🤝 **[Contributing](CONTRIBUTING.md)** · 🔒 **[Security](SECURITY.md)**
 
@@ -12,19 +12,38 @@
 
 ---
 
-> ⚠️ **Wersja 1.5.1: Wynik wytrzymałości jest orientacyjny, nie jest dowodem.** Przy cienkich, smukłych i zginanych częściach bywa zbyt optymistyczny. Wyboczenie nie jest domyślnie liczone, a kontrola zakłada, że stopy nie ślizgają się i nie odrywają od podłoża. Takie części sprawdź osobno, na przykład próbą obciążenia. Poprawka jest planowana w następnej wersji.
+## 🌱 Nowość w 1.7: Atlas
+
+![Atlas, pierwszy ekran](docs/showcase/07_atlas_start.jpg)
+
+1. **Napisz, czego potrzebujesz**, np. „dach nad dwoma autami i śnieg”. AI proponuje siły, Ty je zatwierdzasz.
+2. **Obejrzyj bryłę i zmień ją słowami**: „lżejsze oparcie”, „grubsze nogi z tyłu”.
+3. **Kliknij „Policz”**: program sprawdza gotową bryłę i mówi „Wytrzyma”, „Nie wytrzyma” albo „Nierozstrzygnięte”, z powodem.
+4. **Zabierz do druku**: STL, 3MF i podział na części, które się zazębiają.
+
+**Bez kluczy i bez opłat za API:** wybierz „Mój czat”, skopiuj polecenie do ChatGPT, Gemini, Groka albo Claude i wklej odpowiedź. **Studio** ma wszystkie ustawienia w tym samym stylu, a dawny ekran zostaje w menu jako „Widok klasyczny”.
+
+| Hala 20 × 40 m | Studio |
+| :---: | :---: |
+| ![Hala w Atlasie](docs/showcase/08_atlas_hall.jpg) | ![Studio w Atlasie](docs/showcase/09_atlas_studio.jpg) |
+
+> Wynik kontroli to obliczenie sklejonej bryły z jednego materiału, a nie projekt budowlany. Duże budynki wychodzą dziś cięższe, niż trzeba: siatka nie pokazuje jeszcze cienkiego poszycia.
+
+---
 
 ## ⬇️ Pobierz i zainstaluj (najnowsza wersja)
 
-👉 **[Pobierz najnowszą wersję (`v1.5.1`)](https://github.com/inzbomba/BioTop-Revolution/releases/latest)**
+👉 **[Pobierz najnowszą wersję (`v1.8.0`)](https://github.com/inzbomba/BioTop-Revolution/releases/latest)**
+
+Wolisz dawny program? **BioTop Classic 1.5.x** zostaje do pobrania: [wydanie v1.5.1](https://github.com/inzbomba/BioTop-Revolution/releases/tag/v1.5.1), gałąź [`classic-1.5`](https://github.com/inzbomba/BioTop-Revolution/tree/classic-1.5). Jego kontrola wytrzymałości jest mniej ostra niż w 1.8.
 
 > **Wskazówka — nie wiesz co pobrać?** Pomiń `Source code (zip/tar.gz)` na dole strony Releases — pobierz pojedynczy instalator dla swojego systemu z tabeli poniżej:
 
 | System | Co pobrać (z Releases) | Jak zainstalować (1 krok) | Codzienne uruchamianie |
 | :--- | :--- | :--- | :--- |
-| **Windows** | `BioTopStudio-Setup-1.5.1.exe` *(zalecany instalator 1-klik)* | Kliknij dwukrotnie `.exe` i przejdź kreator (automatycznie zainstaluje Python 3.12 + `.venv` + skrót na Pulpicie). *Z ZIP/źródeł:* uruchom `install_windows.bat` (GUI) lub `install_windows_cli.bat` (terminal). | Skrót **BioTop Studio** na Pulpicie / w Menu Start lub `start_windows.bat` |
-| **macOS** | `BioTopStudio-1.5.1-macos.dmg` | Otwórz `.dmg`, przeciągnij **BioTop Studio.app** do **Applications** i uruchom. *Ze źródeł:* `./install_mac_linux.sh`. | **BioTop Studio.app** lub `./start_mac_linux.sh` |
-| **Linux** | `biotop-studio_1.5.1_all.deb` *(Ubuntu/Debian)* lub `BioTopStudio-1.5.1-linux.tar.gz` | `.deb`: `sudo apt install ./biotop-studio_*.deb` · `.tar.gz`: rozpakuj i uruchom `./install_mac_linux.sh`. | Menu aplikacji **BioTop Studio** lub `./start_mac_linux.sh` |
+| **Windows** | `BioTopStudio-Setup-1.8.0.exe` *(zalecany instalator 1-klik)* | Kliknij dwukrotnie `.exe` i przejdź kreator (automatycznie zainstaluje Python 3.12 + `.venv` + skrót na Pulpicie). *Z ZIP/źródeł:* uruchom `install_windows.bat` (GUI) lub `install_windows_cli.bat` (terminal). | Skrót **BioTop Studio** na Pulpicie / w Menu Start lub `start_windows.bat` |
+| **macOS** | `BioTopStudio-1.8.0-macos.dmg` | Otwórz `.dmg`, przeciągnij **BioTop Studio.app** do **Applications** i uruchom. *Ze źródeł:* `./install_mac_linux.sh`. | **BioTop Studio.app** lub `./start_mac_linux.sh` |
+| **Linux** | `biotop-studio_1.8.0_all.deb` *(Ubuntu/Debian)* lub `BioTopStudio-1.8.0-linux.tar.gz` | `.deb`: `sudo apt install ./biotop-studio_*.deb` · `.tar.gz`: rozpakuj i uruchom `./install_mac_linux.sh`. | Menu aplikacji **BioTop Studio** lub `./start_mac_linux.sh` |
 
 ---
 
@@ -41,17 +60,17 @@
 
 ## Dlaczego BIOTOP? (Unikalne przewagi wobec Text-to-3D i klasycznego CAD)
 
-| Wymiar | Generatory Text-to-3D AI (np. Meshy / Tripo) | Klasyczny CAD / CAE | **BIOTOP — BioTop Studio (`v1.5.1`)** |
+| Wymiar | Generatory Text-to-3D AI (np. Meshy / Tripo) | Klasyczny CAD / CAE | **BIOTOP — BioTop Studio (`v1.8.0`)** |
 | :--- | :--- | :--- | :--- |
 | **Fundament geometrii** | Wyłącznie estetyczna, pusta skorupa bez fizyki | Ręczne rysowanie prymitywów lub drogie moduły *lattice* | **Synteza z pierwszych zasad fizyki:** dwuskalowy **FFT RVE + Hex8 MES** + wtórny **`final_check` 1:1** (wiatr, śnieg, termika, modalne Hz, powłoka+rdzeń) |
 | **Interfejsy i wodoszczelność** | Często otwarte/wadliwe siatki bez tolerancji | Precyzyjny B-Rep, ale trudna organika | **Hybryda SDF + `manifold3d` B-Rep:** organiczne struktury + deterministyczne otwory śrubowe, gniazda i płaska baza (`is_watertight`) |
-| **Wytwarzanie poza zwykłym drukiem** | Brak audytu DfAM i podziału funkcjonalnego | Wymaga osobnych narzędzi i pluginów | **`Splitter 2.0`** (części zazębiają się jak kości: 10 stylów szwów i złączy, cięcie prowadzone naprężeniami, składanie sprawdzane komputerowo), **`modular_mold`** (formy bez podcięć), **`Coated-Skeleton Fab`** (galwanizacja, błony kapilarne, natrysk) i **FGM `.3mf`** |
+| **Wytwarzanie poza zwykłym drukiem** | Brak audytu DfAM i podziału funkcjonalnego | Wymaga osobnych narzędzi i pluginów | **`Splitter 2.0`** (części zazębiają się jak kości: każda gałąź cięta i łączona osobno, łączenie dobrane do miejsca, cięcie prowadzone naprężeniami, składanie sprawdzane komputerowo na kolizje), **`modular_mold`** (formy bez podcięć), **`Coated-Skeleton Fab`** (galwanizacja, błony kapilarne, natrysk) i **FGM `.3mf`** |
 | **Pętla z rzeczywistością** | Brak kalibracji pod realny materiał/drukarkę | Ręczne tabele tolerancji | **Zamknięty `Reality Bridge`:** kupon `65×28×8 mm` → 5 współczynników kalibracji (skurcz, luzy, offset ścianek, nośność, zwisy) |
 | **Prywatność i Agenci AI** | Chmura / brak weryfikacji fizycznej | Zamknięte licencje enterprise | **100% offline** (instalatory 1-klik + `wgpu`/Numba, sandbox VPS `BIOTOP_PUBLIC_DEMO=1` — wspólne projekty gości), **25-narzędziowy MCP 2.0 + 3D WebGL App** oraz **`BioTop-Bench` (25 zadań)** |
 
 ---
 
-## Filary Przełomowe (*Stwarzarka Organiczna* — `v1.5.1`)
+## Filary Przełomowe (*Stwarzarka Organiczna* — `v1.8.0`)
 
 1. **Tryb Koncepcyjny Zero-Bias, 9 Rdzeni Wewnętrznych (`internal_core_mode`) & Dwuskalowa Fizyka (FFT RVE + `final_check` 1:1):**
    - Ścisłe rozdzielenie czystej optymalizacji fizycznej (`conceptual` — bez ograniczeń stołu drukarki czy dyszy) od twardego audytu DfAM (`print_3d`), z wyborem **9 architektur struktury wewnętrznej** (rdzeń kostny/Wolff, TPMS, spinodoid/Voronoi, kość ptasia z przegrodami, pusta powłoka/rura, kratownica mikro, gradient FGM, sieć Murraya, lity monolit), metryką **Core Efficiency (Bone Index)**, alertem **Technology Gap**, homogenizacją **FFT RVE** (tensor $6\times6$ `C_eff`), asymetrią rozciąganie/ściskanie oraz pełnoskalową weryfikacją **dwumateriałowego MES Hex8 (`final_check`)** (obciążenia klimatyczne, termika, analiza modalna Hz, **ortotropowy FDM Tsai-Wu**, **wyboczenie liniowe $K_G$**, **zmęczenie Goodmana**, powłoka+rdzeń).
@@ -127,7 +146,7 @@ BioTop Studio rozdziela swobodną optymalizację fizyczną od rygoru technologic
   # lub bezpośrednio:
   python3 start.py
   ```
-  *(Pierwsze uruchomienie automatycznie utworzy `.venv`, zainstaluje zależności i otworzy przeglądarkę. Opcjonalne przyspieszenie solvera `Voxel-MG`: `pip install numba`. Diagnostyka sprzętu: `python3 start.py --doctor`. Aktualizacja przy zachowaniu `workspace/` i `.env`: `python3 start.py --update`.)*
+  *(Pierwsze uruchomienie automatycznie utworzy `.venv`, zainstaluje zależności i otworzy przeglądarkę. Diagnostyka sprzętu: `python3 start.py --doctor`. Aktualizacja przy zachowaniu `workspace/` i `.env`: `python3 start.py --update`.)*
 
 - **Docker (Linux / macOS / Windows):**
   ```bash
@@ -181,7 +200,7 @@ curl -fsS -X POST http://127.0.0.1:8080/api/pipeline/run \
 ## Dokumentacja, Media Kit i przykłady (PL / EN)
 
 - 📖 **Instrukcja Użytkownika (Web UI):** [Polski (`INSTRUKCJA_UZYTKOWNIKA.md`)](docs/INSTRUKCJA_UZYTKOWNIKA.md) · [English (`USER_GUIDE_EN.md`)](docs/USER_GUIDE_EN.md) — opis 4-etapowego potoku, paradygmatu Zero-Bias, morfogenezy MES/SKO, 12 form konstrukcyjnych i 14 wzorców natury, **struktur szalunkowych i form 2-częściowych (`Formwork`)**, suwaka `bionic_flair`, Galerii Wariantów A/B/C, materiałów, Konwersacyjnego Asystenta Parametrów, pętli AI/Krytyka z uczciwym statusem modeli, widoku 3D, audytu ścianek pod dyszę FDM, bionicznego podziału pod stół drukarki i eksportu FreeCAD/Blender.
-- 🤖 **Instrukcja Asystentów AI i OpenClaw (`biotopo.ai_exchange.v1`):** [Polski (`INSTRUKCJA_ASYSTENTOW_AI.md`)](docs/INSTRUKCJA_ASYSTENTOW_AI.md) · [English (`AI_ASSISTANTS_GUIDE_EN.md`)](docs/AI_ASSISTANTS_GUIDE_EN.md) — dwukierunkowa wymiana danych z **OpenClaw**, **Antigravity IDE**, **Claude**, czatami WWW, Asystentem Parametrów (w tym mostem Grok Bot) oraz automatyzacją botów (`/llms.txt`, `/api/ai/exchange/*`, `/api/ai/assistant/*`, `./biotop_cli.sh exchange`).
+- 🤖 **Instrukcja Asystentów AI i OpenClaw (`biotopo.ai_exchange.v1`):** [Polski (`INSTRUKCJA_ASYSTENTOW_AI.md`)](docs/INSTRUKCJA_ASYSTENTOW_AI.md) · [English (`AI_ASSISTANTS_GUIDE_EN.md`)](docs/AI_ASSISTANTS_GUIDE_EN.md) — dwukierunkowa wymiana danych z **OpenClaw**, **Antigravity IDE**, **Claude**, czatami WWW, Asystentem Parametrów oraz automatyzacją botów (`/llms.txt`, `/api/ai/exchange/*`, `/api/ai/assistant/*`, `./biotop_cli.sh exchange`).
 - 🔌 **Instrukcja Klienta API i Interfejsów Zewnętrznych:** [Polski (`INSTRUKCJA_KLIENTA_API.md`)](docs/INSTRUKCJA_KLIENTA_API.md) · [English (`API_CLIENT_GUIDE_EN.md`)](docs/API_CLIENT_GUIDE_EN.md) — pełna referencja REST API, schemat `BionicSpec`, Python SDK (`BiotopoClient`), Zdalny CLI, uwierzytelnianie `BIOTOPO_API_KEY`, CORS i serwer MCP.
 - ✅ **Publikacja i bezpieczeństwo:** [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · [`CHANGELOG.md`](CHANGELOG.md)
 - 🦞 **Gotowa integracja OpenClaw ([`integrations/openclaw/`](integrations/openclaw/)):**
@@ -209,7 +228,7 @@ curl -fsS -X POST http://127.0.0.1:8080/api/pipeline/run \
 - [`biotopo/models.py`](biotopo/models.py) — modele Pydantic `BionicSpec`, `FormworkSettings` i 11 wbudowanych presetów (w tym szalunki i formy odlewnicze)
 - [`biotopo/materials.py`](biotopo/materials.py) — baza materiałów konstrukcyjnych/druku (w tym `concrete`, `reinforced_concrete`, **`gypsum`**) i presetów grawitacji
 - [`biotopo/formwork_materials.py`](biotopo/formwork_materials.py) — baza 14 materiałów zalewowych (pianki PU, żywice 2K, betony/UHPC, gips, silikon), 9 zbrojeń włóknistych/prętowych oraz kalkulator kompozytu, ciśnienia zalewu, reologii wlewu i egzotermii
-- [`biotopo/ai/param_assistant.py`](biotopo/ai/param_assistant.py) — konwersacyjny Asystent Parametrów (multi-provider + most Grok Bot + fallback offline)
+- [`biotopo/ai/param_assistant.py`](biotopo/ai/param_assistant.py) — konwersacyjny Asystent Parametrów (multi-provider + fallback offline)
 - [`biotopo/engine/`](biotopo/engine/) — dwuskalowa homogenizacja **FFT RVE** (`fft_homogenization.py`), solver Hex8 MES (w tym **dwumateriałowy `final_check` powłoka+rdzeń**, obciążenia klimatyczne/termiczne/modalne i symetria optymalizatora), **SGLD** + **GA / Pareto / MAP-Elites**, linie **Wolffa 3D** i faza wzrostu (`wolff_fields.py`), kanały **Murraya** (`vascular.py`), kreatory statyki (`arch_statics.py`, `shell_formfinding.py`, `tree_statics.py`), synteza SDF, silnik szalunkowy i formy wielosektorowe (`formwork.py`, `modular_mold.py`), szkielety powlekane (`coated_skeleton.py`), przenośna akceleracja **`compute_backend.py` / `narrow_band_sdf.py` / `gpu_kernels_wgpu.py`**, precyzja B-Rep (`manifold3d`) i render 4-rzutowy
 - [`biotopo/print3d/`](biotopo/print3d/) — analiza DfAM pod dyszę FDM, automatyczny obrót na stole, **`Splitter 2.0` (`interlocking.py`: 5 rodzin zazębiających się złączy bionicznych + `assembly_manifest.json`)**, eksport wielomateriałowy **FGM `.3mf` (`export_3mf.py`)** oraz domknięty **Reality Bridge** (`reality_bridge.py`: kupony kalibracyjne i 5 współczynników kompensacji empirycznej)
 - [`biotopo/bridges/`](biotopo/bridges/) — mosty FreeCAD 1.1 i Blender 4.2
@@ -223,7 +242,7 @@ Algorytmy optymalizacji topologicznej, mechaniki materiałów, geometrii różni
 
 - **Julius Wolff** — *Prawo Wolffa* (adaptacja gęstości tkanki kostnej wzdłuż głównych trajektorii naprężeń).
 - **Rik Huiskes** — matematyczne modelowanie przebudowy kości napędzanej gęstością energii odkształcenia (*strain-energy bone remodeling* z *lazy zone*).
-- **Claus Mattheck** — metody *SKO (Soft Kill Option)* oraz *CAO (Computer Aided Optimization)* inspirowane wzrostem drzew i redukcją koncentracji naprężeń karbowych ($K_t$).
+- **Claus Mattheck** — metody *SKO (Soft Kill Option)*, która naśladuje przebudowę kości, oraz *CAO (Computer Aided Optimization)*, która naśladuje wzrost drzew i łagodzi naprężenia w karbach ($K_t$).
 - **Cecil D. Murray** — *Prawo Murraya* rządzące optymalną hierarchią rozgałęzień i doborem średnic w układach transportowo-nośnych.
 - **Martin P. Bendsøe & Ole Sigmund** — metoda *SIMP (Solid Isotropic Material with Penalization)* stanowiąca fundament współczesnej optymalizacji topologicznej MES.
 - **Richard von Mises** — hipoteza wytrzymałościowa energii odkształcenia postaciowego (kryterium naprężeń redukowanych von Misesa w projektowaniu granicznym).

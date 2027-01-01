@@ -252,6 +252,8 @@ def test_windows_installer_regression_guards() -> None:
     assert 'PYTHONUNBUFFERED' in ps1_text
     assert "ensurepip" in ps1_text
     assert "catch {" in ps1_text
+    assert '-in @(".env", "biotop.pid", "workspace")) { continue }' in ps1_text      # an update never deletes projects
+    assert ps1_text.index("& robocopy.exe $OldWorkspace") < ps1_text.index("Remove-Item -LiteralPath $InstallRoot -Recurse")
 
     cli_bat = (REPO_ROOT / "install_windows_cli.bat").read_text(encoding="utf-8")
     assert "install_windows.ps1" in cli_bat
@@ -263,3 +265,85 @@ def test_windows_installer_regression_guards() -> None:
     cff_text = (REPO_ROOT / "CITATION.cff").read_text(encoding="utf-8")
     assert f'version: "{ver}"' in cff_text
     assert "inzbomba/BioTop-Revolution" in cff_text
+
+
+def test_half_made_environment_is_rebuilt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without python3-venv the first start leaves an environment without pip; the next start must not keep it."""
+    import start as start_mod
+
+    venv = tmp_path / ".venv"
+    py = start_mod._venv_python(venv)
+    monkeypatch.setenv("BIOTOPO_VENV_DIR", str(venv))
+    calls = []
+
+    def half_made() -> None:
+        py.parent.mkdir(parents=True)
+        py.write_text("", encoding="utf-8")
+
+    def fails(cmd, **_):
+        half_made()
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(start_mod.subprocess, "check_call", fails)
+    with pytest.raises(SystemExit):
+        start_mod._ensure_venv("en")
+    assert not venv.exists()
+
+    half_made()                                                          # left by an older version of the program
+    (venv / "old").write_text("", encoding="utf-8")
+    monkeypatch.setattr(start_mod, "_has_core_deps", lambda _: False)
+    monkeypatch.setattr(start_mod, "_has_pip", lambda _: False)
+    monkeypatch.setattr(start_mod, "_venv_python_version", lambda _: (3, 12, 0))
+
+    def works(cmd, **_):
+        calls.append(cmd)
+        if "venv" in cmd:
+            half_made()
+
+    monkeypatch.setattr(start_mod.subprocess, "check_call", works)
+    assert start_mod._ensure_venv("en") == py
+    assert not (venv / "old").exists()
+    assert "venv" in calls[0] and "install" in calls[-1]
+
+
+def test_mark_of_the_windows_installer_is_recognised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """PowerShell 5.1 puts a BOM in front of UTF-8 text; the first start must not install everything again."""
+    import start as start_mod
+
+    venv = tmp_path / ".venv"
+    py = start_mod._venv_python(venv)
+    py.parent.mkdir(parents=True)
+    py.write_text("", encoding="utf-8")
+    (venv / ".biotopo_deps_hash").write_text(compute_deps_hash(REPO_ROOT / "requirements.txt", "3.12"), encoding="utf-8-sig")
+    monkeypatch.setenv("BIOTOPO_VENV_DIR", str(venv))
+    monkeypatch.setattr(start_mod, "_has_core_deps", lambda _: True)
+    monkeypatch.setattr(start_mod, "_venv_python_version", lambda _: (3, 12, 0))
+    monkeypatch.setattr(start_mod.subprocess, "check_call", lambda *a, **k: pytest.fail("installs again"))
+    assert start_mod._ensure_venv("en") == py
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_projects_go_to_the_folder_of_the_user(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, encoding: str) -> None:
+    """The Windows installer wrote the manifest with a BOM: it was not read, and an uninstall deleted the projects with the program."""
+    app, docs = tmp_path / "app", tmp_path / "Documents"
+    old = app / "workspace" / "outputs" / "projects"
+    old.mkdir(parents=True)
+    (old / "chair.biotop.json").write_text("old", encoding="utf-8")
+    (old / "both.biotop.json").write_text("old", encoding="utf-8")
+    new = docs / "workspace" / "outputs" / "projects"
+    new.mkdir(parents=True)
+    (new / "both.biotop.json").write_text("newer", encoding="utf-8")
+    (tmp_path / "install_manifest.json").write_text(json.dumps({"workspace_dir": str(docs)}), encoding=encoding)
+    monkeypatch.setenv("BIOTOPO_WORKSPACE_DIR", "x")                      # restored after the test
+    monkeypatch.delenv("BIOTOPO_WORKSPACE_DIR")
+    monkeypatch.setenv("BIOTOPO_ENV_FILE", str(tmp_path / "none.env"))
+
+    bootstrap_runtime_env(app)
+    assert os.environ["BIOTOPO_WORKSPACE_DIR"] == str(docs)
+    assert (new / "chair.biotop.json").read_text(encoding="utf-8") == "old"
+    assert (new / "both.biotop.json").read_text(encoding="utf-8") == "newer"
+    assert (old / "chair.biotop.json").exists()
+
+    (new / "chair.biotop.json").unlink()                                 # deleted by the user: it does not come back
+    bootstrap_runtime_env(app)
+    assert not (new / "chair.biotop.json").exists()

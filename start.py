@@ -333,6 +333,10 @@ def _resolve_pid_file() -> Path:
     return ws_base / "workspace" / "biotop.pid"
 
 
+def _has_pip(py_bin: Path) -> bool:
+    return subprocess.run([str(py_bin), "-c", "import pip"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0
+
+
 def _ensure_venv(lang: str, reinstall: bool = False) -> Path:
     venv_dir = _resolve_venv_dir()
     py_bin = _venv_python(venv_dir)
@@ -346,6 +350,8 @@ def _ensure_venv(lang: str, reinstall: bool = False) -> Path:
             ver_label = ".".join(str(x) for x in venv_ver) if venv_ver else "unknown"
             print(_msg(lang, "rebuilding_incompat_venv", ver=ver_label, cur=platform.python_version()))
             reinstall = True
+    if not reinstall and py_bin.is_file() and not _has_core_deps(py_bin) and not _has_pip(py_bin):       # left half-made, e.g. when python3-venv was missing
+        reinstall = True
 
     if reinstall and venv_dir.exists():
         print(_msg(lang, "rebuilding_venv", venv=venv_dir))
@@ -359,12 +365,13 @@ def _ensure_venv(lang: str, reinstall: bool = False) -> Path:
         except subprocess.CalledProcessError as exc:
             py_mm = f"{sys.version_info[0]}.{sys.version_info[1]}"
             print(_msg(lang, "venv_create_failed", code=exc.returncode, ver=py_mm))
+            shutil.rmtree(venv_dir, ignore_errors=True)                 # half-made: the next start begins again
             raise SystemExit(1) from None
 
     venv_ver = _venv_python_version(py_bin)
     py_mm = f"{venv_ver[0]}.{venv_ver[1]}" if venv_ver else f"{sys.version_info[0]}.{sys.version_info[1]}"
     expected_hash = release_mod.compute_deps_hash(req_file, py_mm)
-    saved_hash = hash_file.read_text(encoding="utf-8").strip() if hash_file.is_file() else ""
+    saved_hash = hash_file.read_text(encoding="utf-8-sig").strip() if hash_file.is_file() else ""      # the Windows installer writes it with a BOM
 
     if reinstall or saved_hash != expected_hash or not _has_core_deps(py_bin):
         print(_msg(lang, "installing_deps"))

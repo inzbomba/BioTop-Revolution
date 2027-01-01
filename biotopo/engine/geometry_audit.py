@@ -181,6 +181,8 @@ def _design_thickness(st, h: float) -> float:
         t = (getattr(st, "wall_data", None) or {}).get("thickness_mm")
     elif st.kind == "shell":
         t = (getattr(st, "shell_data", None) or {}).get("thickness_mm")
+    elif getattr(st, "thickness_start", None) is not None or getattr(st, "thickness_end", None) is not None:
+        t = min(float(v) for v in (st.thickness_start, st.thickness_end) if v is not None)
     else:
         t = 2.0 * min(float(st.radius_start), float(st.radius_end)) * float(getattr(st, "flatten_z", 1.0) or 1.0)
     try:
@@ -303,7 +305,7 @@ def audit_plate_continuity_holes(
     from scipy import ndimage
 
     mesh = _load_mesh(mesh)
-    plates = [st for st in getattr(spec, "strokes", ()) if st.kind in PLATE_KINDS and len(st.points) >= 1]
+    plates = [st for st in getattr(spec, "strokes", ()) if st.kind in PLATE_KINDS and (len(st.points) >= 1 or st.kind != "plate")]      # a shell and a wall carry their own data, `points` stay empty
     out: Dict[str, Any] = {"schema": "biotopo.audit.plate_continuity.v2", "holes": [], "intended_openings": [],
                            "warnings": [], "plates_checked": 0, "surfaces": [], "model_scale": _scale(spec)}
     if not plates:
@@ -460,6 +462,9 @@ def audit_plate_continuity_holes(
                     sub = np.zeros((ci.max() - ci.min() + 3, cj.max() - cj.min() + 3), bool)
                     sub[ci - ci.min() + 1, cj - cj.min() + 1] = True
                     w_cells = max(1.0, 2.0 * float(ndimage.distance_transform_edt(sub).max()) - 1.0)
+                    if all(m["st"].kind == "wall" for m in members) and (len(members) == 1 or w_cells > 3.0):
+                        rejected.append((surf_name, mode, int(len(ci)), "poza obrysem ściany"))
+                        continue              # a wall has a drawn outline: a step beside a stair rail is a shape, only a crack between two walls is a defect
                     elong = float(len(ci)) / (w_cells * w_cells)
                     if elong < 2.5:
                         rejected.append((surf_name, mode, int(len(ci)), "klin w narożu"))
@@ -497,6 +502,10 @@ def audit_plate_continuity_holes(
                                                              "edge": "brak przy krawędzi"}[mode],
                     "cells": int(len(ci)),
                 }
+                if n_int:                                          # what is left round a designed opening is a hole only where it is wide; one row of cells is the rounded edge of the window
+                    left = np.zeros(cells.shape, bool)
+                    left[ci, cj] = True
+                    item["wide_cells"] = int(ndimage.binary_opening(left, structure=np.ones((2, 2))).sum())
                 if fen > 0.01 and mode == "enclosed":
                     item["maybe_fenestration"] = True        # window or defect: the audit cannot tell, keep it
                 if mode == "edge" and m_own["st"].kind == "plate" and _beyond_polyline_end(m_own["st"], np.asarray(c3)):
@@ -704,10 +713,124 @@ def skeleton_patch(merged: Dict[str, Any], holes: Optional[Dict[str, Any]] = Non
     return patch
 
 
+NOTICE_VOXELS = 4_000_000                       # enough for a notice: about 1-3 s
+
+
+def real_holes(audit: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Holes that are surely not in the design: surrounded by material or a gap between plates, in a closed mesh, on average
+    at least two cells wide (one row of empty cells also appears where a steep edge meets the rim, and all round the rounded edge of a designed window)."""
+    if audit.get("odd_columns"):
+        return []
+    h = float(audit.get("voxel_mm") or 0.0)
+    return [r for r in audit.get("holes") or [] if r["type"] in ("otoczona", "szczelina") and not r.get("maybe_fenestration") and r["cells"] * h >= 2.0 * max(r["extent_mm"]) and r.get("wide_cells", r["cells"]) >= 0.5 * r["cells"]]
+
+
+def hole_words(holes: Sequence[Dict[str, Any]]) -> Tuple[str, str]:
+    """One sentence about the largest hole, for people."""
+    from biotopo.notices import pl_num
+
+    big = holes[0]
+    a, b = sorted((float(v) for v in big["extent_mm"]), reverse=True)
+    at = ", ".join(f"{v:.0f}" for v in big["center_mm"])
+    n = len(holes)
+    size = f"{a:.3g} × {b:.3g}"
+    return (f"W części „{big['stroke']}” jest dziura, której nie ma w projekcie: ok. {pl_num(size)} mm koło [{at}] mm" + (f" (takich miejsc jest {n})" if n > 1 else "")
+            + ". Zwykle brakuje tam zakładki między płytami albo część jest za cienka na siatkę: poszerz sąsiednie płyty, pogrub je albo zagęść siatkę.",
+            f"The part “{big['stroke']}” has a hole that is not in the design: about {size} mm near [{at}] mm" + (f" ({n} such places)" if n > 1 else "")
+            + ". Usually neighbouring plates do not overlap there or the part is too thin for the grid: widen the plates, thicken them or refine the grid.")
+
+
+def _still_there(mesh, spec, holes: List[Dict[str, Any]], h: float) -> List[Dict[str, Any]]:
+    """Those of the quick search that a grid with cells 0.65 times as wide finds too. A notch at a sloping rim looked like a hole of 26 x 10 mm on one
+    grid, was dropped for its shape on the next body, and was not there at all on finer cells; a real hole does not depend on the grid."""
+    if not holes or h <= 0.0:
+        return holes
+    try:
+        finer = real_holes(audit_plate_continuity_holes(mesh, spec, voxel_mm=0.65 * h, max_voxels=2 * NOTICE_VOXELS))
+    except ValueError:                                                    # too large for a second look: better said once too often
+        return holes
+    near = lambda a, b: math.dist(a["center_mm"], b["center_mm"]) <= max(*a["extent_mm"], *b["extent_mm"], 4.0 * h)  # noqa: E731
+    return [a for a in holes if any(near(a, b) for b in finer)]
+
+
+def holes_notice(mesh, spec) -> Optional[Dict[str, Any]]:
+    """Notice about a hole in a roof, shell or wall that nobody drew; openwork and windows made by the program are no defects."""
+    from biotopo.engine.finish import openwork
+    from biotopo.notices import notice
+
+    b = spec.bionic
+    fw = getattr(b, "formwork", None)
+    if (spec.external_body is not None or openwork(spec) or float(getattr(b, "bionic_fenestration", 0.0) or 0.0) > 0.01 or (fw is not None and fw.enabled)
+            or not any(st.kind in PLATE_KINDS for st in spec.strokes)):
+        return None
+    from biotopo.engine import thin_skin
+
+    if thin_skin.thin_sheets(spec):
+        holes = thin_skin.holes(spec, _load_mesh(mesh))
+    else:
+        mesh = _load_mesh(mesh)
+        quick = audit_plate_continuity_holes(mesh, spec, max_voxels=NOTICE_VOXELS)
+        holes = _still_there(mesh, spec, real_holes(quick), float(quick.get("voxel_mm") or 0.0))
+    return notice("hole_not_in_design", *hole_words(holes)) if holes else None
+
+
 def audit_geometry(mesh, spec, skeleton: Optional[Dict[str, Any]] = None, voxel_mm: Optional[float] = None) -> Dict[str, Any]:
     """Both audits on one voxel size (convenience for the pipeline / API)."""
     mesh = _load_mesh(mesh)
     h = float(voxel_mm) if voxel_mm else _auto_voxel(np.asarray(mesh.bounds, float), DEFAULT_MAX_VOXELS)
     holes = audit_plate_continuity_holes(mesh, spec, voxel_mm=h)
+    from biotopo.engine import thin_skin
+
+    thin = bool(thin_skin.thin_sheets(spec)) and not holes.get("odd_columns")
+    if thin:                                                                  # sheets thinner than these cells: told from the body itself
+        holes["holes"] = thin_skin.holes(spec, mesh)
     merged = audit_merged_stroke_pairs(mesh, spec, skeleton=skeleton, voxel_mm=h)
-    return {"plate_continuity": holes, "merged_pairs": merged, "skeleton_patch": skeleton_patch(merged, holes)}
+    found, checked = holes["holes"] if thin else real_holes(holes), int(holes.get("plates_checked") or 0)
+    if found:
+        words = hole_words(found)
+    elif holes.get("odd_columns"):
+        words = ("Powierzchnia bryły nie jest zamknięta, więc dziur nie da się pewnie wskazać. Napraw siatkę i sprawdź jeszcze raz.",
+                 "The surface of the body is not closed, so holes cannot be told for sure. Repair the mesh and check again.")
+    elif not checked:
+        words = ("Ta bryła nie ma płyt, powłok ani ścian, w których szukałoby się dziur.", "This body has no plates, shells or walls in which to look for holes.")
+    else:
+        words = (f"Nie ma dziur, których nie byłoby w projekcie. Sprawdzone płyty, powłoki i ściany: {checked}.", f"There are no holes that are not in the design. Plates, shells and walls checked: {checked}.")
+    return {"plate_continuity": holes, "merged_pairs": merged, "skeleton_patch": skeleton_patch(merged, holes),
+            "ok": not found and not holes.get("odd_columns"), "pl": words[0], "en": words[1]}
+
+
+# ------------------------------------------------------------------------------------------------ openings that a person would see
+def _handles(solid: np.ndarray) -> int:
+    """Openings through a body made of cells: pieces + cavities - Euler number."""
+    from scipy.ndimage import label
+
+    s = np.pad(solid, 1)
+    wide = lambda v, axis: v | np.roll(v, 1, axis)  # noqa: E731
+    x, y, z = (wide(s, a) for a in range(3))
+    xy, xz, yz = wide(x, 1), wide(x, 2), wide(y, 2)
+    euler = int(wide(xy, 2).sum()) - int(xy.sum()) - int(xz.sum()) - int(yz.sum()) + int(x.sum()) + int(y.sum()) + int(z.sum()) - int(s.sum())
+    return label(s, np.ones((3, 3, 3), bool))[1] + label(~s)[1] - 1 - euler
+
+
+def openings(mesh: Any, voxel_mm: float, wider: float = 1.1, most: float = 2.0e7) -> int:
+    """Openings of the body wider than about two cells of the grid it was built on.
+
+    The triangles count every pinhole and every slit where two parts almost touch: a shelf with 7 openings had 20, 19 and 21 from round to round.
+    Here gaps up to 2 x `wider` cells are filled first, so only openings that somebody drew are left.
+    """
+    from scipy.ndimage import distance_transform_edt
+
+    from biotopo.engine.final_check import _grid_for, _voxelize
+
+    size = np.asarray(mesh.extents, float) + 6.0 * wider * voxel_mm
+    h = max(0.5 * float(voxel_mm), (float(np.prod(size)) / most) ** (1.0 / 3.0))
+    r = max(wider * float(voxel_mm), 1.5 * h)
+    lo, shape = _grid_for(mesh.bounds, h, pad=int(math.ceil(r / h)) + 2)
+    solid, _odd = _voxelize(mesh, h, lo, shape)
+    far = distance_transform_edt(~solid) * h > r                               # grow by r, then shrink by r
+    return _handles(solid | (distance_transform_edt(~far) * h > r))
+
+
+def closed_opening(old: Any, new: Any, voxel_mm: float) -> bool:
+    """Has the new body lost an opening of the old one? Asked at two sizes, so that one gap just at the limit does not decide."""
+    return all(openings(new, voxel_mm, w) < openings(old, voxel_mm, w) for w in (1.1, 1.6))

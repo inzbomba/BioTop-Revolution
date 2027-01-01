@@ -1,9 +1,9 @@
 {
   "project_name": "Stojak_Sluchawkowy_Bioniczny",
-  "description": "Ergonomiczny bioniczny stojak na słuchawki (130×120×220 mm, PETG): rozłożysta podstawa trójramienna z wycięciem odciążającym, podwójna łabędzia szyja S-curve z ażurowym zastrzałem kręgosłupowym oraz wyprofilowane siodełko pod pałąk.",
+  "description": "Ergonomiczny bioniczny stojak na słuchawki (130×184×220 mm, PETG): podstawa trójramienna wysunięta do przodu, żeby stojak nie przewracał się przy zdejmowaniu słuchawek, z wycięciem odciążającym, podwójna łabędzia szyja S-curve z ażurowym zastrzałem kręgosłupowym oraz wyprofilowane siodełko pod pałąk. Gumowe podkładki pod stopami.",
   "bounding_box_mm": [
     130.0,
-    120.0,
+    184.0,
     220.0
   ],
   "zones": [
@@ -12,8 +12,8 @@
       "role": "ground_contact",
       "shape": "cylinder",
       "center": [
-        -38.0,
-        -34.0,
+        -50.0,
+        -80.0,
         -104.0
       ],
       "radius": 11.0,
@@ -32,8 +32,8 @@
       "role": "ground_contact",
       "shape": "cylinder",
       "center": [
-        38.0,
-        -34.0,
+        50.0,
+        -80.0,
         -104.0
       ],
       "radius": 11.0,
@@ -53,7 +53,7 @@
       "shape": "cylinder",
       "center": [
         0.0,
-        42.0,
+        78.0,
         -104.0
       ],
       "radius": 13.0,
@@ -73,7 +73,7 @@
       "shape": "cylinder",
       "center": [
         0.0,
-        -14.0,
+        22.0,
         92.0
       ],
       "radius": 22.0,
@@ -94,29 +94,29 @@
       "kind": "spine",
       "points": [
         [
-          -38.0,
-          -34.0,
+          -50.0,
+          -80.0,
           -102.0
         ],
         [
-          -28.0,
-          0.0,
+          -44.0,
+          -30.0,
           -101.0
         ],
         [
-          -14.0,
-          32.0,
-          -98.0
+          -24.0,
+          40.0,
+          -98.5
         ],
         [
           0.0,
-          42.0,
+          78.0,
           -96.0
         ]
       ],
-      "radius_start": 8.5,
-      "radius_end": 10.5,
-      "flatten_z": 0.45,
+      "radius_start": 10.0,
+      "radius_end": 13.0,
+      "flatten_z": 0.62,
       "flatten_y": 1.0,
       "mode_hint": null
     },
@@ -125,29 +125,29 @@
       "kind": "spine",
       "points": [
         [
-          38.0,
-          -34.0,
+          50.0,
+          -80.0,
           -102.0
         ],
         [
-          28.0,
-          0.0,
+          44.0,
+          -30.0,
           -101.0
         ],
         [
-          14.0,
-          32.0,
-          -98.0
+          24.0,
+          40.0,
+          -98.5
         ],
         [
           0.0,
-          42.0,
+          78.0,
           -96.0
         ]
       ],
-      "radius_start": 8.5,
-      "radius_end": 10.5,
-      "flatten_z": 0.45,
+      "radius_start": 10.0,
+      "radius_end": 13.0,
+      "flatten_z": 0.62,
       "flatten_y": 1.0,
       "mode_hint": null
     },
@@ -156,24 +156,24 @@
       "kind": "spine",
       "points": [
         [
-          -38.0,
-          -34.0,
-          -102.0
+          -44.0,
+          -30.0,
+          -101.5
         ],
         [
           0.0,
-          -24.0,
-          -101.0
+          -16.0,
+          -100.5
         ],
         [
-          38.0,
-          -34.0,
-          -102.0
+          44.0,
+          -30.0,
+          -101.5
         ]
       ],
-      "radius_start": 7.5,
-      "radius_end": 7.5,
-      "flatten_z": 0.45,
+      "radius_start": 9.0,
+      "radius_end": 9.0,
+      "flatten_z": 0.6,
       "flatten_y": 1.0,
       "mode_hint": null
     },
@@ -183,32 +183,32 @@
       "points": [
         [
           -10.0,
-          38.0,
+          74.0,
           -96.0
         ],
         [
           -14.0,
-          34.0,
+          70.0,
           -48.0
         ],
         [
           -9.0,
-          18.0,
+          54.0,
           8.0
         ],
         [
           -6.0,
-          -2.0,
+          34.0,
           56.0
         ],
         [
           -4.0,
-          -14.0,
+          22.0,
           88.0
         ]
       ],
-      "radius_start": 7.2,
-      "radius_end": 5.4,
+      "radius_start": 7.92,
+      "radius_end": 5.94,
       "flatten_z": 1.0,
       "flatten_y": 0.85,
       "mode_hint": null
@@ -219,32 +219,32 @@
       "points": [
         [
           10.0,
-          38.0,
+          74.0,
           -96.0
         ],
         [
           14.0,
-          34.0,
+          70.0,
           -48.0
         ],
         [
           9.0,
-          18.0,
+          54.0,
           8.0
         ],
         [
           6.0,
-          -2.0,
+          34.0,
           56.0
         ],
         [
           4.0,
-          -14.0,
+          22.0,
           88.0
         ]
       ],
-      "radius_start": 7.2,
-      "radius_end": 5.4,
+      "radius_start": 7.92,
+      "radius_end": 5.94,
       "flatten_z": 1.0,
       "flatten_y": 0.85,
       "mode_hint": null
@@ -255,22 +255,27 @@
       "points": [
         [
           0.0,
-          -24.0,
+          -16.0,
           -99.0
         ],
         [
           0.0,
-          -10.0,
-          -45.0
+          14.0,
+          -42.0
         ],
         [
           0.0,
-          6.0,
-          10.0
+          42.0,
+          8.0
+        ],
+        [
+          0.0,
+          46.0,
+          34.0
         ]
       ],
-      "radius_start": 5.0,
-      "radius_end": 3.8,
+      "radius_start": 6.5,
+      "radius_end": 5.0,
       "flatten_z": 0.85,
       "flatten_y": 1.0,
       "mode_hint": null
@@ -281,17 +286,17 @@
       "points": [
         [
           -13.0,
-          33.0,
+          69.0,
           -44.0
         ],
         [
           0.0,
-          30.0,
+          66.0,
           -42.0
         ],
         [
           13.0,
-          33.0,
+          69.0,
           -44.0
         ]
       ],
@@ -307,17 +312,17 @@
       "points": [
         [
           -8.0,
-          10.0,
+          46.0,
           28.0
         ],
         [
           0.0,
-          8.0,
+          44.0,
           30.0
         ],
         [
           8.0,
-          10.0,
+          46.0,
           28.0
         ]
       ],
@@ -333,27 +338,27 @@
       "points": [
         [
           -34.0,
-          -14.0,
+          22.0,
           83.0
         ],
         [
           -18.0,
-          -14.0,
+          22.0,
           91.0
         ],
         [
           0.0,
-          -14.0,
+          22.0,
           94.0
         ],
         [
           18.0,
-          -14.0,
+          22.0,
           91.0
         ],
         [
           34.0,
-          -14.0,
+          22.0,
           83.0
         ]
       ],
@@ -369,17 +374,17 @@
       "points": [
         [
           -32.0,
-          -28.0,
+          8.0,
           84.0
         ],
         [
           0.0,
-          -29.0,
+          7.0,
           96.0
         ],
         [
           32.0,
-          -28.0,
+          8.0,
           84.0
         ]
       ],
@@ -395,17 +400,17 @@
       "points": [
         [
           -32.0,
-          0.0,
+          36.0,
           84.0
         ],
         [
           0.0,
-          1.0,
+          37.0,
           96.0
         ],
         [
           32.0,
-          0.0,
+          36.0,
           84.0
         ]
       ],
@@ -503,7 +508,8 @@
     "include_self_weight": true,
     "self_weight_factor": 1.0,
     "live_load_mass_kg": null,
-    "gravity_scales_live_load": true
+    "gravity_scales_live_load": true,
+    "floor_friction": 0.5
   },
   "optimizer": {
     "method": "bone_remodeling",

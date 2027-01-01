@@ -29,7 +29,7 @@
   - **FreeCAD 1.1 (`freecad` / `freecadcmd`)** — for exporting `.FCStd` and `.STEP` files and launching the CAD desktop window.
   - **Blender 4.2 (`blender`)** — for exporting `.blend` scenes and opening live previews in Blender.
   - **Ollama** (`127.0.0.1:11434`) or **Claude Code CLI** (`claude`) — for local or subscription-based AI design without API token billing.
-  - **Optional Environment Variables for Paid AI APIs & Bridges:** `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`.
+  - **Optional Environment Variables for Paid AI APIs:** `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`. The easiest way is to enter a key in the program: **Who makes it** → **Connect**.
 
 ### Starting and Stopping the Server
 
@@ -156,17 +156,32 @@ The interface is organized into **5 main areas**:
   - **Per-element zonal override (`OrganicStroke.mode_hint`):** any organic curve (`spine`, `plate`, `ring`) in the JSON/AI spec can set an optional `mode_hint` to override the structural form locally (e.g., `solid_shell` for a seat, `geodesic_diagrid` or `ribbed_monocoque` for a backrest, `skeletal_truss` for legs), smoothly blended in the SDF.
 - **3D Spatial Expansion (`0%`–`100%`)** and **`🌌 Force 3D Spatial Structure`** button: allows arches and buttresses to extend boldly outside the nominal bounding box.
 - **Bionic Expression / AI Flair (`bionic_flair` `0%`–`100%`, default `55%`):** synchronized slider across Tab 1 (`leadBionicFlair`) and Tab 3 (`rngBionicFlair`) controlling both AI imagination directives and real SDF B-surface rib relief & arch undulation (while protecting smooth A-surface contact zones):
+- **What the material is for (`bionic.material_purpose`, `0`–`1`, empty by default):** `0` = sparing: the program slims to the required factor with a small reserve. `0.5` or empty = as always. `1` = generous: nothing is slimmed, branches are fuller, joints softer, the seat or the table top thicker and rounded. The slider changes neither the forces nor the required factor. On a finished body it always counts from the original project, so the old value gives the old body back.
   - `≤ 30%` — **`CAD`**: restrained engineering style with clean, functional lines and minimal sculptural ornament.
   - `31%–70%` — **`Sculptural`**: balanced expressive bionics (16–22 organic curves, clear structural arches and B-surface ribs).
   - `≥ 71%` — **`Avant-Garde`**: bold organic sculpture inspired by Gaudí / Calatrava / Neri Oxman (20–28 curves and deeper sculptural relief).
 - **Auto-select FEM method by character**: automatically pairs the topology optimizer with the chosen bionic pattern and form.
 - **Post-Factum Rebuild**: **`🔄 Rebuild Current Model in This Character`** recomputes the existing geometry in the newly selected pattern without rewriting your prompt.
 
+### Forces on the “AI Decisions” card
+After a click on **🧠 AI Decisions** the card also shows the list **Forces**: what presses, how much and where the number comes from. A mark says whether the value is **from your description** or **assumed by the AI**.
+
+- You can switch off every force, change its value or add your own (a weight in kg or a push from the side in N; beside newtons the program says how many kilograms that is, roughly).
+- Your numbers are kept exactly. The assumptions of the AI are only a hint and do not dictate the shape.
+- **Push from the side** is 10% of the weight the thing carries. This is a rule of thumb, not a standard, so you may enter your own value.
+- A weight, snow or wind moved by hand in the **Physics** tab takes the place of the same force on the list. Nothing counts twice.
+- After the build the list says what was really **computed**. When it is not the proposed number, you see both.
+- A thing that carries nothing (a vase, a sculpture) has an empty list; the check then computes only its own weight and says so. Without an AI the program takes only the numbers of the description, and asks what the thing should hold when there are none.
+- If you click **Create** without a preview, the program chooses the forces itself and shows them after the build. When you change the description, it chooses them anew.
+
+MorfoPilot gives the same list when you ask “What forces?”, “Suggest forces” or “What should it hold?”. The button **✅ Use these forces** puts it on the card.
+
 ### 💬 MorfoPilot AI & Conversational Parameter Tuning
 The legacy standalone Parameter Assistant card in **✨ AI Designer** has been consolidated into **🧬 MorfoPilot AI** (available via the **Prompt Director / MorfoPilot Spotlight** bar, the **`🧬 MorfoPilot AI (Ctrl+K)`** button in the header, and the FEM/DfAM diagnostics buttons), while the underlying `/api/ai/assistant/*` API endpoints remain fully available:
 - **Tunable parameters:** `bounding_box_mm`, `material`, `bio_pattern`, `construction_mode`, `spatial_freedom`, `bionic_flair`, `optimizer_method`, `target_safety_factor`, `gravity_g`, `dynamic_factor`, `force_n`, `live_load_mass_kg`, `snow_kpa`, `wind_kpa`, `wind_dir_deg`, `primary_load_dir`, `volume_fraction`, `cortical_shell_mm`, `trabecular_porosity`, `trabecular_scale_mm`, `mesh_quality`, `nozzle_mm`, and `flat_base_cut`.
 - **Supported providers & billing tiers:**
   - `💳 Claude Code CLI (Subscription)` (`claude_cli`, default) — uses your local Claude Code CLI,
+  - `💳 OpenAI Codex CLI (ChatGPT Subscription)` (`codex_cli`) — uses your ChatGPT Plus/Pro account,
   - `🖥️ Local Ollama ($0 / Offline)` (`ollama_local`) — runs locally at zero API cost,
   - `💲 Google Gemini API`, `💲 Claude Anthropic API`, `💲 OpenAI API` — paid token-based APIs,
   - `⚡ Offline Assistant (Rules / Regex)` (`heuristic_assistant`) — deterministic instant fallback with zero network or external model requirements.
@@ -263,7 +278,8 @@ Selecting a material updates Young's modulus `E`, density, yield/tensile strengt
   - `simp` — classical compliance minimization (SIMP / OC).
   - `stress_constrained` — Von Mises stress-constrained optimization (`≤ σ_allow`).
   - `bone_remodeling` — Wolff's Law (bone remodeling driven by strain energy density).
-  - `sko_tree` — Mattheck's SKO method (biological tree-like growth).
+  - `sko_tree` — Mattheck's SKO method (Soft Kill Option): it imitates the remodelling of bone, material disappears where it hardly works. The growth of trees is described by another of his methods, CAO.
+  - `force_form` — **form from forces**: one solid part in the box, the stiffest for its mass. Every force counts on its own and the worst one leads. The zones `anchor` (supports) and `load` (forces) are enough, with `keep_out` and `solid_body` when needed; no strokes. A support of the shape `box` is a wall the form may hold on to wherever it likes; a `cylinder` is a foot or the eye of a screw. `volume_fraction` means here the volume of the part to the volume of the box and may be small (from 0.01), `filter_radius_mm` is the smallest thickness, and `mesh_quality` sets the grid and the time. Patterns, a hollow inside, formwork, snow and wind do not shape the part; the program says so, and the check of the finished body computes snow and wind. Handles, sockets and feet grow with the form: a zone says where something must be, not which block it is. Exact are the holes, the flat seat of the washer at every hole and the sole of a foot on its support. When a part must have exactly the given shape because it fits something, set `preserve_exact_thickness` in the zone: the program will not change it and will say that its edges stayed sharp.
 - **Target strength (`min. SF`):** `1.0–6.0×` slider (live display of allowable stress `σ_allow` and active **`stress_constraint_active`** status when stress-constrained SIMP/SKO capping is engaged).
 - **Optimizer Mirror Symmetry (`optimizer.symmetry`):** optionally enforces mirror symmetry on density and sensitivity fields across one or more axes (e.g., `["x"]`, `["y"]`, `["z"]`) during FEM optimization so symmetric brackets, canopies, or hubs evolve strictly balanced load paths.
 - **Two-Material Skin+Core Voxel FEM & Composite Mass (`final_check`):**
@@ -355,6 +371,12 @@ Alongside gradient-based optimization and SGLD perturbations, the **Genetic Algo
    - **Design vs. Passive Volume Fraction:** distinguishes achieved density in the optimizable design domain (`volume_fraction_design_achieved`) from total volume fraction including passive solid mounts (`volume_fraction_total_achieved` and `passive_solid_fraction`).
    - **Thin-Member Coarse-FEM Reliability Warning:** if struts or plates span fewer than **`3` FEM elements** across thickness (`min_member_thickness_mm < 3 × elem_mm`), Studio warns that coarse-grid `SF` is optimistic and recommends running **`final_check`** (Final-Body Check).
    - FEM grid resolution, iteration count, STL triangle count, and compute time.
+   - **“Holds” covers every load of the project.** When no computed load case has some load whole, the verdict is “Undecided” and gives its name and size. The button **Check the left-out load too** adds cases: what lies there all the time (books, snow) together with the present ones, a weight that acts instead of others on its own. The present cases stay.
+   - **A force of the list without a place in the project** stops “Holds” too. Click **Put it on top and check**, say in a correction where it acts, or **Leave this force out**. A force you switched off stops nothing.
+   - **The size counts, too.** When the list says 500 kg and 2 kg were computed, the verdict is “Undecided: 500 kg on the list, 2 kg computed”. The same when a force was computed in another direction, or a push “from every side” only from some sides. **Set the force as on the list and check** corrects the project, **Correct the list to what was computed** corrects the list. Rounding up to about 10% does not stop the verdict, and neither does a larger force; the card then shows both numbers.
+   - **The own weight counts, too.** When it is switched off and is over 5% of the computed forces, the verdict is “Undecided: the own weight was not computed” and says how much the thing weighs. **Add the own weight** corrects it. A smaller one gets a small remark.
+   - **Feet without screws.** When the legs push the feet outwards harder than friction holds, the program computes the thing once more with feet that may slide. If a tie or stiff joints take this push, the notice says that no screws are needed. If not, it says how much of the safety factor is lost and how far the feet move apart.
+   - **Program notes after the check** also say what the result leaves out: that only the full load was computed and not half of it (button **Check half of the load too**), that nobody pushed the thing from the side (you may change the proposed force and click **Check a push from the side too**; the cases computed so far stay), that a weight is to stay for months, and that a roof, shell or wall has a hole that is not in the design.
    - **🦶 Ground Contact** section (shown for furniture and objects with `ground_contact` zones): contact area, peak pressure, load balance across feet, and uplift warning if any.
 3. **3D Printing (DfAM):**
    - **`Manifold OK`** badge (`is_watertight == true` indicates a watertight mesh ready for slicing).
@@ -374,16 +396,46 @@ Alongside gradient-based optimization and SGLD perturbations, the **Genetic Algo
      - **Axis + Offset Cut (`custom_cut_axis` + `custom_cut_offset_mm`):** slice along `X`, `Y`, or `Z` at a chosen millimeter offset.
      - **3-Point Arbitrary Plane (`custom_cut_points`):** define any tilted cut plane using three 3D coordinates `[[x1,y1,z1], [x2,y2,z2], [x3,y3,z3]]`.
      - **Auto Lay-Flat (`auto_lay_flat`):** automatically orients split halves flat on their cut face for support-free printing.
-     - **Split seam style (`split_style`) — 5 options:**
-       - `bio_wave_2d` (**default** — `🌊 Bionic Wave 2D`: support-free 2.5D wave keeping build-plate contact 100% flat),
-       - `organic_dovetail` (`🧩 Organic Dovetail`: rounded sliding interlock lobes without sharp stress risers),
-       - `cranial_suture` (`🧬 Cranial Suture 3D`: 3D wavy suture interlock),
-       - `scarf_wave` (`📐 Scarfed Wave Seam (Scarf 35°)`: angled scarf chamfer combined with a gentle wave for larger bonding area),
+     - **Joining the parts (1.6):** the program cuts and joins **every branch on its own**, away from forks and stress peaks.
+       - `Auto` (default): picks a joint for every place and says why in one sentence. Branches get a seam that grows from them: a bud, a liana, a calyx or a shell suture. One common wave runs through openwork and thin walls. A tube gets a crown and stays open inside.
+       - `I choose`: one joint everywhere. Where it does not fit, the program says why and proposes another; nothing is swapped without your consent.
+       - `Mix`: mark a few joints, the program shares them out over the seams. One seam has one joint.
+       - `One style for the whole body`: the split of 1.5, good for straight beams, arches with a keystone and formwork. When a part would be larger than the bed, more than 5% of material would be added or the parts could not be put together, the program refuses and says why.
+       - After the split the list of parts is followed by the **seams with reasons** and the **order of assembly**, checked for collisions. This is a check of geometry, not of strength.
+       - The bar under the scene changes the view: **`Parts`** (moved apart), **`Plates`** (the parts as they go to print, plate by plate), **`Assembly`** (slider, next, back, play; one sentence for every step) and **`Whole model`**. Steps appear only when the program has an order checked for collisions; otherwise it says what is missing.
+       - **Click a part** in the scene or on the list to see its number, size, plate, neighbours, joint and the reason for it.
+       - **`Stresses`** show the stresses of the whole, undivided body on the parts. The joints are not calculated.
+     - **Joints (`split_style`):**
+       - **grow from the form** (the seam is one surface, no lock is glued on):
+         - `grown_bud` (twisted bud, from 10 mm): twisted petals, turn right by about 1/3 of a turn; it hooks when pulled. When several legs stand round one axis, the program turns them in together with one short move (about 30°);
+         - `grown_liana` (liana, from 10 mm): two long twisted petals, turned in the same way;
+         - `grown_calyx` (calyx, from 5.5 mm): petals go straight in, glue holds it; in a tube from 20 mm with a wall from 2 mm it is a crown;
+         - `grown_suture` (shell suture, struts from 12 mm, plates from 6 mm): slides in from the side until it stops; it hooks. A wide place gets a few large, uneven lobes: larger where the wall is thicker and pulled, calmer where the parts are pressed together;
+       - **classic, plain locks** (only when you choose them): `tapered_dovetail` (from 16 mm), `branch_bayonet` (struts from 10 mm), `locking_suture` (walls from 4 mm).;
+       - **for pressed places and plates, glued:** `voussoir_wedge` (wedge, also a classic), `osteomorphic_tia` (osteomorphic interlock);
+       - **line the parts up, glue holds them:**
+       - `bio_wave_2d` (`Bionic wave`, the API default without `split_mode`: one wave through the whole cut, support-free 2.5D wave keeping build-plate contact 100% flat),
+       - `organic_dovetail` (`Rounded teeth`: they line the parts up; despite the API name they have no undercut and do not hook),
+       - `cranial_suture` (`3D cranial wave`: lines the parts up in two directions, no undercut),
+       - `scarf_wave` (`Slanted wavy seam`: larger glued area; the angle depends on thickness: about 34° at 10 mm, 13° at 30 mm, 4° at 100 mm),
        - `flat` (`➖ Flat CAD Cut`: classic planar cut).
-     - **Seam mounting clearance slider (`seam_clearance_mm`):** `0.00–0.50 mm` (step `0.05 mm`, default `0.20 mm`) — creates an assembly fit gap between mating halves.
+     - **`Point at a branch to cut`:** click a branch of the model and the program cuts exactly across it, slanted ones too. Every place can have its own joint, gap and way in. The program then makes no other cuts. A branch held by the model at both ends needs two places.
+     - **`A swelling at the seam`:** off by default. The branch gets thicker at the seam, like the end of a bone; the program says how much material was added.
+     - **A project remembers its split:** joints, gaps, places and ways in. The parts are not saved; open the project, press “Split” and the program calculates them again.
+     - **`Look of the seams`:** visible (the default) or hidden. In a hidden seam the petals of a bud, a liana or a calyx stay inside and one calm line shows outside. It hooks less then. The look can also be set for one branch you point at. A thin branch (below about 14 mm with a 0.4 mm nozzle), a shell suture, a crown, a wave and a plain cut stay visible, and the program says why.
+     - **Glue:** the joint lines the parts up and makes assembly easier, glue binds them. Glue every joint over its whole face. Dry assembly is for a trial fit or for light things.
+     - **A thin neck beside a joint:** where a branch narrows sharply just past a seam, the program says where, how thin it is and how thick it should be. Only then it advises how many outlines to print, or solid infill in that place. It never thickens anything by itself.
+     - **Edges on the bed:** edges of seams that lie on the bed in print get a 0.4 mm bevel. Still, remove what is left of the brim before assembly.
+     - **`A middle like in a bone`:** off by default. The program makes an openwork middle in the parts: dense where the forces are large, sparser where they are small, full at joints, screws and in thin necks. It also works without a split when the model fits the bed. The slider `lighter / stronger` is enough; the thickness of the skin, the hollow share and the size of the pores are under `More`. The part is lighter than a full one but takes longer to print: usually 30–55% longer in slicing trials.
+       - **Print with 100% infill**, lying as in the file. The hollows are already in the body. A slicer with a sparser infill would also leave empty what has to be full; in the test print the neck in which the slicer had put nothing was the one that broke.
+       - Run the check of the finished body first. When the grid of the calculation is too coarse for a part, or there is none, the density comes from the shape alone and the result says so.
+       - Printing with filament: the hollows are closed, which does no harm. For a resin or powder printer the program makes drain holes and larger pores.
+       - The result gives the mass next to the mass of a full part. Small and thin parts stay full, with the reason. Nobody has tested the strength of such a middle yet.
+     - **What is not known:** one small sample has been printed (bud, liana, calyx and shell suture, PLA, seams of about 10 mm). Crowns, waves, hidden seams and large joints have not, and the program does not calculate the strength of joints. Try them dry first.
+     - **`The program picks the gap in the seams`** (on by default): 0.10 mm in a bud, liana, calyx, crown and shell suture, 0.20 mm in a wave and a plain cut. A printer calibration comes before that, and your own number before everything: untick the box and set the `Seam mounting clearance` slider (`0.00–0.50 mm`, `seam_clearance_mm`). The 0.10 comes from one PLA test print with seams of about 10 mm. For another printer, another material or much larger seams, print a small sample first. “One style for the whole body” uses 0.20 mm.
      - **`🎯 Avoid FEM stress peaks (Stress-Guided Cut)`** (`stress_guided`, enabled by default): scans a bed-safe `±16%` window around each nominal cut plane using Von Mises stress from `latest_stress.ply` so seams avoid high-stress zones.
      - **`Dowel pin sockets Ø4.2 mm on split`:** uses 2D cross-section EDT to place `Ø4.2 mm` alignment sockets for standard 4 mm rods/filament.
-   - Click **`✂️ Split to Fit Bed (Stage 4)`**, then use **`📦 Download Split Parts (.ZIP)`** or individual part STL links.
+   - Click **`✂️ Split to Fit Bed (Stage 4)`**, then use **`📦 Download the package: parts, plates, guide`** or individual part STL links. The package holds the parts as STL where they belong in the model, plates ready to slice (`plates/*.3mf`), the manifest and an assembly guide in Polish and English with a picture of every step. The guide is a single HTML file that prints without a network.
 5. **🧪 Formwork & Dosing (when Formwork is active):** reports calculated fill volume (ml / cm³), exact matrix + fiber mass dosing (g), total cost (PLN), peak hydrostatic/foaming pressure (kPa), thermal exotherm vs shell HDT check, **demolding undercut & draft angle report** (`undercut_area_cm2`, `required_draft_deg`), automatic rheology-safe port widening notes, step-by-step casting instructions, and **`📦 Download 2-Part Mold (ZIP)`** / **`open_top_mold.stl`** export.
 6. **Mass in Other Materials:** quick weight comparison for the same geometry across materials in the database.
 7. **Boundary Zones & Features:** clear listing of all anchors, ground contacts, loads, `keep_out` regions, and organic strokes.
@@ -395,6 +447,12 @@ Alongside gradient-based optimization and SGLD perturbations, the **Genetic Algo
 - **Project Manager (`📁 Projects`):**
   - **Server storage:** enter a name and click **`💾 Save Current`** — saves to `workspace/outputs/projects/<id>.biotop.json` and lists it for reopening or deletion.
   - **Local export / import:** download `.biotop.json` to disk or load a saved `.json`/`.biotop.json` file.
+- **A body from a file (v1.6):** `📁 Projects` → **`📥 Import a body (STL, OBJ, GLB, 3MF)`**. Choose the units (the program does not guess them), the scale and the material. The card **Body from a file** on the right then lets you:
+  - read what the program did with the file, its size, mass and number of pieces;
+  - set supports (`Under both ends`, `Whole underside`, by ranges in mm or with `📍 3D click`), forces and loads on the top (kPa, also permanent ones);
+  - press **`🧪 Check the body`**: the same check and verdict as for bodies made here. Stress colours, the split view and force lines then come from this very check, and the legend says so.
+  - Tools that need generator data (growth timeline, variants, resizing) are greyed out with the reason in their tooltip. A second file with separate elements enables the exploded view.
+  - The project keeps the body and its last check, so it reopens with its colours.
 - **Header 3D Downloads & Preview Renders:**
   - **`⬇️ STL (3D Print)`** — primary mesh for slicers (Cura, OrcaSlicer, PrusaSlicer, Bambu Studio).
   - **`⬇️ STEP (Sockets)`** — CAD interface export via FreeCAD bridge.
@@ -427,8 +485,8 @@ Alongside gradient-based optimization and SGLD perturbations, the **Genetic Algo
 ### Workflow C: Printing a Large Model on a Small Printer (e.g., 360 mm on a 220×220 mm Bed)
 1. Compute the model up to Stage 3 and check the **`Walls (Nozzle)`** audit in **3D Printing (DfAM)** for your chosen nozzle (e.g., `0.40 mm`).
 2. In the right **Print Bed & Splitting (Stage 4)** panel, select e.g. `Creality K1 (220×220×250)`. If the part fits diagonally, the badge shows **`Fits (rot 45°)`** and the 3D bed wireframe rotates to match.
-3. If splitting is needed, choose a seam style (e.g., default **`🌊 Bionic Wave 2D`** without seam supports or **`🧩 Organic Dovetail`**), set **Seam mounting clearance** (e.g., `0.20 mm`), keep **`🎯 Avoid FEM stress peaks (Stress-Guided Cut)`** and **`Dowel pin sockets Ø4.2 mm on split`** checked, and click **`✂️ Split to Fit Bed (Stage 4)`**.
-4. Toggle **`🧩 Exploded`** on the 3D toolbar to inspect the cuts, then click **`📦 Download Split Parts (.ZIP)`**.
+3. If splitting is needed, choose a seam style (e.g., default **`🌊 Bionic Wave 2D`** without seam supports or **`🧩 Organic Dovetail`**), leave **The program picks the gap in the seams** on, keep **`🎯 Avoid FEM stress peaks (Stress-Guided Cut)`** and **`Dowel pin sockets Ø4.2 mm on split`** checked, and click **`✂️ Split to Fit Bed (Stage 4)`**.
+4. Toggle **`🧩 Exploded`** on the 3D toolbar to inspect the cuts, then click **`📦 Download the package: parts, plates, guide`**.
 
 ### Workflow D: Lost Composite Formwork or 2-Part / Open-Top Mold for UHPC Concrete & Gypsum
 1. Select the **`🧪 Formwork CF + Epoxy Beam`** preset or enable **`🧪 Formwork & Casting (Formwork)`** in **🧬 Bionics & Mesh**.

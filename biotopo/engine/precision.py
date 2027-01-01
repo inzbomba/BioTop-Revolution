@@ -7,7 +7,7 @@ import manifold3d as mf
 import numpy as np
 import trimesh
 
-from biotopo.models import BionicSpec, FunctionalZone, get_ground_contact_zones, get_ground_plane_z
+from biotopo.models import POLYGON_AXES, BionicSpec, FunctionalZone, get_ground_contact_zones, get_ground_plane_z
 
 
 def _clean_trimesh(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
@@ -170,7 +170,14 @@ def zone_to_manifold(
         cs = mf.CrossSection([poly_pts])
         if cs.is_empty():
             return None
-        return mf.Manifold.extrude(cs, h).translate([0.0, 0.0, float(zone.center[2]) - 0.5 * h])
+        order = POLYGON_AXES[zone.axis]
+        prism = mf.Manifold.extrude(cs, h).translate([0.0, 0.0, float(zone.center[order[2]]) - 0.5 * h])
+        if zone.axis == "z":
+            return prism
+        turn = np.zeros((3, 4))
+        for local, world in enumerate(order):
+            turn[world, local] = 1.0
+        return prism.transform(turn)
 
     if portal_arch and zone.shape == "cylinder" and zone.axis in ("x", "y"):
         solid = _arched_portal_manifold(r, h, zone.axis)
@@ -192,6 +199,77 @@ def zone_to_manifold(
         solid = _orient_manifold(cyl, zone.axis)
 
     return solid.translate(list(zone.center))
+
+
+def _through(body: mf.Manifold, zone: FunctionalZone, cutter: mf.Manifold, reach: float) -> mf.Manifold:
+    """Hole of a screw, longer by the skin that a coarse grid leaves beyond its ends (up to `reach`).
+
+    The body spills a fraction of a grid cell over the wall or floor, so a hole of the declared length would stay blind.
+    Where the material goes on beyond `reach` the hole is blind on purpose and keeps its length.
+    """
+    axis = {"x": 0, "y": 1, "z": 2}[zone.axis]
+    box = cutter.bounding_box()
+    parts = [cutter]
+    for side, end in ((-1.0, box[axis]), (1.0, box[3 + axis])):
+        centre = list(zone.center)
+        centre[axis] = end + side * 0.5 * reach
+        probe = zone_to_manifold(zone.model_copy(update={"center": tuple(centre), "height": reach}), use_hole=True)
+        inside = probe ^ body if probe is not None else None
+        if inside is None or inside.is_empty():
+            continue
+        skins = [q.bounding_box() for q in inside.decompose()]
+        skins = [q for q in skins if side * ((q[axis] if side > 0 else q[3 + axis]) - end) < 0.02]                 # right at the end of the hole, not another wall behind a gap
+        if not skins:
+            continue
+        deep = max(side * ((q[3 + axis] if side > 0 else q[axis]) - end) for q in skins)
+        if deep < reach - 1e-3:
+            centre[axis] = end + side * 0.5 * (deep + 0.2 - 0.02)
+            more = zone_to_manifold(zone.model_copy(update={"center": tuple(centre), "height": deep + 0.22}), use_hole=True)
+            if more is not None:
+                parts.append(more)
+    return parts[0] if len(parts) == 1 else mf.Manifold.batch_boolean(parts, mf.OpType.Add)
+
+
+def _keep_out_cutter(body: mf.Manifold, zone: FunctionalZone, film_mm: float = 1.0) -> Optional[mf.Manifold]:
+    """Cutter of a keep_out zone with its declared size, plus the thin film left where the zone opens at a surface.
+
+    A zone that ends exactly on a face of the body (or a fraction of a millimetre below it) would leave a skin after
+    the boolean. Only such skin is removed: every separate piece of material found within `film_mm` beyond an end of
+    the zone that starts at this end and is thinner than `film_mm`. Where the material continues, the pocket ends where the spec says.
+    """
+    cutter = zone_to_manifold(zone, use_hole=False, height_pad=0.0)
+    if cutter is None or zone.shape in ("sphere", "ellipsoid"):
+        return cutter
+    axis = {"x": 0, "y": 1, "z": 2}[zone.axis] if zone.shape not in ("box", "dome") else 2
+    half_h = 0.5 * max(1.0, float(zone.height))
+    films: List[mf.Manifold] = []
+    for side in (-1.0, 1.0):
+        if zone.shape == "dome" and side > 0:
+            continue                                                  # only the flat bottom of a dome can leave a skin
+        end = float(zone.center[axis]) + side * half_h
+        shift = [0.0, 0.0, 0.0]
+        shift[axis] = side * film_mm
+        # material in the layer just beyond the flat end of the zone (same cross-section, `film_mm` thick)
+        beyond = cutter.translate(shift) - cutter
+        normal = [0.0, 0.0, 0.0]
+        normal[axis] = side
+        layer = beyond.trim_by_plane(normal, side * end) ^ body
+        for piece in layer.decompose() if not layer.is_empty() else ():
+            box = piece.bounding_box()
+            far, near = (box[3 + axis], box[axis]) if side > 0 else (box[axis], box[3 + axis])
+            if piece.volume() > 0.0 and side * (near - end) < 1e-2 and side * (far - end) < film_mm - 1e-3:
+                films.append(piece)
+    if not films:
+        return cutter
+    # overlap the zone by a hair so that the film and the pocket leave no coplanar wall between them
+    grown = []
+    for piece in films:
+        for side in (-1.0, 1.0):
+            back = [0.0, 0.0, 0.0]
+            back[axis] = side * 0.02
+            grown.append(piece.translate(back))
+        grown.append(piece)
+    return cutter + mf.Manifold.batch_boolean(grown, mf.OpType.Add)
 
 
 def _filter_significant_components(man: mf.Manifold, min_vol_ratio: float = 0.015) -> mf.Manifold:
@@ -380,7 +458,7 @@ def apply_precision_cad_finish(
 
             for z in spec.zones:
                 if z.role == "keep_out":
-                    ko = zone_to_manifold(z, use_hole=False, height_pad=2.0)
+                    ko = _keep_out_cutter(man, z)
                     if ko is not None:
                         cut_solids.append(ko)
 
@@ -410,6 +488,7 @@ def apply_precision_cad_finish(
                         and z.shape == "cylinder"
                         and z.hole_radius > 0.2
                         and z.radius > z.hole_radius + 1.0
+                        and getattr(z, "add_solid_boss", None) is not False
                     ):
                         # Precision flat seating collar slightly recessed into organic blend
                         boss_r = max(z.hole_radius + 1.5, z.radius * 0.94)
@@ -451,11 +530,11 @@ def apply_precision_cad_finish(
                         else:
                             hole = zone_to_manifold(z, use_hole=True, height_pad=hole_pad)
                         if hole is not None:
-                            cut_solids.append(hole)
+                            cut_solids.append(_through(man, z, hole, max(4.0, 2.5 * float(voxel_mm))))
                             stats["holes_cut"] += 1
 
                 elif z.role == "keep_out":
-                    ko = zone_to_manifold(z, use_hole=False, height_pad=2.0)
+                    ko = _keep_out_cutter(man, z)
                     if ko is not None:
                         cut_solids.append(ko)
 

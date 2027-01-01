@@ -61,6 +61,12 @@ class Material(BaseModel):
         default=None,
         description="Optional D15 orthotropic strengths {Xt, Xc, Yt, Yc, Zt, Zc, Sxy, Sxz, Syz} [MPa].",
     )
+    tensile_crack_mpa: Optional[float] = Field(
+        default=None,
+        gt=0.0,
+        description="Brittle materials only: tension at which the material itself cracks [MPa] (concrete: mean f_ctm, EN 1992-1-1 table 3.1). "
+        "final_check compares it with the largest principal stress and warns; the verdict does not depend on it.",
+    )
     min_feature_mm: float = Field(description="Smallest reliable printable strut/wall [mm]")
     max_overhang_deg: float = Field(default=45.0, description="Max self-supporting overhang from vertical [deg]")
     cost_per_kg_pln: float = 0.0
@@ -137,34 +143,34 @@ MATERIALS: Dict[str, Material] = {
         Material(
             id="concrete_3dp", name="Beton drukowany 3D (3DCP)", process="3DCP", E_mpa=30000,
             E_dyn_mpa=30000, E_long_mpa=10000, nu=0.2,
-            density_kg_m3=2300, yield_mpa=3.0, compressive_strength_ratio=6.0, z_strength_factor=0.7, mu_static=0.55, min_feature_mm=40.0,
+            density_kg_m3=2300, yield_mpa=3.0, tensile_crack_mpa=3.0, compressive_strength_ratio=6.0, z_strength_factor=0.7, mu_static=0.55, min_feature_mm=40.0,
             max_overhang_deg=20, cost_per_kg_pln=0.6, color_hex="#b5aea3",
             note="Wytrzymałość na ROZCIĄGANIE ~3 MPa (ściskanie ~40 MPa) – liczone konserwatywnie",
         ),
         Material(
             id="concrete", name="Beton konstrukcyjny C30/37 (czysty beton)", process="Szalunek / Odlew", E_mpa=33000,
             E_dyn_mpa=33000, E_long_mpa=11000, nu=0.2,
-            density_kg_m3=2400, yield_mpa=3.0, compressive_strength_ratio=6.0, z_strength_factor=0.95, mu_static=0.55, min_feature_mm=15.0,
+            density_kg_m3=2400, yield_mpa=3.0, tensile_crack_mpa=2.9, compressive_strength_ratio=6.0, z_strength_factor=0.95, mu_static=0.55, min_feature_mm=15.0,
             max_overhang_deg=90, cost_per_kg_pln=0.28, color_hex="#a9a49c",
             note="Czysty beton niezbrojony C30/37: rozciąganie ~3 MPa, ściskanie ~37 MPa (liczone konserwatywnie po rozciąganiu), szalunek bez limitu zwisu",
         ),
         Material(
             id="reinforced_concrete", name="Żelbet (beton C35/45 + zbrojenie stalowe B500)", process="Szalunek / Prefabrykat", E_mpa=36000,
             E_dyn_mpa=33000, E_long_mpa=11000, nu=0.2,
-            density_kg_m3=2500, yield_mpa=25.0, z_strength_factor=0.95, mu_static=0.55, min_feature_mm=35.0,
+            density_kg_m3=2500, yield_mpa=25.0, tensile_crack_mpa=3.2, z_strength_factor=0.95, mu_static=0.55, min_feature_mm=35.0,
             max_overhang_deg=90, cost_per_kg_pln=0.85, color_hex="#8f9296",
             note="Żelbet (beton zbrojony prętami stalowymi): kompozytowa wytrzymałość projektowa ~25 MPa (ściskanie betonu + rozciąganie stali), idealny na mosty i stropy",
         ),
         Material(
             id="gypsum", name="Gips konstrukcyjny / alfa-gips odlewniczy", process="Szalunek / Odlew", E_mpa=8500, nu=0.24,
-            density_kg_m3=1750, yield_mpa=4.5, compressive_strength_ratio=4.5, z_strength_factor=0.95, mu_static=0.45, min_feature_mm=6.0,
+            density_kg_m3=1750, yield_mpa=4.5, tensile_crack_mpa=4.5, compressive_strength_ratio=4.5, z_strength_factor=0.95, mu_static=0.45, min_feature_mm=6.0,
             max_overhang_deg=90, cost_per_kg_pln=3.50, color_hex="#edeae4",
             note="Gips odlewniczy wysokiej twardości (alfa-gips): rozciąganie/zginanie ~4.5 MPa, ściskanie ~20 MPa; idealny do makiet i demonstratorów w formach.",
         ),
         Material(
             id="geopolymer", name="Geopolimer / glina stabilizowana (3DCP)", process="3DCP", E_mpa=12000,
             E_dyn_mpa=12000, E_long_mpa=4800,
-            nu=0.2, density_kg_m3=1900, yield_mpa=1.5, z_strength_factor=0.7, mu_static=0.50, min_feature_mm=40.0,
+            nu=0.2, density_kg_m3=1900, yield_mpa=1.5, tensile_crack_mpa=1.5, z_strength_factor=0.7, mu_static=0.50, min_feature_mm=40.0,
             max_overhang_deg=15, cost_per_kg_pln=0.4, color_hex="#c49a6c",
             note="Niskoemisyjny, rozciąganie ~1.5 MPa",
         ),

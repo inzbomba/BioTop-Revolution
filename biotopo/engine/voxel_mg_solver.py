@@ -37,6 +37,7 @@ the explicit fallback is SuperLU (up to ``direct_max_free``) or pyamg CG with ri
 from __future__ import annotations
 
 import os
+import threading
 import time
 from itertools import product
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -45,6 +46,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.sparse.linalg import splu
 
+from .cancel import check_cancelled, report_progress
 from .fem import CORNERS, hex8_unit_matrices
 from .matrix_free_fem import _kron_dofs, _sub_cell_interpolation
 
@@ -65,57 +67,29 @@ class VoxelMGError(RuntimeError):
 
 
 # ------------------------------------------------------------------------------------------------ kernels
-def _ebe_shared_loop(u, edof, w, ke, out):
-    # out += sum_e w_e * ke (u_e); edof -1 = constrained / absent DOF.
-    ue = np.empty(24)
-    for e in range(edof.shape[0]):
-        for a in range(24):
-            d = edof[e, a]
-            ue[a] = u[d] if d >= 0 else 0.0
-        we = w[e]
-        for b in range(24):
-            d = edof[e, b]
-            if d >= 0:
-                s = 0.0
-                for a in range(24):
-                    s += ke[b, a] * ue[a]
-                out[d] += we * s
-
-
-def _ebe_general_loop(u, edof, kes, out):
-    ue = np.empty(24)
-    for e in range(edof.shape[0]):
-        for a in range(24):
-            d = edof[e, a]
-            ue[a] = u[d] if d >= 0 else 0.0
-        for b in range(24):
-            d = edof[e, b]
-            if d >= 0:
-                s = 0.0
-                for a in range(24):
-                    s += kes[e, b, a] * ue[a]
-                out[d] += s
-
-
-def _ebe_shared_slabs(u, edof, w, ke, out, slab_ptr):
-    # Elements are sorted by x index; x-slabs of equal parity share no node: two race-free parallel passes.
+# Column by column: every unknown of the element is added to all 24 sums at once, so the processor does several additions in
+# one step. The sums come out in the same order as row by row, so not one digit changes. `ket` is the transposed matrix.
+def _ebe_shared_slabs(u, edof, w, ket, out, slab_ptr):
+    # Elements are sorted by x index; x-slabs of equal parity share no node: two race-free parallel passes. Every unknown gets
+    # its parts in the same order for any number of threads, so the result does not depend on the computer.
     ns = slab_ptr.shape[0] - 1
     for parity in range(2):
         for s in prange((ns - parity + 1) // 2):
             i = 2 * s + parity
-            ue = np.empty(24)
+            fe = np.empty(24, out.dtype)
             for e in range(slab_ptr[i], slab_ptr[i + 1]):
+                fe[:] = 0.0
                 for a in range(24):
                     d = edof[e, a]
-                    ue[a] = u[d] if d >= 0 else 0.0
+                    if d >= 0:
+                        ua = u[d]
+                        for b in range(24):
+                            fe[b] += ket[a, b] * ua
                 we = w[e]
                 for b in range(24):
                     d = edof[e, b]
                     if d >= 0:
-                        acc = 0.0
-                        for a in range(24):
-                            acc += ke[b, a] * ue[a]
-                        out[d] += we * acc
+                        out[d] += we * fe[b]
 
 
 def _ebe_general_slabs(u, edof, kes, out, slab_ptr):
@@ -123,27 +97,126 @@ def _ebe_general_slabs(u, edof, kes, out, slab_ptr):
     for parity in range(2):
         for s in prange((ns - parity + 1) // 2):
             i = 2 * s + parity
-            ue = np.empty(24)
+            fe = np.empty(24, out.dtype)
             for e in range(slab_ptr[i], slab_ptr[i + 1]):
+                fe[:] = 0.0
                 for a in range(24):
                     d = edof[e, a]
-                    ue[a] = u[d] if d >= 0 else 0.0
+                    if d >= 0:
+                        ua = u[d]
+                        for b in range(24):
+                            fe[b] += kes[e, a, b] * ua
                 for b in range(24):
                     d = edof[e, b]
                     if d >= 0:
-                        acc = 0.0
-                        for a in range(24):
-                            acc += kes[e, b, a] * ue[a]
-                        out[d] += acc
+                        out[d] += fe[b]
+
+
+# Vectors: the steps of the smoother and of CG, several in one pass over the memory, which is what limits the speed here.
+def _smooth_first(b, dinv, c, r, d, x):
+    for i in prange(len(b)):
+        r[i] = b[i]
+        d[i] = x[i] = c * dinv[i] * b[i]
+
+
+def _smooth_again(b, q, dinv, c, r, d, x):
+    for i in prange(len(b)):
+        r[i] = b[i] - q[i]
+        d[i] = c * dinv[i] * r[i]
+        x[i] += d[i]
+
+
+def _smooth_step(q, dinv, c1, c2, r, d, x):
+    for i in prange(len(q)):
+        r[i] -= q[i]
+        d[i] = c1 * d[i] + c2 * dinv[i] * r[i]
+        x[i] += d[i]
+
+
+def _csr_times(ptr, idx, val, x, y, keep, sign, b):
+    # y = keep * y + sign * A x + b (b may be empty)
+    more = len(b) > 0
+    for i in prange(len(ptr) - 1):
+        t = keep * y[i]
+        for k in range(ptr[i], ptr[i + 1]):
+            t += sign * val[k] * x[idx[k]]
+        y[i] = t + b[i] if more else t
+
+
+ENOUGH = 60_000                                                      # unknowns
+TRIAL_LASTS = 20.0                                                   # seconds: after that the computer may be busier or freer than before
+_LAST_TRIAL: Dict[str, Tuple[float, int, int]] = {}                  # (when, threads found, most allowed)
+PIECE = 4096                                                         # sums are made of pieces of this length, added in order: the same digits for any number of threads
+
+
+def _dot_pieces(a, b, part):
+    for k in prange(len(part)):
+        t = 0.0
+        for i in range(k * PIECE, min(len(a), (k + 1) * PIECE)):
+            t += a[i] * b[i]
+        part[k] = t
+
+
+def _cg_step(alpha, p, ap, x, r, part):
+    # x += alpha p, r -= alpha A p; squares of r, p and x in `part`
+    for k in prange(part.shape[0]):
+        rr = pp = xx = 0.0
+        for i in range(k * PIECE, min(len(x), (k + 1) * PIECE)):
+            x[i] += alpha * p[i]
+            r[i] -= alpha * ap[i]
+            rr += r[i] * r[i]
+            pp += p[i] * p[i]
+            xx += x[i] * x[i]
+        part[k, 0], part[k, 1], part[k, 2] = rr, pp, xx
+
+
+def _next_direction(z, beta, p):
+    for i in prange(len(p)):
+        p[i] = z[i] + beta * p[i]
+
+
+def _clear(out):
+    for i in prange(len(out)):
+        out[i] = 0
+
+
+def _scaled_copy(a, c, out):
+    for i in prange(len(a)):
+        out[i] = c * a[i]
+
+
+def _compiled(loop, **options):
+    """Compiled once per computer, not once per start of the program; where nothing can be stored, once per start."""
+    try:
+        return njit(cache=True, **options)(loop)
+    except RuntimeError:                                             # no folder that this user may write to
+        return njit(**options)(loop)
 
 
 if njit is not None:
-    _ebe_shared_jit = njit(cache=False)(_ebe_shared_loop)
-    _ebe_general_jit = njit(cache=False)(_ebe_general_loop)
-    _ebe_shared_par_jit = njit(parallel=True, cache=False)(_ebe_shared_slabs)
-    _ebe_general_par_jit = njit(parallel=True, cache=False)(_ebe_general_slabs)
+    _ebe_shared_par_jit, _ebe_general_par_jit = _compiled(_ebe_shared_slabs, parallel=True), _compiled(_ebe_general_slabs, parallel=True)
+    _smooth_first_jit, _smooth_again_jit, _smooth_step_jit = (_compiled(q, parallel=True) for q in (_smooth_first, _smooth_again, _smooth_step))
+    _csr_jit, _dot_jit, _cg_step_jit, _next_jit, _copy_jit, _clear_jit = (_compiled(q, parallel=True) for q in (_csr_times, _dot_pieces, _cg_step, _next_direction, _scaled_copy, _clear))
 else:  # pragma: no cover
-    _ebe_shared_jit = _ebe_general_jit = _ebe_shared_par_jit = _ebe_general_par_jit = None
+    _ebe_shared_par_jit = _ebe_general_par_jit = None
+
+
+_ONE_AT_A_TIME = threading.RLock()                                 # one of the engines behind numba (the only one on many Macs) ends the program when two Python threads start parallel loops together
+
+
+def _parallel(threads, loop, *args):
+    import numba
+
+    with _ONE_AT_A_TIME:
+        before = numba.get_num_threads()
+        numba.set_num_threads(min(threads, numba.config.NUMBA_NUM_THREADS))
+        try:
+            loop(*args)
+        finally:
+            numba.set_num_threads(before)
+
+
+_NONE32 = np.zeros(0, np.float32)
 
 
 def _ebe_numpy(u, edof, w, ke, kes, n):
@@ -199,39 +272,16 @@ def _slab_ptr(ijk: np.ndarray, nx: int) -> np.ndarray:
 
 
 def memory_budget_bytes() -> int:
-    """Half of the memory that is still available to this process (cgroup limit or MemAvailable)."""
-    avail = None
-    try:
-        with open("/proc/meminfo") as fh:
-            for line in fh:
-                if line.startswith("MemAvailable:"):
-                    avail = int(line.split()[1]) * 1024
-                    break
-    except OSError:
-        pass
-    try:  # cgroup v2 limit of the process (e.g. a ladownia scope)
-        with open("/proc/self/cgroup") as fh:
-            rel = fh.read().strip().split("::")[-1]
-        base = "/sys/fs/cgroup" + rel
-        while base.startswith("/sys/fs/cgroup") and len(base) > len("/sys/fs/cgroup"):
-            mx = os.path.join(base, "memory.max")
-            if os.path.exists(mx):
-                with open(mx) as fh:
-                    v = fh.read().strip()
-                if v != "max":
-                    with open(os.path.join(base, "memory.current")) as fh:
-                        cur = int(fh.read().strip())
-                    lim = int(v) - cur
-                    avail = lim if avail is None else min(avail, lim)
-            base = os.path.dirname(base)
-    except (OSError, ValueError):
-        pass
-    return int(0.5 * avail) if avail else 8 << 30
+    """Half of the memory that is still available to this process (limit of its group or of the computer, see `memory_room`)."""
+    from biotopo.engine.memory_room import free_bytes
+
+    avail = free_bytes()
+    return 8 << 30 if avail is None else int(0.5 * avail)
 
 
 class _Level:
     __slots__ = ("ijk", "dims", "slab", "enode", "edof", "nfree", "w", "kes", "node_ijk", "free_idx", "supp",
-                 "dinv", "cheb", "coarsen", "P", "PT", "factors")
+                 "dinv", "cheb", "coarsen", "P", "PT", "factors", "w_low", "dinv_low", "P_low", "PT_low", "work")
 
     def __init__(self):
         self.kes = None
@@ -240,6 +290,7 @@ class _Level:
         self.cheb = None
         self.P = None
         self.PT = None
+        self.work = None
 
 
 class VoxelMultigrid:
@@ -255,11 +306,15 @@ class VoxelMultigrid:
     interpolation glues them together, which made thin lattices converge slowly). Each copy keeps the trilinear
     weights, so linear fields stay exactly representable and the coarse operators remain exact element-wise
     Galerkin products (coarse "sub-elements" = coarse cells with their node copies).
+
+    ``single=True`` (default, needs numba): the V-cycle, which only guesses the next step of CG, runs in single precision, half
+    the memory traffic. The operator of the finest level, CG and its stopping test stay in double precision, so the answer
+    is as exact as before. ``parallel``: threads as told by `cores.numba_threads`, at most; `tune` picks the fastest number.
     """
 
     def __init__(self, el_ijk, frac, E_elem, nu, h, fixed_dofs, *, ke_unit=None, extra_K=None,
                  coarse_dofs=20000, degree=2, coarse_degree=None, eig_lower=0.05, max_levels=None,
-                 parallel=False, use_numba=True, max_bytes=None, cycle="V", split_nodes=True):
+                 parallel=False, use_numba=True, max_bytes=None, cycle="V", split_nodes=True, single=True):
         t0 = time.perf_counter()
         if cycle not in ("V", "W"):
             raise ValueError("cycle must be 'V' or 'W'")
@@ -279,9 +334,17 @@ class VoxelMultigrid:
         self.degree = int(degree)
         self.coarse_degree = int(degree + 2 if coarse_degree is None else coarse_degree)
         self.eig_lower = float(eig_lower)
-        self.use_numba = bool(use_numba) and _ebe_shared_jit is not None
+        self.use_numba = bool(use_numba) and _ebe_shared_par_jit is not None
         self.parallel = bool(parallel) and self.use_numba
+        self.threads = 1
+        if self.parallel:
+            import numba
+
+            self.threads = int(numba.get_num_threads())
+        self.most, self.tuned = self.threads, 0.0
+        self.single = False
         self.ke = np.ascontiguousarray(ke_unit * float(h))
+        self.ket = np.ascontiguousarray(self.ke.T)
 
         # ---- level 0: _VoxelFEM numbering, elements sorted lexicographically (x-slabs contiguous)
         enodes, node_ijk = voxel_node_numbering(el)
@@ -326,6 +389,9 @@ class VoxelMultigrid:
         self.coarse_dofs = int(coarse_dofs)
         self.max_bytes = memory_budget_bytes() if max_bytes is None else int(max_bytes)
         self._build_hierarchy(max_levels)
+        if single and self.use_numba:
+            self._lower()
+        self.tune()
         self.setup_seconds = time.perf_counter() - t0
 
     # ---------------------------------------------------------------------------------- hierarchy
@@ -474,35 +540,80 @@ class VoxelMultigrid:
         return kes
 
 
+    def _lower(self) -> None:
+        """The arrays of the V-cycle in single precision; the element matrices of the coarse levels are kept only so."""
+        low = np.float32
+        for lvl in self.levels[:-1]:
+            if lvl.kes is not None:
+                lvl.kes = lvl.kes.astype(low)
+            lvl.w_low = None if lvl.w is None else lvl.w.astype(low)
+            lvl.dinv_low = lvl.dinv.astype(low)
+            lvl.P_low, lvl.PT_low = lvl.P.astype(low), lvl.PT.astype(low)
+            lvl.work = {k: np.zeros(lvl.nfree, low) for k in "bxrdq"}
+        if len(self.levels) > 1:
+            self.levels[-1].work = {k: np.zeros(self.levels[-1].nfree, low) for k in "bx"}
+        self.ket_low = np.ascontiguousarray(self.ket.astype(low))
+        self.extra_low = None if self.extra is None else self.extra[1].astype(low)
+        self.single = True
+
+    def tune(self) -> None:
+        """Try a few numbers of threads on the real work and keep the fastest: on a busy computer, or where the memory is the
+        bottleneck, fewer are faster. Costs a few steps; the numbers do not depend on it."""
+        if not self.parallel:
+            return
+        if self.levels[0].nfree < ENOUGH:
+            self.threads = 1
+            return
+        if self.most < 3:
+            return
+        when, said, most = _LAST_TRIAL.get("found", (-1e9, 1, 0))
+        if time.perf_counter() - when < TRIAL_LASTS and most == self.most:      # the many small windows of one check do not each ask again
+            self.threads, self.tuned = said, when
+            return
+        u, best = np.ones(self.levels[0].nfree), None
+        for n in sorted({max(2, (self.most + 1) // 4), max(2, (self.most + 1) // 3), max(2, (self.most + 1) // 2), self.most}):
+            self.threads = n
+            took = []
+            for _ in range(2):
+                t = time.perf_counter()
+                self.vcycle(u)
+                took.append(time.perf_counter() - t)
+            if best is not None and min(took) > 1.5 * best[0]:        # it only gets worse from here
+                break
+            if best is None or min(took) < 0.93 * best[0]:            # more threads only when they really help
+                best = (min(took), n)
+        self.threads, self.tuned = best[1], time.perf_counter()
+        _LAST_TRIAL["found"] = (self.tuned, self.threads, self.most)
+
+    def _share(self, work: int) -> int:
+        """Threads for a loop of about `work` unknowns: sharing out a short one costs more than it gives."""
+        return self.threads if work >= ENOUGH else 1
+
     # ---------------------------------------------------------------------------------- operators
-    def matvec(self, l: int, u: np.ndarray) -> np.ndarray:
+    def matvec(self, l: int, u: np.ndarray, out: Optional[np.ndarray] = None) -> np.ndarray:
+        """K u on level `l`, in the precision of `out` (double when not given)."""
         lvl = self.levels[l]
-        out = np.zeros(lvl.nfree)
+        n = self._share(lvl.nfree)
+        if out is None:
+            out = np.zeros(lvl.nfree)
+        else:
+            _parallel(n, _clear_jit, out)
+        low = out.dtype == np.float32
         if lvl.kes is None:
             if self.use_numba:
-                if self.parallel:
-                    _ebe_shared_par_jit(u, lvl.edof, lvl.w, self.ke, out, lvl.slab)
-                else:
-                    _ebe_shared_jit(u, lvl.edof, lvl.w, self.ke, out)
+                _parallel(n, _ebe_shared_par_jit, u, lvl.edof, lvl.w_low if low else lvl.w, self.ket_low if low else self.ket, out, lvl.slab)
             else:
                 out += _ebe_numpy(u, lvl.edof, lvl.w, self.ke, None, lvl.nfree)
             if self.extra is not None:
                 _, xk, xed, xslab = self.extra
                 if self.use_numba:
-                    if self.parallel:
-                        _ebe_general_par_jit(u, xed, xk, out, xslab)
-                    else:
-                        _ebe_general_jit(u, xed, xk, out)
+                    _parallel(n, _ebe_general_par_jit, u, xed, self.extra_low if low else xk, out, xslab)
                 else:
                     out += _ebe_numpy(u, xed, None, None, xk, lvl.nfree)
+        elif self.use_numba:
+            _parallel(n, _ebe_general_par_jit, u, lvl.edof, lvl.kes, out, lvl.slab)
         else:
-            if self.use_numba:
-                if self.parallel:
-                    _ebe_general_par_jit(u, lvl.edof, lvl.kes, out, lvl.slab)
-                else:
-                    _ebe_general_jit(u, lvl.edof, lvl.kes, out)
-            else:
-                out += _ebe_numpy(u, lvl.edof, None, None, lvl.kes, lvl.nfree)
+            out += _ebe_numpy(u, lvl.edof, None, None, lvl.kes, lvl.nfree)
         return out
 
     def _diagonal(self, l):
@@ -626,9 +737,70 @@ class VoxelMultigrid:
             x += lvl.P @ self._cycle(l + 1, lvl.PT @ r)
         return self._smooth(l, b, x)
 
+    def _smooth_low(self, l, first):
+        lvl, n = self.levels[l], self._share(self.levels[l].nfree)
+        w, f = lvl.work, np.float32
+        theta, delta = lvl.cheb
+        if first:
+            _parallel(n, _smooth_first_jit, w["b"], lvl.dinv_low, f(1.0 / theta), w["r"], w["d"], w["x"])
+        else:
+            self.matvec(l, w["x"], w["q"])
+            _parallel(n, _smooth_again_jit, w["b"], w["q"], lvl.dinv_low, f(1.0 / theta), w["r"], w["d"], w["x"])
+        sigma = theta / delta
+        rho = 1 / sigma
+        for _ in range((self.degree if l == 0 else self.coarse_degree) - 1):
+            self.matvec(l, w["d"], w["q"])
+            rho_new = 1 / (2 * sigma - rho)
+            _parallel(n, _smooth_step_jit, w["q"], lvl.dinv_low, f(rho_new * rho), f(2 * rho_new / delta), w["r"], w["d"], w["x"])
+            rho = rho_new
+
+    def _cycle_low(self, l):
+        """`_cycle` in single precision, from work["b"] to work["x"] of the level."""
+        lvl, one = self.levels[l], np.float32(1.0)
+        w = lvl.work
+        if l == len(self.levels) - 1:
+            w["x"][:] = 0.0 if self.coarse_lu is None else self.coarse_lu.solve(w["b"].astype(np.float64))
+            return
+        self._smooth_low(l, True)
+        down, n = self.levels[l + 1].work, self._share(lvl.nfree)
+        for _ in range(2 if self.cycle == "W" and l + 2 < len(self.levels) else 1):
+            self.matvec(l, w["x"], w["q"])
+            _parallel(n, _next_jit, w["b"], -one, w["q"])          # q = b - q
+            _parallel(n, _csr_jit, lvl.PT_low.indptr, lvl.PT_low.indices, lvl.PT_low.data, w["q"], down["b"], np.float32(0.0), one, _NONE32)
+            self._cycle_low(l + 1)
+            _parallel(n, _csr_jit, lvl.P_low.indptr, lvl.P_low.indices, lvl.P_low.data, down["x"], w["x"], one, one, _NONE32)
+        self._smooth_low(l, False)
+
     def vcycle(self, r: np.ndarray) -> np.ndarray:
         """One symmetric V-cycle on the free DOFs (usable as CG / LOBPCG preconditioner)."""
-        return self._cycle(0, np.asarray(r, dtype=np.float64))
+        r = np.ascontiguousarray(r, dtype=np.float64)
+        if not self.single or len(self.levels) == 1:
+            return self._cycle(0, r)
+        top = float(np.abs(r).max(initial=0.0))
+        if not np.isfinite(top) or top == 0.0:
+            return np.zeros_like(r)
+        w, out = self.levels[0].work, np.empty_like(r)
+        _parallel(self.threads, _copy_jit, r, 1.0 / top, w["b"])                # near one: far from the ends of the range of single precision
+        self._cycle_low(0)
+        _parallel(self.threads, _copy_jit, w["x"], top, out)
+        return out
+
+    def _dot(self, a: np.ndarray, b: np.ndarray) -> float:
+        if not self.use_numba:
+            return float(a @ b)
+        part = np.empty(-(-len(a) // PIECE))
+        _parallel(self.threads, _dot_jit, a, b, part)
+        return float(part.sum())
+
+    def _advance(self, alpha: float, p: np.ndarray, ap: np.ndarray, x: np.ndarray, r: np.ndarray) -> Tuple[float, float, float]:
+        """x += alpha p, r -= alpha A p; the lengths of r, p and x."""
+        if not self.use_numba:
+            x += alpha * p
+            r -= alpha * ap
+            return float(np.linalg.norm(r)), float(np.linalg.norm(p)), float(np.linalg.norm(x))
+        part = np.empty((-(-len(x) // PIECE), 3))
+        _parallel(self.threads, _cg_step_jit, alpha, p, ap, x, r, part)
+        return tuple(float(v) for v in np.sqrt(part.sum(0)))
 
     def apply_K(self, uf: np.ndarray) -> np.ndarray:
         """Fine operator on the free DOFs (equal to ``_VoxelFEM._assemble(free) @ uf``)."""
@@ -663,27 +835,29 @@ class VoxelMultigrid:
                 break
             z = self.vcycle(r)
             p = z.copy()
-            rz = float(r @ z)
+            rz = self._dot(r, z)
             while its < maxiter:
+                check_cancelled()
                 ap = self.apply_K(p)
-                pap = float(p @ ap)
+                pap = self._dot(p, ap)
                 if not np.isfinite(pap) or pap <= 0.0:
                     break
                 alpha = rz / pap
-                x += alpha * p
-                r -= alpha * ap
+                lr, lp, lx = self._advance(alpha, p, ap, x, r)
                 its += 1
                 # stop on the residual AND a small last step: on nearly singular voxel models (corner-connected
                 # voxels) a small residual alone can leave ~1e-4 displacement error in the soft modes
-                if (float(np.linalg.norm(r)) <= tol * nb
-                        and abs(alpha) * float(np.linalg.norm(p)) <= step_tol * float(np.linalg.norm(x))):
+                if lr <= tol * nb and abs(alpha) * lp <= step_tol * lx:
                     break
                 z = self.vcycle(r)
-                rz_new = float(r @ z)
+                rz_new = self._dot(r, z)
                 if not np.isfinite(rz_new) or rz_new <= 0.0:
                     break
-                p *= rz_new / rz
-                p += z
+                if self.use_numba:
+                    _parallel(self.threads, _next_jit, z, rz_new / rz, p)
+                else:
+                    p *= rz_new / rz
+                    p += z
                 rz = rz_new
             res = float(np.linalg.norm(b - self.apply_K(x))) / nb
             if res <= tol or its >= maxiter or not np.isfinite(res):
@@ -815,7 +989,9 @@ def solve_voxel_mg(el_ijk, frac, E_elem, nu, h, fs, fixed_dofs, tol=1e-6, *, ke_
     us, worst = [], 0.0
     basis_u: List[np.ndarray] = []
     basis_ku: List[np.ndarray] = []
-    for f in fs:
+    for n, f in enumerate(fs):
+        if len(free) > 60_000:
+            report_progress(f"Naprężenia i ugięcia: układ obciążenia {n + 1} z {len(fs)}…", f"Stresses and deflections: load case {n + 1} of {len(fs)}…")
         b = f[free]
         uf, its, res = None, 0, np.inf
         if mg is not None:
@@ -825,7 +1001,13 @@ def solve_voxel_mg(el_ijk, frac, E_elem, nu, h, fs, fixed_dofs, tol=1e-6, *, ke_
                 G = U.T @ np.stack(basis_ku, 1)
                 c = np.linalg.lstsq(0.5 * (G + G.T), U.T @ b, rcond=1e-12)[0]
                 x0 = U @ c
+            if time.perf_counter() - mg.tuned > TRIAL_LASTS:                       # the computer may be busier than before
+                mg.tune()
             uf, its, res = mg.pcg(b, tol=tol, maxiter=maxiter, x0=x0)
+            if mg.single and (not np.all(np.isfinite(uf)) or res > ACCEPT_RESIDUAL):      # not seen so far: single precision was not enough for this body
+                mg = VoxelMultigrid(el, frac, E_elem, nu, h, fixed_dofs, ke_unit=ke_unit, extra_K=extra_K, coarse_dofs=coarse_dofs,
+                                    degree=degree, parallel=parallel, max_bytes=max_bytes, use_numba=use_numba, single=False)
+                uf, its, res = mg.pcg(b, tol=tol, maxiter=maxiter, x0=x0)
             if not np.all(np.isfinite(uf)) or res > ACCEPT_RESIDUAL:
                 uf, res = fallback_solve(b, f"no convergence: {its} it., rel. residual {res:.2e}")
             elif recycle and its > 0:

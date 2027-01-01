@@ -15,10 +15,18 @@ from __future__ import annotations
 
 from collections import deque
 import math
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 from biotopo.materials import MATERIALS, get_material
-from biotopo.models import BionicSpec, FunctionalZone, OrganicStroke, get_ground_contact_zones
+from biotopo.models import (
+    POLYGON_AXES,
+    BionicSpec,
+    FunctionalZone,
+    OrganicStroke,
+    get_ground_contact_zones,
+    polygon_zone_bounds,
+)
+from biotopo.notices import attach, names, notice, voxel_limit_notice
 
 
 def _all_finite(vals: Iterable[float]) -> bool:
@@ -29,8 +37,23 @@ def _all_finite(vals: Iterable[float]) -> bool:
         return False
 
 
+def _section_half(st: OrganicStroke, key: str, frac: float, fallback: float) -> float:
+    """Half of the explicit `width` / `thickness` at `frac` of the path, or `fallback` (radius x flatten) when not given."""
+    a, b = getattr(st, f"{key}_start", None), getattr(st, f"{key}_end", None)
+    if a is None and b is None:
+        return fallback
+    v0, v1 = float(a if a is not None else b), float(b if b is not None else a)
+    return 0.5 * (v0 + (v1 - v0) * frac)
+
+
 def _stroke_min_effective_radius(st: OrganicStroke) -> float:
     """Return effective minimum cross-sectional radius [mm] for a non-cutout OrganicStroke."""
+    if st.kind in ("spine", "plate"):
+        r = (float(st.radius_start), float(st.radius_end))
+        halves = [_section_half(st, key, f, r[int(f)] * float(fl)) for f in (0.0, 1.0)
+                  for key, fl in (("width", st.flatten_y), ("thickness", st.flatten_z))]
+        if any(getattr(st, k, None) is not None for k in ("width_start", "width_end", "thickness_start", "thickness_end")):
+            return min(halves)
     flatten_factor = min(
         1.0,
         float(getattr(st, "flatten_y", 1.0)),
@@ -69,6 +92,13 @@ def _point_to_zone_signed_distance(pt: Tuple[float, float, float], z: Functional
         qz = abs(dz) - hz_b
         return math.sqrt(max(qx, 0.0) ** 2 + max(qy, 0.0) ** 2 + max(qz, 0.0) ** 2) + min(max(qx, qy, qz), 0.0)
 
+    if z.shape == "polygon" and z.polygon_xy and len(z.polygon_xy) >= 3:
+        import numpy as np
+
+        from biotopo.engine.topo_solver import zone_sdf
+
+        return float(zone_sdf(*(np.array([float(c)], dtype=np.float64) for c in pt), z)[0])
+
     if z.shape == "ellipsoid":
         ry = max(float(z.hole_radius) if float(z.hole_radius) > 0.2 else r, 0.1)
         rz = max(float(z.height) * 0.5, 0.1)
@@ -84,6 +114,17 @@ def _point_to_zone_signed_distance(pt: Tuple[float, float, float], z: Functional
         return max(ell * min(r, ry, h_tot), z_floor - float(pt[2]))
 
     return math.sqrt(dx * dx + dy * dy + dz * dz) - r
+
+
+def _polygon_corners(z: FunctionalZone) -> List[Tuple[float, float, float]]:
+    """Vertices of a polygon zone in world coordinates, at the middle of its height."""
+    ia, ib, ic = POLYGON_AXES[z.axis]
+    out = []
+    for u, v in z.polygon_xy or ():
+        p = [0.0, 0.0, 0.0]
+        p[ia], p[ib], p[ic] = float(u), float(v), float(z.center[ic])
+        out.append((p[0], p[1], p[2]))
+    return out
 
 
 def _sample_zone_geometry(z: FunctionalZone) -> List[Tuple[Tuple[float, float, float], float]]:
@@ -131,6 +172,26 @@ def _sample_zone_geometry(z: FunctionalZone) -> List[Tuple[Tuple[float, float, f
                 for oz in zs:
                     pts.append(((cx + ox, cy + oy, cz + oz), r_box))
 
+    elif z.shape == "polygon" and z.polygon_xy and len(z.polygon_xy) >= 3:
+        # balls inside the prism on a grid of its box, each as large as the free distance to the surface;
+        # finer grids for shapes with thin arms, which a coarse grid can miss completely
+        import numpy as np
+
+        from biotopo.engine.topo_solver import zone_sdf
+
+        bnd = polygon_zone_bounds(z)
+        for n in (9, 27, 81):
+            ks = [3 if i == POLYGON_AXES[z.axis][2] else n for i in range(3)]
+            grid = np.meshgrid(*[lo + (hi - lo) * (np.arange(k) + 0.5) / k for (lo, hi), k in zip(bnd, ks)], indexing="ij")
+            xyz = np.stack([g.ravel() for g in grid], axis=1)
+            free = -zone_sdf(xyz[:, 0], xyz[:, 1], xyz[:, 2], z)
+            good = np.flatnonzero(free > 0.0)
+            if len(good) >= 24:
+                break
+        good = good[:: max(1, len(good) // 240)]
+        pts.extend((tuple(float(c) for c in xyz[i]), float(free[i])) for i in good)
+        pts.extend(((float(a), float(b), float(c)), 0.4) for a, b, c in _polygon_corners(z))
+
     else:  # sphere, dome, ellipsoid
         rx = max(float(z.radius), 1.0)
         ry = max(float(z.hole_radius) if (z.shape in ("dome", "ellipsoid") and z.hole_radius > 0.2) else rx, 1.0)
@@ -177,7 +238,7 @@ def _sample_stroke_geometry(st: OrganicStroke, step_mm: float = 4.0) -> List[Tup
             n = (0.0, 0.0, 1.0)
 
         # Orthonormal basis u, v in plane of ring
-        ref = (1.0, 0.0, 0.0) if (abs(n[0]) < 0.85 and abs(n[1]) < 0.85) else (0.0, 1.0, 0.0)
+        ref = (1.0, 0.0, 0.0) if abs(n[0]) < 0.85 else (0.0, 1.0, 0.0)           # never along the normal: an upright ring must not shrink to a point
         ux = n[1] * ref[2] - n[2] * ref[1]
         uy = n[2] * ref[0] - n[0] * ref[2]
         uz = n[0] * ref[1] - n[1] * ref[0]
@@ -189,7 +250,7 @@ def _sample_stroke_geometry(st: OrganicStroke, step_mm: float = 4.0) -> List[Tup
         vz = n[0] * u[1] - n[1] * u[0]
         v = (vx, vy, vz)
 
-        n_circ = 16
+        n_circ = max(16, min(160, math.ceil(2.0 * math.pi * r_maj / max(2.0 * r_tube, 1.0))))              # no gaps between the balls: posts may end anywhere on a large ring
         for i in range(n_circ):
             theta = 2.0 * math.pi * i / n_circ
             cos_t = math.cos(theta)
@@ -260,6 +321,8 @@ def _sample_stroke_geometry(st: OrganicStroke, step_mm: float = 4.0) -> List[Tup
         total_len = max(sum(seg_lengths), 1e-4)
 
         eff_step = max(4.0, float(step_mm))
+        explicit = any(getattr(st, k, None) is not None for k in
+                       ("width_start", "width_end", "thickness_start", "thickness_end", "plane_normal"))
         cum_len = 0.0
         for i in range(len(st.points) - 1):
             p0, p1 = st.points[i], st.points[i + 1]
@@ -284,6 +347,14 @@ def _sample_stroke_geometry(st: OrganicStroke, step_mm: float = 4.0) -> List[Tup
                 tz * u_dir[0] - tx * u_dir[2],
                 tx * u_dir[1] - ty * u_dir[0],
             )
+            if st.plane_normal is not None:                      # v = normal without its part along the path, u = v x t
+                nx, ny, nz = (float(c) for c in st.plane_normal)
+                n_t = nx * tx + ny * ty + nz * tz
+                v = (nx - n_t * tx, ny - n_t * ty, nz - n_t * tz)
+                v_len = math.sqrt(sum(c * c for c in v))
+                if v_len > 1e-4 * max(math.sqrt(nx * nx + ny * ny + nz * nz), 1e-9):
+                    v_dir = tuple(c / v_len for c in v)
+                    u_dir = (v_dir[1] * tz - v_dir[2] * ty, v_dir[2] * tx - v_dir[0] * tz, v_dir[0] * ty - v_dir[1] * tx)
 
             for j in range(n_samples):
                 t = j / (n_samples - 1) if n_samples > 1 else 0.0
@@ -293,9 +364,9 @@ def _sample_stroke_geometry(st: OrganicStroke, step_mm: float = 4.0) -> List[Tup
                 px = p0[0] + t * (p1[0] - p0[0])
                 py = p0[1] + t * (p1[1] - p0[1])
                 pz = p0[2] + t * (p1[2] - p0[2])
-                if st.kind == "plate":
-                    half_w = max(r * fy, 0.4)
-                    half_t = max(r * fz, 0.4)
+                if st.kind == "plate" or explicit:
+                    half_w = max(_section_half(st, "width", frac, r * fy), 0.4)
+                    half_t = max(_section_half(st, "thickness", frac, r * fz), 0.4)
                     r_sphere = min(half_w, half_t)
                     if half_w >= half_t:
                         lat_dir, lat_half = u_dir, half_w
@@ -352,6 +423,302 @@ def _box_half_extents(z: FunctionalZone) -> Tuple[float, float, float]:
     return hx, hy, hz
 
 
+KEEP_OUT_CUT_PCT = 20.0     # a keep_out is a cutting tool too: a trimmed edge is wanted, a member that loses a fifth of itself may be a surprise
+
+
+def _stroke_keepout_cut_warning(st: OrganicStroke, ko: FunctionalZone) -> Optional[str]:
+    """Return a warning message if keep_out zone `ko` cuts into material stroke `st`, else None."""
+    if st.kind == "cutout":
+        return None
+    if not _all_finite((*ko.center, ko.radius, ko.hole_radius, ko.height)):
+        return None
+    if not _all_finite((st.radius_start, st.radius_end, st.flatten_y, st.flatten_z)):
+        return None
+    if any(not _all_finite(p) for p in st.points):
+        return None
+
+    import numpy as np
+
+    from biotopo.engine.topo_solver import zone_sdf
+
+    fy = max(0.04, float(getattr(st, "flatten_y", 1.0)))
+    fz = max(0.04, float(getattr(st, "flatten_z", 1.0)))
+    explicit = any(
+        getattr(st, k, None) is not None
+        for k in ("width_start", "width_end", "thickness_start", "thickness_end", "plane_normal")
+    )
+
+    # Fast AABB rejection for keep_out
+    if ko.shape == "polygon" and ko.polygon_xy and len(ko.polygon_xy) >= 3:
+        ko_bnd = polygon_zone_bounds(ko)
+        ko_lo = np.array([b[0] for b in ko_bnd], dtype=np.float64)
+        ko_hi = np.array([b[1] for b in ko_bnd], dtype=np.float64)
+    else:
+        kc = np.array([float(c) for c in ko.center], dtype=np.float64)
+        kr = max(float(ko.radius), 0.1)
+        if ko.shape == "box":
+            k_ext = np.array(_box_half_extents(ko), dtype=np.float64)
+        elif ko.shape == "cylinder":
+            kh = max(float(ko.height) * 0.5, 0.1)
+            if ko.axis == "x":
+                k_ext = np.array([kh, kr, kr], dtype=np.float64)
+            elif ko.axis == "y":
+                k_ext = np.array([kr, kh, kr], dtype=np.float64)
+            else:
+                k_ext = np.array([kr, kr, kh], dtype=np.float64)
+        elif ko.shape in ("ellipsoid", "dome"):
+            kry = max(float(ko.hole_radius) if float(ko.hole_radius) > 0.2 else kr, 0.1)
+            krz = max(float(ko.height) * 0.5, 0.1)
+            k_ext = np.array([kr, kry, krz], dtype=np.float64)
+        else:  # sphere
+            k_ext = np.array([kr, kr, kr], dtype=np.float64)
+        ko_lo, ko_hi = kc - k_ext, kc + k_ext
+
+    pen_tol = 0.25  # mm inside keep_out surface to ignore pure tangent contact
+
+    def _box_overlaps(lo: Any, hi: Any) -> bool:
+        return bool(np.all(hi >= ko_lo + pen_tol) and np.all(lo <= ko_hi - pen_tol))
+
+    if st.kind in ("spine", "plate"):
+        if len(st.points) < 2:
+            return None
+        pts_arr = np.array([[float(c) for c in p] for p in st.points], dtype=np.float64)
+        seg_vecs = pts_arr[1:] - pts_arr[:-1]
+        seg_lens = np.linalg.norm(seg_vecs, axis=1)
+        total_len = float(np.sum(seg_lens))
+        if total_len <= 1e-4:
+            return None
+
+        r_max = max(float(st.radius_start), float(st.radius_end))
+        w_vals = [float(v) * 0.5 for v in (st.width_start, st.width_end) if v is not None]
+        t_vals = [float(v) * 0.5 for v in (st.thickness_start, st.thickness_end) if v is not None]
+        max_cross_r = max([r_max * max(1.0, fy, fz), *w_vals, *t_vals, 0.5])
+        st_lo = np.min(pts_arr, axis=0) - max_cross_r
+        st_hi = np.max(pts_arr, axis=0) + max_cross_r
+        if not _box_overlaps(st_lo, st_hi):
+            return None
+
+        step = max(0.5, total_len / 240.0)
+        c_pts: List[np.ndarray] = []
+        c_w: List[float] = []
+        hw_list: List[float] = []
+        ht_list: List[float] = []
+        u_list: List[np.ndarray] = []
+        v_list: List[np.ndarray] = []
+
+        cum_len = 0.0
+        for i in range(len(seg_lens)):
+            slen = float(seg_lens[i])
+            if slen <= 1e-6:
+                continue
+            p0 = pts_arr[i]
+            t_vec = seg_vecs[i] / slen
+            if abs(t_vec[2]) > 0.94:
+                u_vec = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+            else:
+                u_raw = np.array([-t_vec[1], t_vec[0], 0.0], dtype=np.float64)
+                u_vec = u_raw / (float(np.linalg.norm(u_raw)) or 1.0)
+            v_vec = np.cross(t_vec, u_vec)
+            if st.plane_normal is not None:
+                n_raw = np.array([float(c) for c in st.plane_normal], dtype=np.float64)
+                n_norm = float(np.linalg.norm(n_raw))
+                if n_norm > 1e-9:
+                    v_proj = n_raw - float(np.dot(n_raw, t_vec)) * t_vec
+                    vp_norm = float(np.linalg.norm(v_proj))
+                    if vp_norm > 1e-4 * n_norm:
+                        v_vec = v_proj / vp_norm
+                        u_vec = np.cross(v_vec, t_vec)
+
+            n_seg = max(1, min(240, int(math.ceil(slen / step))))
+            ds = slen / n_seg
+            mids = (np.arange(n_seg, dtype=np.float64) + 0.5) / n_seg
+            for m in mids:
+                frac = (cum_len + m * slen) / total_len
+                r = float(st.radius_start) + frac * (float(st.radius_end) - float(st.radius_start))
+                if st.kind == "plate" or explicit:
+                    hw = max(_section_half(st, "width", frac, r * fy), 0.4)
+                    ht = max(_section_half(st, "thickness", frac, r * fz), 0.4)
+                else:
+                    hw = max(r * fy, 0.4)
+                    ht = max(r * fz, 0.4)
+                c_pts.append(p0 + (m * slen) * t_vec)
+                c_w.append(ds)
+                hw_list.append(hw)
+                ht_list.append(ht)
+                u_list.append(u_vec)
+                v_list.append(v_vec)
+            cum_len += slen
+
+        if not c_pts:
+            return None
+
+        c_arr = np.vstack(c_pts)
+        w_arr = np.array(c_w, dtype=np.float64)
+        sdf_c = zone_sdf(c_arr[:, 0], c_arr[:, 1], c_arr[:, 2], ko, use_hole=False)
+        cut_mask_c = sdf_c < -pen_tol
+        cut_len_mm = float(np.sum(w_arr[cut_mask_c]))
+        cut_pct_len = 100.0 * cut_len_mm / total_len
+
+        if cut_pct_len >= 99.5:
+            return (
+                f"Keep-out zone '{ko.name}' ({ko.shape}) removes ~100% (~{total_len:.1f}/{total_len:.1f} mm) "
+                f"of stroke '{st.name}' ({st.kind}) — stroke would be completely cut away."
+            )
+
+        if cut_pct_len >= KEEP_OUT_CUT_PCT:
+            return (
+                f"Keep-out zone '{ko.name}' ({ko.shape}) cuts ~{cut_pct_len:.0f}% "
+                f"(~{cut_len_mm:.1f}/{total_len:.1f} mm) of stroke '{st.name}' ({st.kind})."
+            )
+
+        # Centerline missed: check lateral cross-section shave (e.g. wide plate or thick spine)
+        hw_arr = np.array(hw_list, dtype=np.float64)
+        ht_arr = np.array(ht_list, dtype=np.float64)
+        near_mask = sdf_c < (np.maximum(hw_arr, ht_arr) - pen_tol)
+        if not np.any(near_mask):
+            return None
+
+        near_idx = np.flatnonzero(near_mask)
+        max_hw = float(np.max(hw_arr[near_idx]))
+        max_ht = float(np.max(ht_arr[near_idx]))
+        n_u = 9 if max_hw >= 2.0 * max_ht else 5
+        n_v = 9 if max_ht >= 2.0 * max_hw else 5
+        su = (np.arange(n_u, dtype=np.float64) + 0.5) / n_u * 2.0 - 1.0
+        sv = (np.arange(n_v, dtype=np.float64) + 0.5) / n_v * 2.0 - 1.0
+        gu, gv = np.meshgrid(su, sv, indexing="ij")
+        gu_f = gu.ravel()
+        gv_f = gv.ravel()
+        n_sub = len(gu_f)
+
+        u_arr = np.vstack([u_list[i] for i in near_idx])
+        v_arr = np.vstack([v_list[i] for i in near_idx])
+        base_pts = c_arr[near_idx]
+        hw_n = hw_arr[near_idx]
+        ht_n = ht_arr[near_idx]
+        sec_w_near = w_arr[near_idx] * hw_n * ht_n
+        total_vol_w = float(np.sum(w_arr * hw_arr * ht_arr))
+
+        sample_pts = (
+            base_pts[:, None, :]
+            + (hw_n[:, None, None] * gu_f[None, :, None]) * u_arr[:, None, :]
+            + (ht_n[:, None, None] * gv_f[None, :, None]) * v_arr[:, None, :]
+        ).reshape(-1, 3)
+        sdf_s = zone_sdf(sample_pts[:, 0], sample_pts[:, 1], sample_pts[:, 2], ko, use_hole=False)
+        cut_s = (sdf_s < -pen_tol).reshape(len(near_idx), n_sub)
+        if not np.any(cut_s):
+            return None
+
+        cut_frac_per_station = np.mean(cut_s, axis=1)
+        cut_vol_w = float(np.sum(sec_w_near * cut_frac_per_station))
+        cut_pct_vol = 100.0 * cut_vol_w / max(total_vol_w, 1e-6)
+        max_depth_mm = float(-np.min(sdf_s))
+        if cut_pct_vol >= KEEP_OUT_CUT_PCT:
+            if cut_pct_vol >= 99.5:
+                return (
+                    f"Keep-out zone '{ko.name}' ({ko.shape}) removes ~100% (~{total_len:.1f}/{total_len:.1f} mm) "
+                    f"of stroke '{st.name}' ({st.kind}) — stroke would be completely cut away."
+                )
+            return (
+                f"Keep-out zone '{ko.name}' ({ko.shape}) cuts ~{cut_pct_vol:.0f}% of stroke '{st.name}' "
+                f"({st.kind}) cross-section (max depth ~{max_depth_mm:.1f} mm)."
+            )
+        return None
+
+    if st.kind == "ring":
+        if not st.points:
+            return None
+        center = np.array([float(c) for c in st.points[0]], dtype=np.float64)
+        r_maj = max(float(st.radius_start), 1.0)
+        r_tube = max(float(st.radius_end), 0.5) * max(1.0, fy, fz)
+        if not _box_overlaps(center - (r_maj + r_tube), center + (r_maj + r_tube)):
+            return None
+        if len(st.points) >= 2:
+            n_vec = np.array([float(c) for c in st.points[1]], dtype=np.float64)
+            n_len = float(np.linalg.norm(n_vec))
+            n = (n_vec / n_len) if n_len > 1e-4 else np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        else:
+            n = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        ref = np.array([1.0, 0.0, 0.0] if abs(n[0]) < 0.85 else [0.0, 1.0, 0.0], dtype=np.float64)
+        u = np.cross(n, ref)
+        u = u / (float(np.linalg.norm(u)) or 1.0)
+        v = np.cross(n, u)
+        n_circ = max(48, min(256, int(math.ceil(2.0 * math.pi * r_maj / 2.0))))
+        thetas = (np.arange(n_circ, dtype=np.float64) + 0.5) / n_circ * (2.0 * math.pi)
+        ring_pts = center[None, :] + r_maj * (
+            np.cos(thetas)[:, None] * u[None, :] + (fy * np.sin(thetas))[:, None] * v[None, :]
+        )
+        nxt = np.roll(ring_pts, -1, axis=0)
+        prv = np.roll(ring_pts, 1, axis=0)
+        ds = 0.5 * (np.linalg.norm(nxt - ring_pts, axis=1) + np.linalg.norm(ring_pts - prv, axis=1))
+        total_len = float(np.sum(ds))
+        if total_len <= 1e-4:
+            return None
+        sdf_r = zone_sdf(ring_pts[:, 0], ring_pts[:, 1], ring_pts[:, 2], ko, use_hole=False)
+        cut_len_mm = float(np.sum(ds[sdf_r < -pen_tol]))
+        cut_pct = 100.0 * cut_len_mm / total_len
+        if cut_pct >= 99.5:
+            return (
+                f"Keep-out zone '{ko.name}' ({ko.shape}) removes ~100% (~{total_len:.1f}/{total_len:.1f} mm) "
+                f"of stroke '{st.name}' ({st.kind}) — stroke would be completely cut away."
+            )
+        if cut_pct >= KEEP_OUT_CUT_PCT:
+            return (
+                f"Keep-out zone '{ko.name}' ({ko.shape}) cuts ~{cut_pct:.0f}% "
+                f"(~{cut_len_mm:.1f}/{total_len:.1f} mm) of stroke '{st.name}' ({st.kind})."
+            )
+        return None
+
+    # shell / wall: evaluate sampled surface points against keep_out SDF
+    if st.kind == "shell":
+        sd = st.shell_data if isinstance(st.shell_data, dict) else None
+        if not sd or not isinstance(sd.get("grid"), dict) or sd.get("z_mid_mm") is None:
+            return None
+        g = sd["grid"]
+        x0, y0 = float(g.get("x0_mm", 0.0)), float(g.get("y0_mm", 0.0))
+        h_g = float(g.get("h_mm", 1.0))
+        z_mid = sd["z_mid_mm"]
+        nx = len(z_mid)
+        ny = len(z_mid[0]) if nx > 0 else 0
+        if nx == 0 or ny == 0:
+            return None
+        step_ij = max(1, int(math.ceil(math.sqrt((nx * ny) / 2500.0))))
+        s_pts = [
+            (x0 + ix * h_g, y0 + iy * h_g, float(z_mid[ix][iy]))
+            for ix in range(0, nx, step_ij)
+            for iy in range(0, len(z_mid[ix]), step_ij)
+            if z_mid[ix][iy] is not None and math.isfinite(float(z_mid[ix][iy]))
+        ]
+        if not s_pts:
+            return None
+        arr = np.array(s_pts, dtype=np.float64)
+        sdf_s = zone_sdf(arr[:, 0], arr[:, 1], arr[:, 2], ko, use_hole=False)
+    elif st.kind == "wall":
+        sampled = _sample_stroke_geometry(st)
+        if not sampled:
+            return None
+        arr = np.array([[float(c) for c in pt] for pt, _ in sampled], dtype=np.float64)
+        sdf_s = zone_sdf(arr[:, 0], arr[:, 1], arr[:, 2], ko, use_hole=False)
+    else:
+        return None
+
+    cut_mask = sdf_s < -pen_tol
+    if not np.any(cut_mask):
+        return None
+    cut_pct = 100.0 * float(np.sum(cut_mask)) / len(sdf_s)
+    max_depth_mm = float(-np.min(sdf_s))
+    if cut_pct >= 99.5:
+        return (
+            f"Keep-out zone '{ko.name}' ({ko.shape}) removes ~100% of stroke '{st.name}' ({st.kind}) "
+            f"(max depth ~{max_depth_mm:.1f} mm) — stroke would be completely cut away."
+        )
+    if cut_pct >= KEEP_OUT_CUT_PCT:
+        return (
+            f"Keep-out zone '{ko.name}' ({ko.shape}) cuts ~{cut_pct:.0f}% of stroke '{st.name}' ({st.kind}) "
+            f"(max depth ~{max_depth_mm:.1f} mm)."
+        )
+    return None
+
+
 def _zone_surface_gap(a: FunctionalZone, b: FunctionalZone) -> float:
     """Shape-aware surface gap [mm] between two FunctionalZones (<= 0 means intersecting/touching)."""
     if a.shape == "box" and b.shape == "box":
@@ -392,6 +759,103 @@ def _cylinder_wall_sample_points(z: FunctionalZone, n_pts: int = 8) -> List[Tupl
     return pts
 
 
+def _sheet_distance(st: OrganicStroke) -> Optional[Callable[[Tuple[float, float, float]], float]]:
+    """Distance of a point from the middle surface of a shell or wall, less half its thickness; None when it has no such data.
+
+    A few sample balls cannot stand for a wide thin sheet: between them there would be a gap of many cells that is not there.
+    """
+    import numpy as np
+
+    if st.kind == "shell":
+        sd = st.shell_data if isinstance(st.shell_data, dict) else {}
+        g = sd.get("grid")
+        if not isinstance(g, dict) or sd.get("z_mid_mm") is None:
+            return None
+        try:
+            z = np.array([[np.nan if v is None else float(v) for v in row] for row in sd["z_mid_mm"]], dtype=np.float64)
+        except (TypeError, ValueError):
+            return None
+        if z.ndim != 2 or min(z.shape) < 2 or not np.isfinite(z).any():
+            return None
+        x0, y0, h = float(g.get("x0_mm", 0.0)), float(g.get("y0_mm", 0.0)), max(float(g.get("h_mm", 1.0)), 1e-6)
+        half = max(0.5 * float(sd.get("thickness_mm", 2.0)), 0.5)
+        ii, jj = np.nonzero(np.isfinite(z))
+        nodes = np.stack([x0 + h * ii, y0 + h * jj, z[ii, jj]], axis=1)
+
+        def to_shell(pt: Tuple[float, float, float]) -> float:
+            best = float(np.sqrt(((nodes - np.asarray(pt, dtype=np.float64)) ** 2).sum(axis=1).min()))
+            u, v = (pt[0] - x0) / h, (pt[1] - y0) / h
+            i, j = int(math.floor(u)), int(math.floor(v))
+            if -1 <= i <= z.shape[0] - 1 and -1 <= j <= z.shape[1] - 1:                 # on the grid (its last row belongs to the cell before)
+                i, j = min(max(i, 0), z.shape[0] - 2), min(max(j, 0), z.shape[1] - 2)
+                cell = z[i:i + 2, j:j + 2]
+                if np.isfinite(cell).all():
+                    a, b = min(max(u - i, 0.0), 1.0), min(max(v - j, 0.0), 1.0)
+                    at = cell[0, 0] * (1 - a) * (1 - b) + cell[1, 0] * a * (1 - b) + cell[0, 1] * (1 - a) * b + cell[1, 1] * a * b
+                    slope = math.hypot(cell[1].mean() - cell[0].mean(), cell[:, 1].mean() - cell[:, 0].mean()) / h
+                    off = math.hypot(u - i - a, v - j - b) * h
+                    best = min(best, math.hypot(off, abs(pt[2] - float(at)) / math.hypot(1.0, slope)))
+            return best - half
+
+        return to_shell
+    if st.kind == "wall":
+        wd = st.wall_data if isinstance(st.wall_data, dict) else {}
+        try:
+            uv = np.array([[float(q[0]), float(q[1])] for q in wd.get("outline_uv_mm") or ()], dtype=np.float64)
+            o, eu, ev = (np.asarray(wd.get(k, d), dtype=np.float64) for k, d in (("origin_mm", (0, 0, 0)), ("u", (1, 0, 0)), ("v", (0, 0, 1))))
+        except (TypeError, ValueError, IndexError):
+            return None
+        if len(uv) < 3 or min(np.linalg.norm(eu), np.linalg.norm(ev)) < 1e-9:
+            return None
+        eu, ev = eu / np.linalg.norm(eu), ev / np.linalg.norm(ev)
+        half = max(0.5 * float(wd.get("thickness_mm", 2.0)), 0.5)
+        a0, a1 = uv, np.roll(uv, -1, axis=0)
+
+        def to_wall(pt: Tuple[float, float, float]) -> float:
+            d = np.asarray(pt, dtype=np.float64) - o
+            q = np.array([d @ eu, d @ ev])
+            off = float(np.linalg.norm(d - q[0] * eu - q[1] * ev))
+            up = (a0[:, 1] > q[1]) != (a1[:, 1] > q[1])
+            with np.errstate(divide="ignore", invalid="ignore"):
+                cross = a0[:, 0] + (q[1] - a0[:, 1]) * (a1[:, 0] - a0[:, 0]) / (a1[:, 1] - a0[:, 1])
+            if int(np.count_nonzero(up & (q[0] < cross))) % 2:
+                return off - half
+            e = a1 - a0
+            t = np.clip(((q - a0) * e).sum(axis=1) / np.maximum((e * e).sum(axis=1), 1e-12), 0.0, 1.0)
+            return math.hypot(off, float(np.linalg.norm(a0 + t[:, None] * e - q, axis=1).min())) - half
+
+        return to_wall
+    if st.kind == "plate" and len(st.points) >= 2:                                      # the same geometry the generator builds: which way the width runs is decided there
+        from biotopo.engine.topo_solver import _stroke_sdf_single
+
+        def to_plate(pts: Any) -> Any:
+            q = np.atleast_2d(np.asarray(pts, dtype=np.float32))
+            return np.asarray(_stroke_sdf_single(q[:, 0], q[:, 1], q[:, 2], st, allow_dish=False), dtype=np.float64)
+
+        to_plate.many = True                                                            # type: ignore[attr-defined]
+        return to_plate
+    if st.kind == "spine" and st.points and float(st.flatten_z) < 0.5:                  # a wide flat member: its balls are as thin as the member, its width was lost
+        try:
+            axis = np.array([[float(c) for c in p] for p in st.points], dtype=np.float64)
+        except (TypeError, ValueError):
+            return None
+        rad = np.linspace(float(st.radius_start), float(st.radius_end), len(axis))
+        if not np.isfinite(axis).all() or not np.isfinite(rad).all():
+            return None
+        t = np.linspace(0.0, len(axis) - 1.0, 24 * max(1, len(axis) - 1) + 1)
+        axis, rad = np.stack([np.interp(t, np.arange(len(axis)), axis[:, k]) for k in range(3)], axis=1), np.maximum(np.interp(t, np.arange(len(rad)), rad), 0.5)
+        wide, high = rad * max(0.04, min(1.0, float(st.flatten_y))), rad * max(0.04, float(st.flatten_z))
+
+        def to_flat(pt: Tuple[float, float, float]) -> float:
+            d = np.asarray(pt, dtype=np.float64) - axis
+            away = np.linalg.norm(d, axis=1)
+            k = np.sqrt((d[:, 0] ** 2 + d[:, 1] ** 2) / wide ** 2 + d[:, 2] ** 2 / high ** 2)
+            return float(np.where(k > 1.0, away * (1.0 - 1.0 / np.maximum(k, 1.0)), -0.0).min())
+
+        return to_flat
+    return None
+
+
 def _check_structural_continuity(
     spec: BionicSpec,
     bx: float,
@@ -413,6 +877,7 @@ def _check_structural_continuity(
     # - Structural organic strokes (spine, plate, ring)
     primitives: List[Tuple[str, str, List[Tuple[Tuple[float, float, float], float]]]] = []
     zone_objs: Dict[int, FunctionalZone] = {}
+    sheets: Dict[int, Callable[[Tuple[float, float, float]], float]] = {}
 
     for z in spec.zones:
         if z.role in ("anchor", "fixed_support", "ground_contact", "load", "load_application", "solid_body"):
@@ -426,6 +891,8 @@ def _check_structural_continuity(
         if st.kind in ("spine", "plate", "ring", "shell", "wall"):
             pts = _sample_stroke_geometry(st, step_mm=step_mm)
             if pts:
+                if (sheet := _sheet_distance(st)) is not None:
+                    sheets[len(primitives)] = sheet
                 has_sp = float(getattr(st, "surface_pressure_kpa", 0.0) or 0.0) > 0.0
                 kind_tag = f"stroke:{st.kind}:loaded" if has_sp else f"stroke:{st.kind}"
                 primitives.append((st.name, kind_tag, pts))
@@ -453,6 +920,11 @@ def _check_structural_continuity(
                 gap = min((_point_to_zone_signed_distance(pt, zj) - r for pt, r in primitives[i][2]), default=float("inf"))
             else:
                 gap = _primitive_surface_gap(primitives[i][2], primitives[j][2])
+            for sheet, other in ((sheets.get(i), j), (sheets.get(j), i)):
+                if sheet is not None and gap > gap_tol and getattr(sheet, "many", False) and primitives[other][2]:
+                    gap = min(gap, min(float(d) - r for d, (_pt, r) in zip(sheet([pt for pt, _r in primitives[other][2]]), primitives[other][2])))
+                elif sheet is not None and gap > gap_tol:
+                    gap = min(gap, min((sheet(pt) - r for pt, r in primitives[other][2]), default=float("inf")))
             pairwise_gaps[(i, j)] = gap
             pairwise_gaps[(j, i)] = gap
             if gap <= gap_tol:
@@ -545,6 +1017,62 @@ def _check_structural_continuity(
     return max_stroke_gap_mm, unsupported_zones, continuity_errors, continuity_warnings
 
 
+def _ignored_settings(spec: BionicSpec) -> List[Dict[str, str]]:
+    """Notices about settings the program accepts but will not carry out as written."""
+    out: List[Dict[str, str]] = []
+    unknown = getattr(spec, "_unknown_keys", ())
+    if unknown:
+        out.append(notice(
+            "unknown_fields", f"Program nie zna tych pól i je pominął: {names(unknown)}. Sprawdź nazwy w schemacie.",
+            f"The program does not know these fields and dropped them: {names(unknown)}. Check the names in the schema."))
+    if spec.bionic.fenestration_mode == "beso":
+        out.append(notice(
+            "fenestration_beso_not_built",
+            "fenestration_mode „beso” nie jest podłączony do budowania bryły: okna powstaną w trybie „periodic”. "
+            "Okna z sił policzysz przez POST /api/fenestration/beso i wstawisz jako krzywą „wall”.",
+            "fenestration_mode 'beso' is not connected to the shape builder: windows are made in 'periodic' mode. "
+            "Compute windows from forces with POST /api/fenestration/beso and insert them as a 'wall' stroke."))
+    turned = [z.name for z in spec.zones if z.axis != "z" and z.shape in ("box", "dome", "ellipsoid")]
+    if turned:
+        out.append(notice(
+            "zone_axis_ignored",
+            f"Pole axis nie obraca stref box, dome i ellipsoid ({names(turned)}): radius to pół boku w X, hole_radius w Y, height to wysokość w Z.",
+            f"axis does not turn box, dome and ellipsoid zones ({names(turned)}): radius is the half size in X, hole_radius in Y, height is the size in Z."))
+    flat = [st.name for st in spec.strokes if st.kind in ("ring", "shell", "wall") and any(
+        getattr(st, k) is not None for k in ("width_start", "width_end", "plane_normal"))
+        or st.kind == "ring" and (st.thickness_start is not None or st.thickness_end is not None)]
+    if flat:
+        out.append(notice(
+            "section_ignored",
+            f"Pola width, thickness i plane_normal nie działają na krzywe ring, shell i wall ({names(flat)}).",
+            f"width, thickness and plane_normal have no effect on ring, shell and wall strokes ({names(flat)})."))
+    unloaded = [st.name for st in spec.strokes if st.surface_pressure_kpa > 0.0 and st.kind != "plate"]
+    if unloaded:
+        out.append(notice(
+            "pressure_ignored",
+            f"surface_pressure_kpa działa tylko na krzywe „plate”; obciążenie pominięto na: {names(unloaded)}.",
+            f"surface_pressure_kpa works only on 'plate' strokes; the load is left out on: {names(unloaded)}."))
+    known = {st.name for st in spec.strokes if st.kind != "cutout"} | {(st.group or "").strip() for st in spec.strokes}
+    lost = [f"{st.name} → {t}" for st in spec.strokes if st.kind == "cutout" for t in st.applies_to or () if t not in known]
+    if lost:
+        out.append(notice(
+            "cutout_target_missing",
+            f"Wycięcie wskazuje w applies_to krzywą albo grupę, której nie ma: {names(lost)}.",
+            f"A cutout names a stroke or group in applies_to that does not exist: {names(lost)}."))
+    ld = spec.loads
+    if ld.surface_loads:
+        out.append(notice(
+            "surface_loads_check_only",
+            "Pole loads.surface_loads działa tylko w kontroli gotowej bryły. Optymalizacja go nie widzi: daj jej strefy load albo surface_pressure_kpa na płytach.",
+            "loads.surface_loads works only in the finished-body check. The optimiser does not see it: give it load zones or surface_pressure_kpa on plates.",
+            level="info"))
+    if ld.primary_load_mode == "custom" and math.sqrt(sum(float(c) ** 2 for c in ld.primary_load_dir)) < 1e-6:
+        out.append(notice(
+            "load_dir_zero", "primary_load_dir jest zerowy, więc obowiązują kierunki sił ze stref.",
+            "primary_load_dir is zero, so the force directions of the zones apply."))
+    return out
+
+
 def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dict[str, Any]:
     """Validate a BionicSpec against geometric, structural, mechanical, and 3D printability rules.
 
@@ -554,6 +1082,7 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
             "is_valid": bool,            # Backward compatible alias for ok
             "errors": List[str],         # Critical failures that prevent physical synthesis
             "warnings": List[str],       # Engineering quality or printability warnings
+            "notices": List[dict],       # {code, level, pl, en}: settings that will not be carried out as written
             "metrics": Dict[str, Any]    # Diagnostic geometry & topology metrics
         }
     """
@@ -570,6 +1099,24 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
             }
     else:
         spec = spec_or_dict
+
+    if spec.external_body is not None:
+        # the shape is finished and was examined on import; only the boundary conditions can still be wrong
+        ext = spec.external_body
+        roles = [z.role for z in spec.zones]
+        held = any(r in ("anchor", "ground_contact") for r in roles)
+        result: Dict[str, Any] = {
+            "ok": not ext.problems, "is_valid": not ext.problems, "errors": [f"{p.get('pl')} / {p.get('en')}" for p in ext.problems],
+            "warnings": [] if held else ["Bryła nie ma jeszcze podpór, więc nie da się jej sprawdzić. / The body has no supports yet, so it cannot be checked."], "notices": [],
+            "metrics": {"envelope": list(spec.bounding_box_mm), "archetype": "external_body", "construction_mode": "external_body", "zone_count": len(roles),
+                        "fixed_count": sum(r in ("anchor", "ground_contact") for r in roles), "load_count": roles.count("load"), "stroke_count": 0},
+        }
+        attach(result, [notice(
+            "external_body",
+            f"Bryła pochodzi z zewnątrz (plik „{ext.file_name}”{', autor: ' + ext.made_by if ext.made_by else ''}). Program jej nie zmienia: optymalizacja jest pominięta, a strefy i siły służą tylko do sprawdzenia.",
+            f"The body comes from outside (file “{ext.file_name}”{', made by ' + ext.made_by if ext.made_by else ''}). The program does not change it: the optimiser is skipped, zones and forces are used only for the check.",
+            level="info"), *ext.notices])
+        return result
 
     errors: List[str] = []
     warnings: List[str] = []
@@ -768,6 +1315,11 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
             continue
         if z.radius <= 0.0:
             errors.append(f"Zone '{z.name}' radius ({z.radius:.1f} mm) must be strictly positive (> 0).")
+        if z.shape == "polygon" and len(z.polygon_xy or ()) < 3:
+            errors.append(
+                f"Zone '{z.name}' has shape 'polygon' but fewer than 3 points in polygon_xy. / "
+                f"Strefa „{z.name}” ma kształt polygon, a w polygon_xy są mniej niż 3 punkty."
+            )
         if z.shape in ("cylinder", "box", "dome", "ellipsoid") and z.height <= 0.0:
             errors.append(f"Zone '{z.name}' height ({z.height:.1f} mm) must be strictly positive (> 0).")
 
@@ -862,6 +1414,12 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
                 warnings.append(
                     f"Keep-out zone '{ko.name}' heavily overlaps {active.role} zone '{active.name}' (clearance {sdf:.1f} mm)."
                 )
+        for si, st in enumerate(spec.strokes):
+            if si in bad_strokes or st.kind == "cutout":
+                continue
+            ko_stroke_warn = _stroke_keepout_cut_warning(st, ko)
+            if ko_stroke_warn:
+                warnings.append(ko_stroke_warn)
 
     # Anchor vs Load span check
     min_span: Optional[float] = None
@@ -913,6 +1471,10 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
     except Exception:
         voxel_mm = approx_vox
     # Hollow wall printability & large-scale voxel resolvability check
+    notices = _ignored_settings(spec)
+    want_vox = float(spec.bionic.voxel_size_mm or 0.0)
+    if want_vox > 0.0 and voxel_mm > 1.02 * want_vox:
+        notices.append(voxel_limit_notice(want_vox, voxel_mm))
     if is_print_3d:
         if 0.0 < spec.bionic.hollow_wall_mm < 1.2:
             warnings.append(
@@ -977,6 +1539,8 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
                 float(getattr(st, "flatten_y", 1.0)),
                 float(getattr(st, "flatten_z", 1.0)),
             )
+            if st.kind in ("spine", "plate") and (st.thickness_start or st.thickness_end or st.width_start or st.width_end):
+                min_diam = 2.0 * _stroke_min_effective_radius(st)
             if min_diam < min_wall_target * 0.9:
                 warnings.append(
                     f"DfAM nozzle check (Ø{nozzle_mm:.2f} mm): stroke '{st.name}' min thickness ({min_diam:.2f} mm) "
@@ -1027,7 +1591,9 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
         min_thick = 2.0 * _stroke_min_effective_radius(st)
         if min_thick < 1.5 * voxel_mm:
             thin_voxel_strokes.append((st.name, min_thick))
-    if thin_voxel_strokes:
+    from biotopo.engine.thin_skin import thin_sheets
+
+    if thin_voxel_strokes and not thin_sheets(spec):                 # a building with thin sheets is drawn without this grid
         vox_safe = max(voxel_mm, 1e-6)
         names = ", ".join(
             f"{nm} (grubość {mt:.2f} mm, {mt / vox_safe:.1f} oczka)"
@@ -1055,8 +1621,10 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
             f"Cortical shell thickness ({spec.bionic.cortical_shell_mm:.2f} mm) is unusually thick (> 16 mm)."
         )
 
-    # Volume fraction
-    if spec.bionic.volume_fraction < 0.08:
+    # Volume fraction (the form from forces holds together down to 0.01)
+    if spec.optimizer.method == "force_form":
+        pass
+    elif spec.bionic.volume_fraction < 0.08:
         warnings.append(
             f"Volume fraction ({spec.bionic.volume_fraction:.2f}) is low (< 0.08); risk of disconnected trusses."
         )
@@ -1064,7 +1632,7 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
         warnings.append(
             f"Volume fraction ({spec.bionic.volume_fraction:.2f}) is high (> 0.85); part will be nearly solid."
         )
-    if spec.bionic.volume_fraction < 0.14:
+    if spec.bionic.volume_fraction < 0.14 and spec.optimizer.method != "force_form":
         # topo_solver clamps the optimizer volume fraction to 0.14..0.85; lower values give the same geometry as 0.14.
         warnings.append(
             f"Volume fraction ({spec.bionic.volume_fraction:.2f}) is below the solver minimum 0.14; "
@@ -1193,13 +1761,16 @@ def validate_bionic_spec(spec_or_dict: Union[BionicSpec, Dict[str, Any]]) -> Dic
         "is_architectural": is_arch,
     }
 
-    return {
+    result: Dict[str, Any] = {
         "ok": is_ok,
         "is_valid": is_ok,
         "errors": errors,
         "warnings": warnings,
+        "notices": [],
         "metrics": metrics,
     }
+    attach(result, notices)
+    return result
 
 
 def format_validation_feedback(validation: Dict[str, Any]) -> str:

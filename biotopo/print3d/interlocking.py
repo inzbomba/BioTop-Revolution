@@ -73,6 +73,18 @@ _REQUIRED_PART_FIELDS: Tuple[str, ...] = (
 # Option normalisation (never a silent fallback for D8 options)
 # --------------------------------------------------------------------------------------
 
+
+class SeamNotPossible(ValueError, RuntimeError):
+    """The body cannot be cut there: an answer for the user (HTTP 422), not a program failure."""
+
+    def __init__(self, seam: int, missed: bool = False) -> None:
+        pl = "nie trafia w materiał" if missed else "nie rozdziela jej na dwie części: po jednej stronie nie zostaje materiał"
+        en = "misses the material" if missed else "does not separate it into two parts: no material is left on one side"
+        super().__init__(
+            f"Tego podziału nie da się zrobić na tej bryle: szew {seam} {pl}. Wybierz inny styl, np. falę bioniczną, tryb Auto albo inną liczbę modułów. "
+            f"/ This body cannot be split this way: seam {seam} {en}. Choose another style, e.g. the bionic wave, Auto, or another number of modules.")
+
+
 def resolve_interlocking_style(style: Optional[str]) -> Optional[str]:
     """Return the D8 style name, or None when `style` is not a D8 style (legacy styles are resolved elsewhere)."""
     s = str(style or "").strip().lower()
@@ -1514,7 +1526,7 @@ def _cut_chain(body: mf.Manifold, joints: List[Dict[str, Any]], anchors: List[np
         piece = rest ^ lo
         rest = rest - hi
         if piece.is_empty() or rest.is_empty():
-            raise RuntimeError(f"Szew {j + 1} nie podzielił bryły na dwie części (sprawdź liczbę modułów i kształt).")
+            raise SeamNotPossible(j + 1)
         if ledger is not None:
             ledger["kerf_mm3"] = ledger.get("kerf_mm3", 0.0) + before - float(piece.volume()) - float(rest.volume())
         whole = float(piece.volume())
@@ -1695,7 +1707,7 @@ def _split_voussoir(man: mf.Manifold, cuts: Sequence[int], clearance_mm: float, 
         t_hat = _unit(np.cross(normal, s_hat))
         sec = _local_section(body, jt["origin"], normal, s_hat, t_hat, setup["radius"])
         if sec is None:
-            raise RuntimeError(f"Szew {j} nie przecina bryły (oś łańcucha poza materiałem).")
+            raise SeamNotPossible(j, missed=True)
         amp_t = _saddle_amplitude(min(sec["hs"], sec["ht"]), nozzle_mm)
         # Lateral ridge(s): enough cycles for a real shear/twist lock, slope kept printable (<= ~35 deg).
         cycles = int(_clamp(math.ceil(0.4 * sec["ht"] / (2.0 * math.pi * amp_t)), 1, 4))
@@ -2154,7 +2166,7 @@ def _split_condyle(man: mf.Manifold, cuts: Sequence[int], clearance_mm: float, n
         t_hat = _unit(np.cross(normal, s_hat))
         sec = _local_section(man, jt["origin"], normal, s_hat, t_hat, setup["radius"])
         if sec is None:
-            raise RuntimeError(f"Szew {j} nie przecina bryły (oś łańcucha poza materiałem).")
+            raise SeamNotPossible(j, missed=True)
         jt.update({"normal": normal, "s_hat": s_hat, "t_hat": t_hat, "section": sec})
     b_min = min(min(jt["section"]["hs"], jt["section"]["ht"]) for jt in setup["joints"])
     if radius + cover > 0.5 * b_min - 0.5:
@@ -2825,7 +2837,7 @@ def _cut_keyed_chain(body: mf.Manifold, joints: List[Dict[str, Any]], anchors: L
         piece = rest.trim_by_plane((-normal).tolist(), -(d - half)) - jt["female"]
         rest = rest.trim_by_plane(normal.tolist(), d + half) + male
         if piece.is_empty() or rest.is_empty():
-            raise RuntimeError(f"Szew {j + 1} nie podzielił bryły na dwie części (sprawdź liczbę modułów i kształt).")
+            raise SeamNotPossible(j + 1)
         if ledger is not None:
             ledger["kerf_mm3"] = ledger.get("kerf_mm3", 0.0) + before - float(piece.volume()) - float(rest.volume())
         whole = float(piece.volume())
@@ -2848,8 +2860,12 @@ def _cut_keyed_chain(body: mf.Manifold, joints: List[Dict[str, Any]], anchors: L
 # --------------------------------------------------------------------------------------
 
 def dovetail_dims(section_s_mm: float, section_t_mm: float, module_length_mm: float, clearance_mm: float,
-                  nozzle_mm: float) -> Dict[str, float]:
+                  nozzle_mm: float, flank_fit_mm: Optional[float] = None) -> Dict[str, float]:
     """Dimensions [mm] of the tapered sliding dovetail for a section `section_s` (slide) x `section_t` (width).
+
+    `flank_fit_mm=None`: the flanks almost touch (0.03 mm) and the taper seats the tail (concrete elements).
+    `flank_fit_mm=clearance`: a printed joint. The flanks get the gap the user asked for and the tail stops on the
+    floor of the socket, one clearance beyond the pose in the STL.
 
     Raises ValueError when the section or the module is too small for an undercut tail with printable walls.
     """
@@ -2863,18 +2879,20 @@ def dovetail_dims(section_s_mm: float, section_t_mm: float, module_length_mm: fl
     # Flank fit, not the seam clearance: the taper itself gives the assembly clearance on the way in
     # (tan(taper) per mm of slide) and turns any print deviation into a seating depth, so the flanks are
     # designed to touch (up to a CSG-safe fit gap) in the STL pose. The STL / animated pose is the seated pose.
-    g_flank = max(_SEAM_EPS_MM, min(g, DOVETAIL_FLANK_FIT_MM))
+    g_flank = max(_SEAM_EPS_MM, min(g, DOVETAIL_FLANK_FIT_MM if flank_fit_mm is None else float(flank_fit_mm)))
     # The socket is wider by g / cos(flank) per side (parallel offset of a 25 deg flank), and the taper closes
     # that width at tan(taper) per mm of travel: the flanks touch after g / (cos(flank) * tan(taper)).
     settle = g_flank / (cos_f * tan_t)
     stop_gap = settle + DOVETAIL_SEAT_RESERVE_MM
+    if flank_fit_mm is not None:
+        settle = stop_gap = min(settle, max(g, 2.0 * _SEAM_EPS_MM))
     slide = slide_room - stop_gap
     undercut = depth * tan_f
     lost = slide * tan_t                                   # the taper narrows the leading end by this much per side
     neck_min = max(2.0 * nozzle_mm, 1.0) + lost
     wide = _clamp(0.22 * ht, undercut + neck_min, 0.5 * ht - wall - g_flank / math.cos(math.radians(DOVETAIL_FLANK_DEG)))
     neck = wide - undercut
-    if depth < 2.5 or slide < 6.0 or neck < neck_min - 1e-9 or undercut < 0.8:
+    if depth < 2.5 or slide < (6.0 if flank_fit_mm is None else 7.5) or neck < neck_min - 1e-9 or undercut < 0.8:
         raise ValueError(
             f"tapered_dovetail: przekrój {hs:.1f}×{ht:.1f} mm przy module {module_length_mm:.1f} mm jest za mały na "
             f"podcięty zamek przesuwny (ogon {depth:.1f} mm, szyjka {2.0 * neck:.1f} mm, droga wsuwania {slide:.1f} mm, "
@@ -2950,12 +2968,12 @@ def _split_dovetail(man: mf.Manifold, cuts: Sequence[int], clearance_mm: float, 
         t_hat = _unit(np.cross(normal, s_hat))
         sec = _local_section(man, jt["origin"], normal, s_hat, t_hat, setup["radius"])
         if sec is None:
-            raise RuntimeError(f"Szew {j} nie przecina bryły (oś łańcucha poza materiałem).")
+            raise SeamNotPossible(j, missed=True)
         jt.update({"normal": normal, "s_hat": s_hat, "t_hat": t_hat, "section": sec})
     # One set of dimensions for the whole chain (from the smallest section): interchangeable, testable.
     hs = min(jt["section"]["hs"] for jt in joints)
     ht = min(jt["section"]["ht"] for jt in joints)
-    dims = dovetail_dims(hs, ht, module_len, g, nozzle_mm)
+    dims = dovetail_dims(hs, ht, module_len, g, nozzle_mm, flank_fit_mm=ctx.get("flank_fit_mm"))
     depth, stop_gap, settle = dims["depth_mm"], dims["stop_gap_mm"], dims["taper_settle_mm"]
     if settle > 1.0:
         ctx["warnings"].append(
@@ -2980,13 +2998,13 @@ def _split_dovetail(man: mf.Manifold, cuts: Sequence[int], clearance_mm: float, 
                                  g_eff, 1.0)
         if snap_detent:
             s_det = sec["s_max"] - (ride_len + ridge_r - 1.2)
-            half_len = max(1.5, min(dims["neck_half_mm"], dims["wide_half_mm"] - 1.5))
+            half_len = max(1.5, min(dims["neck_half_mm"], dims["wide_half_mm"] - 1.5, SNAP_RIDGE_MAX_HALF_LENGTH_MM))
             centre = jt["origin"] + s_det * jt["s_hat"] + t_c * jt["t_hat"] + (-depth + ridge_r - ridge_out) * jt["normal"]
             ridge = _rod(centre - half_len * jt["t_hat"], centre + half_len * jt["t_hat"], ridge_r, 24)
             rec_a = _rod(centre - (half_len + g_eff + 0.3) * jt["t_hat"], centre + (half_len + g_eff + 0.3) * jt["t_hat"],
                          ridge_r + g_eff, 24)
             # The recess reaches as far as the socket floor (+0.3 mm): the taper contact, not a stop, seats the tail.
-            recess = mf.Manifold.batch_hull([rec_a, rec_a.translate((-(stop_gap + 0.3) * jt["s_hat"]).tolist())])
+            recess = mf.Manifold.batch_hull([rec_a, rec_a.translate((-max(stop_gap + 0.3, 0.8) * jt["s_hat"]).tolist())])
             jt.update({"male": tail + ridge, "female": socket + recess, "ridge": ridge, "mark_amp": depth + g_eff + 1.0,
                        "kind": "tapered_dovetail", "s_det": s_det, "ridge_centre": centre, "ridge_half": half_len})
         else:
@@ -3570,6 +3588,7 @@ def split_interlocking(
     snap_detent: bool = True,
     edge_land_mm: Optional[float] = None,
     lip_thickening_mm: float = 0.0,
+    flank_fit_mm: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Cut `man` into self-locking modules. Returns {"manifolds", "modules", "extra", "cut_diagnostics"}.
 
@@ -3597,7 +3616,7 @@ def split_interlocking(
     warnings = warnings_out if warnings_out is not None else []
     ledger: Dict[str, Any] = {"warnings": warnings}
     joinery_stats: Dict[str, Any] = {"target": joinery}
-    ctx: Dict[str, Any] = {"warnings": warnings, "cut_diagnostics": [], "ledger": ledger, "joinery_stats": joinery_stats}
+    ctx: Dict[str, Any] = {"warnings": warnings, "cut_diagnostics": [], "ledger": ledger, "joinery_stats": joinery_stats, "flank_fit_mm": flank_fit_mm}
     ext0 = np.asarray(man.bounding_box(), dtype=np.float64)
     depth0 = 2.5 * float(np.linalg.norm(ext0[3:] - ext0[:3])) + 80.0
 

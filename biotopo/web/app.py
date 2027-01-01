@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import html as html_lib
 import io
+import itertools
 import json
 import math
 import os
@@ -20,21 +21,26 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 import zipfile
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple, Union
+from urllib.parse import urlsplit
+from typing import Annotated, Any, Callable, Dict, Iterator, List, Literal, Optional, Tuple, Union
 import httpx
+import logging
 import numpy as np
-from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
+import trimesh
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, BeforeValidator, Field, ValidationError, model_validator
 
 from biotopo import __version__
 from biotopo.hardware import detect_host_hardware, resolve_hardware_profile
+from biotopo.ai.design_knowledge import CORE, get_cards, guess_lang, knowledge_block, knowledge_full, knowledge_index, look_block, process_text
 from biotopo.ai.iterative_agent import DesignCancelledError, run_iterative_design, run_single_critic_evaluation
 from biotopo.ai.media import (
     get_ffmpeg_binary,
@@ -66,11 +72,17 @@ from biotopo.ai.auto_director import (
     list_recipes,
     save_recipe,
 )
-from biotopo.ai.router import AIRouter, apply_design_preferences
+from biotopo.plan_forces import answer as forces_answer
+from biotopo.plan_forces import asks_for_forces, counted, plan_forces, with_side_push
+from biotopo.plan_forces import clean as clean_forces
+from biotopo.plan_forces import wanted as wanted_forces
+from biotopo.ai.router import PRIORITIES, SYSTEM_PROMPT, AIRouter, apply_design_preferences, chosen_keys, clean_priorities, only_chosen, priorities_text
 from biotopo.ai.validator import format_validation_feedback, validate_bionic_spec
 from biotopo.bridges.blender_bridge import BlenderBridge
 from biotopo.bridges.freecad_bridge import FreeCADBridge
+from biotopo.engine.force_form import ForceFormError
 from biotopo.engine.arch_statics import generate_arch_support_spec
+from biotopo.engine.cancel import ComputationCancelled, cancel_scope, partial_scope, progress_scope
 from biotopo.engine.bionic_advanced import (
     FenestrationPanel,
     beso_fenestration,
@@ -83,7 +95,7 @@ from biotopo.engine.genetic import breed_variants, run_genetic_topology_evolutio
 from biotopo.engine.geometry_audit import audit_geometry
 from biotopo.formwork_materials import FILL_MATERIALS, REINFORCEMENTS, describe_effective_fem_material
 from biotopo.engine.preview_renderer import render_multiview_sheet, render_single_highres_view, render_stage1_blueprint
-from biotopo.engine.shell_formfinding import arch_opening, solve_shell_form
+from biotopo.engine.shell_formfinding import arch_opening, shell_spec, solve_shell_form
 from biotopo.engine.tree_statics import (
     generate_equilibrium_tree_support_spec,
     generate_multilevel_tree_support_spec,
@@ -101,8 +113,12 @@ from biotopo.engine.wolff_fields import (
     trace_wolff_streamlines,
 )
 from biotopo.engine.compute_backend import get_compute_profile
-from biotopo.materials import COATING_BATHS, COATING_MATERIALS, GRAVITY_PRESETS, MATERIALS
+from biotopo.materials import COATING_BATHS, COATING_MATERIALS, GRAVITY_PRESETS, MATERIALS, get_material
 from biotopo.models import BionicSpec, PRESETS, PRESET_CATEGORIES, rescale_spec_geometry
+from biotopo import check_choice
+from biotopo.engine.finish import left_alone
+from biotopo.notices import attach, collect_notices, names as listed, notice, pl_num
+from biotopo.own_settings import broken, flat, hold, off_size, stretched, size_of_model
 from biotopo.print3d.analyzer import analyze_3d_printability
 from biotopo.print3d.profiles import (
     PRINTER_PROFILES,
@@ -119,7 +135,11 @@ from biotopo.print3d.reality_bridge import (
     generate_calibration_coupons_mesh,
     resolve_active_reality_calibration,
 )
-from biotopo.print3d.splitter import analyze_bed_fit, split_mesh_for_bed
+from biotopo.print3d.site_split import JOINTS as SPLIT_JOINTS, SplitRefused
+from biotopo.print3d.bone_core import Core
+from biotopo.print3d.bone_parts import BoneJob
+from biotopo.print3d.interlocking import load_field_data
+from biotopo.print3d.splitter import analyze_bed_fit, check_external_split, hollow_whole, split_mesh_for_bed
 from biotopo.release_info import (
     ALLOWED_UI_ENV_KEYS,
     bootstrap_runtime_env,
@@ -129,6 +149,7 @@ from biotopo.release_info import (
     save_env_keys,
 )
 
+logger = logging.getLogger(__name__)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 bootstrap_runtime_env(REPO_ROOT)
 _ENV_WORKSPACE = os.getenv("BIOTOPO_WORKSPACE_DIR", "").strip()
@@ -155,6 +176,7 @@ blender_bridge = BlenderBridge(WORKSPACE_DIR)
 STATE_LOCK = threading.RLock()
 PIPELINE_LOCK = threading.RLock()
 PIPELINE_CANCEL_EVENT = threading.Event()
+SKETCH_CANCEL_EVENT = threading.Event()                             # a sketch has its own: stopping a check does not touch it, and a check that starts does not forget it
 PIPELINE_JOB_LOCK = threading.Lock()
 PIPELINE_ACTIVE_JOB_ID: Optional[str] = None
 JOBS_LOCK = threading.RLock()
@@ -342,6 +364,45 @@ def _record_activity(
             STATE["active_operation"] = None
 
 
+def _pace() -> Dict[str, float]:
+    """Seconds that the steps of a build took on this computer lately; {} when nothing has been built yet."""
+    try:
+        raw = json.loads((OUTPUT_DIR / "pace.json").read_text(encoding="utf-8"))
+        return {str(k): float(v) for k, v in raw.items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def _keep_pace(step: str, seconds: float) -> None:
+    now = _pace()
+    now[step] = round(0.5 * (now.get(step, seconds) + seconds), 1)
+    try:
+        (OUTPUT_DIR / "pace.json").write_text(json.dumps(now), encoding="utf-8")
+    except OSError:                                                  # only the forecast is missing then
+        logger.info("The pace of the steps was not stored")
+
+
+@contextmanager
+def _doing(step: str, pl: str, en: str) -> Iterator[None]:
+    """What the program does right now (`step`: ai, forces, form), for a screen that asks; gone when it ends, also with an error."""
+    op = {"source": "steps", "step": step, "msg": pl, "message_en": en, "started_at": time.strftime("%H:%M:%S")}
+
+    def show(what: Optional[Dict[str, Any]]) -> None:
+        STATE["active_operation"], STATE["activity_version"] = what, int(STATE.get("activity_version") or 0) + 1
+
+    with STATE_LOCK:
+        before = STATE.get("active_operation")
+        show(op)
+    t0 = time.monotonic()
+    try:
+        yield
+        _keep_pace(step, time.monotonic() - t0)
+    finally:
+        with STATE_LOCK:
+            if STATE.get("active_operation") is op:
+                show(before)
+
+
 def _is_antigravity_direct_launch_available() -> bool:
     return bool(os.getenv("ANTIGRAVITY_LS_ADDRESS", "").strip() and os.getenv("ANTIGRAVITY_CSRF_TOKEN", "").strip())
 
@@ -428,9 +489,9 @@ def _fem_cache_key(spec: BionicSpec) -> str:
         "zones": [z.model_dump() for z in spec.zones],
         "strokes": [st.model_dump() for st in spec.strokes],
         "material": spec.material,
-        "loads": spec.loads.model_dump(),
-        # final-body check options do not change the optimisation itself (only the post-mesh check)
-        "optimizer": spec.optimizer.model_dump(exclude={"final_check", "sf_source"}),
+        "loads": spec.loads.model_dump(exclude={"founded"}),
+        # final-body check options and the word about a foundation do not change the optimisation itself (only the post-mesh check)
+        "optimizer": spec.optimizer.model_dump(exclude={"final_check", "final_check_by_user", "sf_source"}),
         "engine": str(getattr(spec, "engine", "classic") or "classic"),
         "archetype": spec.bionic.archetype,
         "bio_pattern": spec.bionic.bio_pattern,
@@ -449,6 +510,8 @@ def _fem_cache_key(spec: BionicSpec) -> str:
         "cortical_shell_mm": round(float(spec.bionic.cortical_shell_mm), 3),
         "simp_iterations": int(spec.bionic.simp_iterations),
     }
+    if getattr(spec.bionic, "material_purpose", None) is not None:
+        payload["material_purpose"] = round(float(spec.bionic.material_purpose), 3)
     if design_scope == "print_3d":
         rc_cal = resolve_active_reality_calibration(spec, WORKSPACE_DIR / "workspace")
         payload["cal_strength"] = round(float(rc_cal.get("measured_strength_factor", 1.0)), 3)
@@ -475,6 +538,52 @@ def _fem_cache_key(spec: BionicSpec) -> str:
     return hashlib.sha1(raw).hexdigest()
 
 
+# what the check of an imported body depends on: (group, words PL, words EN). Printer, scope and generator settings do not touch it
+_CHECK_GROUPS = (
+    ("body", "bryła", "the body"),
+    ("supports", "podpory", "the supports"),
+    ("loads", "obciążenia", "the loads"),
+    ("material", "materiał", "the material"),
+    ("options", "wymagany zapas albo ustawienia kontroli", "the required reserve or the settings of the check"),
+)
+
+
+def _body_check_inputs(spec: BionicSpec) -> Dict[str, Any]:
+    """Everything `run_final_check` reads for an imported body, by the groups of `_CHECK_GROUPS`."""
+    b, o = spec.bionic, spec.optimizer
+    fw = getattr(b, "formwork", None)
+    zones = [z.model_dump() for z in spec.zones]
+    return {
+        "body": spec.external_body.body_id if spec.external_body is not None else None,
+        "supports": [z for z in zones if z.get("role") != "load"],
+        "loads": [[z for z in zones if z.get("role") == "load"], spec.loads.model_dump()],
+        "material": [spec.material, fw.model_dump() if fw is not None and fw.enabled else None]
+        + [getattr(b, k, None) for k in ("core_fill_material", "foam_fiber_reinforcement", "internal_core_mode")],
+        "options": [str(getattr(spec, "engine", "classic") or "classic"), float(o.target_safety_factor), getattr(o, "final_check_solver", "auto"), [st.model_dump() for st in spec.strokes]],
+    }
+
+
+def _has_verdict(sm: Optional[Dict[str, Any]]) -> bool:
+    verdict = (((sm or {}).get("final_check") or {}).get("verdict") or {})
+    return bool(verdict) and verdict.get("status") != "error"
+
+
+_CHECK_RESULTS = ("final_check", "verdict", "strength_target_met", "stress_view", "safety_factor", "safety_factor_coarse", "sf_source", "sf_source_requested")
+
+
+def _drop_check_locked() -> None:
+    """The result of the check belongs to one body under one set of loads; when either changes, it must not stay (caller holds STATE_LOCK)."""
+    STATE["stress_ply_url"] = STATE["check_lines"] = None
+    STATE["solver_meta"] = {k: v for k, v in (STATE.get("solver_meta") or {}).items() if k not in _CHECK_RESULTS}
+
+
+def _say_check_is_old(changed: Tuple[str, str]) -> None:
+    """The log keeps the last verdict; when the program drops it, the log has to say so."""
+    _record_activity(
+        f"⚠️ Poprzedni wynik kontroli już nie obowiązuje ({changed[0]}). Sprawdź bryłę od nowa.", state="ready", source="ui",
+        message_en=f"⚠️ The previous result of the check no longer applies ({changed[1]}). Check the body again.")
+
+
 def _mesh_cache_key(spec: BionicSpec) -> str:
     """Stable hash of parameters that affect Stage 3 mesh (excludes printer bed/profile)."""
     bionic_data = spec.bionic.model_dump()
@@ -487,6 +596,8 @@ def _mesh_cache_key(spec: BionicSpec) -> str:
         "print_material": spec.print_material,
         "final_check": [getattr(spec.optimizer, "final_check", "off"), getattr(spec.optimizer, "sf_source", "coarse")],
     }
+    if spec.external_body is not None:
+        payload["external_body"] = spec.external_body.body_id
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
     return hashlib.sha1(raw).hexdigest()
 
@@ -656,12 +767,40 @@ def _quick_bbox_bed_fit(spec: BionicSpec) -> Dict[str, Any]:
 
 def _invalidate_for_spec(spec: BionicSpec) -> None:
     """Update current_spec and precisely mark downstream stages stale based on FEM & Mesh hashes."""
+    _own_body_facts(spec)
     val = validate_bionic_spec(spec)
     val["formatted"] = format_validation_feedback(val)
     with STATE_LOCK:
+        prev_spec = STATE.get("current_spec")
         STATE["current_spec"] = spec
         STATE["last_validation"] = val
         STATE["stage_status"]["layout"] = "ready"
+        if spec.external_body is not None:
+            # the shape is given: new zones, loads or material never rebuild it, they only make the last check outdated
+            here = STATE.get("latest_mesh") is not None and STATE.get("external_body_id") == spec.external_body.body_id
+            STATE["cached_fem"] = None
+            if not here:                                             # another body: nothing of the previous one may stay, even if this one fails to open
+                STATE["split_report"] = STATE["latest_mesh"] = STATE["external_body_id"] = STATE["stl_url"] = STATE["bed_fit"] = None
+                STATE["stress_ply_url"] = STATE["check_lines"] = None
+                STATE["solver_meta"] = {}
+            STATE["stage_status"]["fem"] = "ready"
+            STATE["stage_status"]["mesh"] = "ready" if here else "pending"
+            STATE["stage_status"]["print_prep"] = "stale" if STATE["print_report"] else "pending"
+            was, now = (None if prev_spec is None else _body_check_inputs(prev_spec)), _body_check_inputs(spec)
+            if here and was != now:
+                if _has_verdict(STATE.get("solver_meta")):
+                    differ = [g for g in _CHECK_GROUPS if was is None or was[g[0]] != now[g[0]]]
+                    _say_check_is_old(("zmiana: " + ", ".join(g[1] for g in differ), "changed: " + ", ".join(g[2] for g in differ)))
+                _drop_check_locked()
+                for row in (STATE.get("split_report") or {}).get("parts") or []:
+                    row.pop("stress_url", None)
+            if here:                                                 # material and printer may have changed, the shape did not
+                mat, sm = MATERIALS.get(spec.material), STATE.get("solver_meta") or {}
+                if mat and sm.get("volume_cm3") is not None:
+                    sm["mass_kg"] = round(float(sm["volume_cm3"]) * 1e-6 * mat.density_kg_m3, 4)
+                STATE["bed_fit"] = _apply_conceptual_bed_fit(spec, analyze_bed_fit(STATE["latest_mesh"], spec.bionic.printer_bed_mm))
+            return
+        STATE["external_body_id"] = None
         new_fem_key = _fem_cache_key(spec)
         new_mesh_key = _mesh_cache_key(spec)
         cached = STATE.get("cached_fem")
@@ -671,6 +810,10 @@ def _invalidate_for_spec(spec: BionicSpec) -> None:
             and STATE.get("latest_mesh") is not None
             and STATE.get("mesh_key") == new_mesh_key
         )
+        if not mesh_valid and _has_verdict(STATE.get("solver_meta")):        # the body on the screen is of the project before the change, and so is its result
+            if not _final_check_wanted(spec):
+                _say_check_is_old(("projekt się zmienił", "the project has changed"))
+            _drop_check_locked()
         if not fem_valid:
             STATE["cached_fem"] = None
             STATE["mesh_key"] = None
@@ -696,13 +839,18 @@ def _run_stage1_layout(
     provider_label: Optional[str] = None,
     ai_warning: Optional[str] = None,
     force_reset: bool = False,
+    same_project: bool = False,
 ) -> Dict[str, Any]:
     """Etap 1: Instant layout, dimensions & boundary conditions blueprint."""
     with PIPELINE_LOCK:
+        _own_body_facts(spec)
         t0 = time.perf_counter()
         val = validate_bionic_spec(spec)
         val["formatted"] = format_validation_feedback(val)
         with STATE_LOCK:
+            if not same_project and (force_reset or STATE["current_spec"].project_name != spec.project_name):
+                STATE["project_epoch"] = STATE.get("project_epoch", 0) + 1
+                STATE["active_project_id"] = STATE["active_project_name"] = None      # a new thing is not the saved project that was open: “save” would write it over that one
             STATE["current_spec"] = spec
             STATE["last_validation"] = val
             if provider_label is not None:
@@ -714,6 +862,7 @@ def _run_stage1_layout(
                 STATE["cached_fem"] = None
                 STATE["mesh_key"] = None
                 STATE["latest_mesh"] = None
+                STATE["external_body_id"] = None
                 STATE["solver_meta"] = {}
                 STATE["print_report"] = {}
                 STATE["split_report"] = None
@@ -749,6 +898,11 @@ def _run_stage2_fem(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
         with STATE_LOCK:
             active_spec: BionicSpec = STATE["current_spec"]
             prev_cached = STATE.get("cached_fem")
+        if active_spec.external_body is not None:                    # nothing to optimise: the notice `external_body` says so
+            with STATE_LOCK:
+                STATE["stage_status"]["fem"] = "ready"
+                STATE["state_version"] += 1
+            return _state_response()
         warm_x3d = None
         if isinstance(prev_cached, dict) and prev_cached.get("bbox") == tuple(active_spec.bounding_box_mm):
             prev_fr = prev_cached.get("fem_res")
@@ -770,6 +924,8 @@ def _run_stage2_fem(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
                 fem_res, dims = run_fem_analysis_and_optimization(
                     active_spec, cancel_event=PIPELINE_CANCEL_EVENT
                 )
+            elif PIPELINE_CANCEL_EVENT.is_set() and "anulowane" in str(exc).lower():
+                raise PipelineCancelledError(str(exc)) from exc
             else:
                 raise
         finally:
@@ -799,6 +955,8 @@ def _run_stage2_fem(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
             STATE["blender_files"] = {}
             _cleanup_stale_formwork_zip()
             STATE["fem_preview_url"] = f"/outputs/latest_fem_preview.ply?t={ts}"
+            if _has_verdict(STATE.get("solver_meta")) and not _final_check_wanted(active_spec):
+                _say_check_is_old(("kształt policzono na nowo", "the shape was computed again"))
             STATE["solver_meta"] = dict(fem_metrics)
             STATE["stage_status"]["layout"] = "ready"
             STATE["stage_status"]["fem"] = "ready"
@@ -810,8 +968,8 @@ def _run_stage2_fem(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
         return _state_response()
 
 
-def _run_stage3_mesh(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
-    """Etap 3: High-Resolution Tight-AABB SDF + Taubin Fairing + manifold3d B-Rep CAD Booleans."""
+def _run_stage3_mesh(spec: Optional[BionicSpec] = None, check: bool = True) -> Dict[str, Any]:
+    """Etap 3: High-Resolution Tight-AABB SDF + Taubin Fairing + manifold3d B-Rep CAD Booleans. `check=False`: the caller runs the check itself."""
     with PIPELINE_LOCK:
         if spec is not None:
             _invalidate_for_spec(spec)
@@ -819,6 +977,8 @@ def _run_stage3_mesh(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
             active_spec: BionicSpec = STATE["current_spec"]
             cache_key = _fem_cache_key(active_spec)
             cached = STATE.get("cached_fem")
+        if active_spec.external_body is not None:
+            return _show_external_body(active_spec)
 
         if cached is None or cached.get("key") != cache_key:
             _run_stage2_fem(active_spec)
@@ -838,13 +998,28 @@ def _run_stage3_mesh(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
             except OSError:
                 pass
         fem_tuple = (cached["fem_res"], *cached["dims"])
-        mesh, solver_meta = generate_bionic_mesh(active_spec, OUTPUT_DIR, cached_fem=fem_tuple)
+        with PIPELINE_JOB_LOCK:
+            standalone_mesh = PIPELINE_ACTIVE_JOB_ID is None
+        if standalone_mesh:
+            PIPELINE_CANCEL_EVENT.clear()
+        try:
+            with cancel_scope(PIPELINE_CANCEL_EVENT):
+                mesh, solver_meta = generate_bionic_mesh(active_spec, OUTPUT_DIR, cached_fem=fem_tuple)
+        except ComputationCancelled as exc:
+            raise PipelineCancelledError(str(exc)) from exc
+        finally:
+            if standalone_mesh:
+                PIPELINE_CANCEL_EVENT.clear()
 
         ts = f"{time.monotonic():.2f}_{id(mesh)}"
         bed_fit = _apply_conceptual_bed_fit(active_spec, analyze_bed_fit(mesh, active_spec.bionic.printer_bed_mm))
         with STATE_LOCK:
             STATE["latest_mesh"] = mesh
+            STATE["external_body_id"] = None
             STATE["mesh_key"] = _mesh_cache_key(active_spec)
+            STATE["precast_notices"] = None
+            if _has_verdict(STATE.get("solver_meta")) and not _final_check_wanted(active_spec):
+                _say_check_is_old(("bryłę zbudowano na nowo", "the body was built again"))
             STATE["solver_meta"] = solver_meta
             STATE["stl_url"] = f"/outputs/latest_bionic.stl?t={ts}"
             STATE["stress_ply_url"] = f"/outputs/latest_stress.ply?t={ts}"
@@ -857,13 +1032,346 @@ def _run_stage3_mesh(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
             STATE["active_stage"] = 3
             STATE["stage_timings"]["mesh"] = round(time.perf_counter() - t0, 2)
             STATE["state_version"] += 1
-        if _final_check_wanted(active_spec):
-            try:
-                _run_final_check_locked(active_spec, mesh)
-            except Exception as exc:  # never break the mesh stage because of the optional check
-                with STATE_LOCK:
-                    STATE["solver_meta"]["final_check"] = {"error": f"{type(exc).__name__}: {exc}"}
+        if check and _final_check_wanted(active_spec):
+            _check_built_body(active_spec, mesh)
         return _state_response()
+
+
+def _check_built_body(spec: BionicSpec, mesh: Any) -> None:
+    """The check right after a body is built (caller holds PIPELINE_LOCK); a failed check never takes the body away."""
+    t0 = time.monotonic()
+    try:
+        _run_final_check_locked(spec, mesh)
+        _keep_pace("check", time.monotonic() - t0)
+    except PipelineCancelledError:
+        raise
+    except Exception as exc:
+        from biotopo.engine.final_check import apply_final_verdict
+
+        with STATE_LOCK:
+            apply_final_verdict(STATE["solver_meta"], {"error": f"{type(exc).__name__}: {exc}"})
+
+
+def _bodies_dir() -> Path:
+    return OUTPUT_DIR / "bodies"
+
+
+_BODY_FACTS = ("units", "scale", "up_axis", "faces", "pieces", "volume_mm3", "operations", "problems", "notices")
+
+
+def _own_body_facts(spec: BionicSpec) -> None:
+    """What the program found out about an imported body comes from its own record, whatever the received spec says."""
+    ext = spec.external_body
+    if ext is None:
+        return
+    record = _bodies_dir() / f"{ext.body_id}.info.json"
+    try:
+        got = json.loads(record.read_text(encoding="utf-8"))
+        facts = {k: got[k] for k in _BODY_FACTS}
+        facts["notices"] = facts["notices"] + [n for n in ext.notices if n.get("code") == "elements_differ"]     # about the elements of this project, not about the body
+    except (OSError, ValueError, KeyError, TypeError):
+        facts = {"operations": [], "notices": [], "problems": [{"code": "unknown_body", "pl": "Program nie ma zapisu wczytania tej bryły. Wczytaj ją jeszcze raz.",
+                                                                "en": "The program has no record of importing this body. Import it again."}]}
+    spec.external_body = type(ext).model_validate({**ext.model_dump(), **facts})
+
+
+def _need_body(spec: BionicSpec) -> None:
+    """Before anything on the screen changes: a project with a body from a file can be shown only when that body is on this computer."""
+    from biotopo.engine.external_body import BodyError, open_body
+
+    ext = spec.external_body
+    if ext is None:
+        return
+    with STATE_LOCK:
+        if STATE.get("latest_mesh") is not None and STATE.get("external_body_id") == ext.body_id:
+            return
+    try:
+        open_body(ext.body_id, _bodies_dir())
+    except BodyError as exc:
+        name = f" „{ext.file_name}”" if ext.file_name else "", f" “{ext.file_name}”" if ext.file_name else ""
+        raise HTTPException(status_code=409, detail={
+            "code": "body_missing",
+            "pl": f"Ten projekt pokazuje bryłę z pliku{name[0]}, a na tym komputerze jej nie ma albo jest uszkodzona. Otwórz paczkę .biotop.zip z tamtego komputera (bryła jest w środku) albo wczytaj plik bryły jeszcze raz. Obecny projekt został bez zmian.",
+            "en": f"This project shows a body from a file{name[1]}, and that body is not on this computer or is damaged. Open the .biotop.zip package from the other computer (the body is inside) or import the file of the body again. The present project has not changed."}) from exc
+
+
+def _show_external_body(spec: BionicSpec, mesh: Optional[Any] = None, auto_check: bool = True) -> Dict[str, Any]:
+    """Stage 3 of a project with an imported body: take the stored geometry as it is (caller holds PIPELINE_LOCK).
+    `auto_check=False`: the caller decides about the check itself."""
+    from biotopo.engine.external_body import BodyError, display_mesh, open_body
+
+    ext = spec.external_body
+    t0 = time.perf_counter()
+    if mesh is None:
+        with STATE_LOCK:
+            mesh = STATE.get("latest_mesh") if STATE.get("external_body_id") == ext.body_id else None
+    if mesh is None:
+        try:
+            mesh = open_body(ext.body_id, _bodies_dir())
+        except BodyError as exc:
+            raise HTTPException(status_code=409, detail={"pl": exc.pl, "en": exc.en}) from exc
+    stl_path = OUTPUT_DIR / "latest_bionic.stl"
+    mesh.export(str(stl_path))
+    for stale in ("latest_stress.ply", "latest_bionic.obj", "latest_field.biotop.field.npz", "latest_skeleton.json"):
+        (OUTPUT_DIR / stale).unlink(missing_ok=True)                 # they describe the previous, generated body
+    mesh.export(str(OUTPUT_DIR / "latest_bionic.obj"))
+    shown, simplified = display_mesh(mesh)
+    shown.export(str(OUTPUT_DIR / "latest_view.stl"))
+    mat = MATERIALS.get(spec.material)
+    volume_cm3 = float(ext.volume_mm3) / 1000.0
+    bed_fit = _apply_conceptual_bed_fit(spec, analyze_bed_fit(mesh, spec.bionic.printer_bed_mm))
+    parts = _external_parts(ext)
+    with STATE_LOCK:
+        STATE["latest_mesh"] = mesh
+        STATE["external_body_id"] = ext.body_id
+        STATE["mesh_key"] = _mesh_cache_key(spec)
+        STATE["cached_fem"] = None
+        STATE["precast_notices"] = None
+        STATE["solver_meta"] = {
+            "external_body": True, "faces": int(len(mesh.faces)), "connected_components": int(ext.pieces), "is_watertight": not any(p["code"] in ("not_closed", "turned_triangles", "no_thickness", "unknown_body") for p in ext.problems),
+            "volume_cm3": round(volume_cm3, 3), "mass_kg": round(volume_cm3 * 1e-6 * mat.density_kg_m3, 4) if mat else None,
+            "stl_path": str(stl_path), "obj_path": str(OUTPUT_DIR / "latest_bionic.obj"), "notices": [simplified] if simplified else [],
+        }
+        STATE["stl_url"] = f"/outputs/latest_view.stl?t={time.monotonic():.2f}_{id(mesh)}"
+        STATE["stress_ply_url"] = STATE["check_lines"] = None
+        STATE["fem_preview_url"] = None
+        STATE["bed_fit"] = bed_fit
+        STATE["split_report"] = parts
+        STATE["print_report"] = {}
+        STATE["stage_status"] = {"layout": "ready", "fem": "ready", "mesh": "ready", "print_prep": "pending"}
+        STATE["active_stage"] = 3
+        STATE["stage_timings"]["mesh"] = round(time.perf_counter() - t0, 2)
+        STATE["state_version"] += 1
+    if auto_check and _final_check_wanted(spec):
+        _run_final_check_locked(spec, mesh)
+    elif auto_check:
+        _recall_check(spec, mesh)
+    return _state_response()
+
+
+def _check_file(spec: BionicSpec) -> Path:
+    """Where the last check of this very body with these very loads, supports and material is kept."""
+    seen = json.dumps(_body_check_inputs(spec), sort_keys=True, ensure_ascii=False, default=str)
+    key = hashlib.sha256(f"{__version__}|{seen}".encode()).hexdigest()[:20]
+    return _bodies_dir() / f"{spec.external_body.body_id}.{key}.check.npz"
+
+
+def _points_mark(points: np.ndarray) -> str:
+    return hashlib.sha256(np.ascontiguousarray(points, dtype=np.float32).tobytes()).hexdigest()
+
+
+def _keep_check(spec: BionicSpec, fc: Dict[str, Any], view: Dict[str, Any], points: np.ndarray, shown_count: int) -> None:
+    ln = view["lines"]
+    path = _check_file(spec)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{uuid.uuid4().hex[:8]}.tmp.npz")
+    np.savez_compressed(tmp, vm=view["vm_mpa"], solid=ln["solid"].astype(np.uint8), dirs=ln["dirs"].astype(np.float16), sigmas=ln["sigmas"].astype(np.float32),
+                        info=np.array(json.dumps({"fc": fc, "bounds": ln["bounds_mm"], "case": ln["case"], "cases": view["cases"], "points": _points_mark(points), "body_points": [int(shown_count), _points_mark(points[:shown_count])]}, ensure_ascii=False, default=str)))
+    os.replace(tmp, path)
+    for old in sorted(path.parent.glob(f"{spec.external_body.body_id}.*.check.npz"), key=lambda p: p.stat().st_mtime, reverse=True)[12:]:
+        old.unlink(missing_ok=True)
+
+
+def _recall_check(spec: BionicSpec, mesh: Any) -> None:
+    """Reopened project: show its last check again instead of counting for minutes. Same body, loads and program version only."""
+    from biotopo.engine.final_check import apply_final_verdict
+
+    path = _check_file(spec)
+    if not path.is_file():                                           # saved under the older key, which also changed with the printer and the generator
+        path = _bodies_dir() / f"{spec.external_body.body_id}.{hashlib.sha256(f'{__version__}|{_fem_cache_key(spec)}'.encode()).hexdigest()[:20]}.check.npz"
+    if not path.is_file():
+        return
+    try:
+        with np.load(path, allow_pickle=False) as d:
+            info = json.loads(str(d["info"]))
+            view = {"vm_mpa": d["vm"], "cases": info["cases"], "lines": {"solid": d["solid"].astype(np.float32), "dirs": d["dirs"].astype(np.float32), "sigmas": d["sigmas"],
+                                                                         "bounds_mm": [tuple(b) for b in info["bounds"]], "case": info["case"]}}
+        shown, points, slices = _view_points(spec, mesh)
+        if info.get("points") != _points_mark(points):                # the same number of points is not yet the same places
+            n, mark = info.get("body_points") or (0, "")
+            if n != len(shown.vertices) or mark != _points_mark(points[:n]):
+                return
+            slices = {}                                              # the body is the same, only its separate elements are cut otherwise: they stay without stresses
+        fc = {**info["fc"], "view": {**view, "part_slices": slices}}
+        with STATE_LOCK:
+            _publish_check_view(spec, mesh, shown, fc)
+            apply_final_verdict(STATE["solver_meta"], fc)
+            STATE["state_version"] += 1
+    except Exception as exc:                                         # a convenience copy: without it the check is simply run again
+        logger.warning("Stored check was not used: %s", exc)
+
+
+def _view_points(spec: BionicSpec, mesh: Any) -> Tuple[Any, np.ndarray, Dict[int, Any]]:
+    """(mesh that carries the colours, all points where the check samples stress, {element: (its mesh, first, last)})."""
+    from biotopo.engine.external_body import colour_mesh, display_mesh
+
+    shown = colour_mesh(display_mesh(mesh)[0])
+    points, slices, at = [np.asarray(shown.vertices)], {}, len(shown.vertices)
+    if spec.external_body is not None:                               # its separate elements get colours from the same check
+        for row in (STATE.get("split_report") or {}).get("parts") or []:
+            stl = OUTPUT_DIR / "body_parts" / f"part_{row['index']}.stl"
+            if stl.is_file():
+                piece = trimesh.load(str(stl), force="mesh")
+                points.append(np.asarray(piece.vertices))
+                slices[row["index"]] = (piece, at, at + len(piece.vertices))
+                at += len(piece.vertices)
+    return shown, np.concatenate(points), slices
+
+
+MAX_ELEMENTS = 60
+
+
+def _external_parts(ext: Any) -> Optional[Dict[str, Any]]:
+    """Separate elements of an imported body for the exploded view, in the format of `split_report`; None when there is one piece."""
+    from biotopo.engine.external_body import BodyError, display_mesh, explode_moves, open_body, split_solids
+
+    if ext.parts_id is None and ext.pieces < 2:
+        return None
+    try:
+        src = open_body(ext.parts_id or ext.body_id, _bodies_dir())
+    except BodyError:
+        return None
+    if ext.parts_id is None and ext.pieces > MAX_ELEMENTS:
+        return None
+    pieces = [p for p in split_solids(src) if len(p.faces) >= 4 and abs(float(p.volume)) > 1e-6 * abs(float(src.volume))]
+    box = [np.asarray(p.bounds) for p in pieces]                      # the wall of a cavity is a surface of its own, not an element
+    solid, inner = [i for i in range(len(pieces)) if float(pieces[i].volume) > 0.0], {}
+    for i in set(range(len(pieces))) - set(solid):
+        around = [j for j in solid if (box[j][0] <= box[i][0]).all() and (box[j][1] >= box[i][1]).all()]
+        if around:                                                   # it goes with the smallest element around it
+            inner.setdefault(min(around, key=lambda j: float(np.prod(np.ptp(box[j], axis=0)))), []).append(pieces[i])
+        else:
+            solid.append(i)
+    pieces = [trimesh.util.concatenate([pieces[i], *inner[i]]) if i in inner else pieces[i] for i in sorted(solid)]
+    if not 2 <= len(pieces) <= MAX_ELEMENTS:
+        return None
+    folder = OUTPUT_DIR / "body_parts"
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob("*.stl"):
+        old.unlink(missing_ok=True)
+    tag, rows = f"{time.monotonic():.2f}", []
+    pieces.sort(key=lambda q: [round(float(v), 1) for v in q.bounds.mean(0)])
+    boxes = np.array([p.bounds for p in pieces], dtype=float)
+    moves, names_ = explode_moves(boxes), [""] * len(pieces)
+    free = list(range(len(pieces)))
+    for el in ext.elements:                                          # each named element takes the nearest piece that is still free
+        if not free:
+            break
+        k = min(free, key=lambda j: float(np.linalg.norm(boxes[j].mean(0) - np.asarray(el["at_mm"], float))))
+        free.remove(k)
+        names_[k] = str(el.get("name") or "")
+        if el.get("move_mm") is not None:
+            moves[k] = el["move_mm"]
+    for i, p in enumerate(pieces, start=1):
+        light, _n = display_mesh(p)
+        light.export(str(folder / f"part_{i}.stl"))
+        rows.append({"index": i, "name": names_[i - 1] or f"element {i}", "explode_mm": [round(float(v), 2) for v in moves[i - 1]], "url": f"/outputs/body_parts/part_{i}.stl?t={tag}", "center_mm": [round(float(v), 2) for v in p.bounds.mean(0)],
+                     "extents_mm": [round(float(v), 1) for v in p.extents], "volume_cm3": round(abs(float(p.volume)) / 1000.0, 2), "is_watertight": bool(p.is_watertight),
+                     "color_hex": ["#d8cbb8", "#b9c6c2", "#cdb79f", "#a9b8bf"][i % 4]})
+    return {"was_split": False, "from_external_body": True, "parts_count": len(rows), "parts": rows}
+
+
+def _check_surface(view: Dict[str, Any], shown: Any, mesh: Any, fc: Dict[str, Any]) -> Dict[str, Any]:
+    """Stresses, movements and force lines of a check on the body of the screen."""
+    n, u_all = len(shown.vertices), view.get("u_mm")
+    return {
+        **view["lines"],
+        "mesh_id": id(mesh),
+        "surface": (np.asarray(shown.vertices), np.asarray(shown.faces), np.asarray(view["vm_mpa"][:n], np.float32)),
+        "disp": np.asarray(u_all[:n], np.float32) if u_all is not None else None,
+        "disp_reported_mm": float((fc.get("deflection") or {}).get("max_mm") or fc.get("max_displacement_mm") or 0.0),
+        "hotspot_mm": fc.get("hotspot_mm"),
+    }
+
+
+def _stress_view(view: Dict[str, Any], shown: Any) -> Dict[str, Any]:
+    n = len(view["cases"])
+    return {
+        "source": "final_check", "red_mpa": round(float(np.percentile(view["vm_mpa"][: len(shown.vertices)], 97.5)), 3), "cases": n,
+        "pl": "z kontroli gotowej bryły" + (f", najgorszy z {n} przypadków" if n > 1 else ""),
+        "en": "from the finished-body check" + (f", worst of {n} cases" if n > 1 else ""),
+    }
+
+
+def _publish_check_view(spec: BionicSpec, mesh: Any, shown: Any, fc: Dict[str, Any]) -> None:
+    """Stress colours and force lines on the screen come from this check of this body (caller holds PIPELINE_LOCK)."""
+    view = fc.pop("view", None)
+    if view is None or fc.get("error") or fc.get("evaluated_target"):
+        return
+    from biotopo.engine.topo_solver import stress_to_colormap_rgba
+
+    vm_all = view["vm_mpa"]
+    vm = vm_all[: len(shown.vertices)]
+    path = OUTPUT_DIR / "latest_checked_stress.ply"
+    coloured = shown.copy()
+    coloured.visual.vertex_colors = stress_to_colormap_rgba(vm)
+    coloured.export(str(path))
+    parts = (STATE.get("split_report") or {}) if spec.external_body is not None else {}
+    if parts.get("from_external_body"):                                      # elements carry the colours of the same check
+        ref = stress_to_colormap_rgba
+        for row in parts["parts"]:
+            if row["index"] not in view["part_slices"]:
+                continue
+            m, a, b = view["part_slices"][row["index"]]
+            m.visual.vertex_colors = ref(vm_all[a:b], ref_values=vm)
+            m.export(str(OUTPUT_DIR / "body_parts" / f"part_{row['index']}_stress.ply"))
+            row["stress_url"] = f"/outputs/body_parts/part_{row['index']}_stress.ply?t={time.monotonic():.2f}"
+    with STATE_LOCK:
+        STATE["stress_ply_url"] = f"/outputs/{path.name}?t={time.monotonic():.2f}_{id(fc)}"
+        STATE["check_lines"] = _check_surface(view, shown, mesh, fc)
+        STATE["solver_meta"]["stress_view"] = _stress_view(view, shown)
+
+
+def _drop_check_view(spec: BionicSpec) -> None:
+    """A check that failed must not leave the colours and force lines of an earlier one on the screen."""
+    with STATE_LOCK:
+        if not (STATE.get("solver_meta") or {}).pop("stress_view", None):
+            return
+        own = OUTPUT_DIR / "latest_stress.ply"
+        STATE["stress_ply_url"] = f"/outputs/{own.name}?t={time.monotonic():.2f}" if spec.external_body is None and own.is_file() else None
+        STATE["check_lines"] = None
+        for row in (STATE.get("split_report") or {}).get("parts") or []:
+            row.pop("stress_url", None)
+
+
+def _stress_ply_file() -> Path:
+    """The map that is on the screen now: from the finished-body check when there is one, else from the optimiser (never for an imported body)."""
+    checked = OUTPUT_DIR / "latest_checked_stress.ply"
+    return checked if (STATE.get("solver_meta") or {}).get("stress_view") or STATE.get("external_body_id") else OUTPUT_DIR / "latest_stress.ply"
+
+
+def _unavailable_tools(spec: BionicSpec, sm: Dict[str, Any]) -> Dict[str, Dict[str, str]]:
+    """View and generator tools that have nothing true to show for this body: {tool: one sentence why, PL and EN}."""
+    out: Dict[str, Dict[str, str]] = {}
+    if spec.external_body is None:
+        return out
+    if not sm.get("stress_view"):
+        out["stress"] = out["wolff"] = {"pl": "Naprężenia i linie sił pojawią się po kontroli tej bryły („Sprawdź gotową bryłę”).",
+                                        "en": "Stresses and force lines appear after this body is checked (“Check finished body”)."}
+    if not (STATE.get("split_report") or {}).get("parts"):
+        out["explode"] = {"pl": f"Nie ma elementów do pokazania osobno: bryła jest w jednym kawałku albo elementów jest ponad {MAX_ELEMENTS}. Można je dodać osobnym plikiem przy wczytaniu.",
+                          "en": f"There are no elements to show apart: the body is one piece or there are more than {MAX_ELEMENTS} of them. They can be added as a separate file on import."}
+    out["growth"] = {"pl": "Oś wzrostu pokazuje kroki optymalizacji, a tej bryły program nie optymalizował.",
+                     "en": "The growth timeline shows optimiser steps, and the program did not optimise this body."}
+    out["generator"] = {"pl": "Kształt pochodzi z pliku, więc generator, warianty i zmiana wymiarów go nie dotyczą.",
+                        "en": "The shape comes from a file, so the generator, variants and resizing do not apply to it."}
+    return out
+
+
+def _body_source(spec: BionicSpec, checked: bool) -> Dict[str, Any]:
+    """Who made the shown body: one label for the screen, API, MCP and the concept card."""
+    ext = spec.external_body
+    if ext is None:
+        return {"kind": "biotop", "pl": "bryła zbudowana w BioTopie", "en": "body built in BioTop"}
+    pl, en = ("bryła od agenta", "body from an agent") if ext.origin == "agent" else ("bryła z pliku", "body from a file")
+    return {"kind": ext.origin, "body_id": ext.body_id, "made_by": ext.made_by, "file_name": ext.file_name, "checked": checked,
+            "pl": f"{pl}, sprawdzona w BioTopie" if checked else f"{pl}, jeszcze niesprawdzona", "en": f"{en}, checked in BioTop" if checked else f"{en}, not checked yet"}
+
+
+def _settle_check(spec: BionicSpec, *, by_ai: bool = False, own_choice: bool = False) -> BionicSpec:
+    """Every project that comes in goes through here: the user decides about the check, not the AI (`check_choice`)."""
+    with STATE_LOCK:
+        return check_choice.settle(spec, STATE["current_spec"], by_ai=by_ai, own_choice=own_choice)
 
 
 def _final_check_wanted(spec: BionicSpec) -> bool:
@@ -879,13 +1387,113 @@ def _apply_sf_source(spec: BionicSpec, solver_meta: Dict[str, Any], fc: Dict[str
     solver_meta["sf_source_requested"] = "final_body" if wants_final else "coarse"
     if wants_final and fc.get("sf_p98") is not None and not fc.get("error"):
         solver_meta["safety_factor"] = fc["sf_p98"]
-        # never report the target as met when some load types were not modelled in the final-body check
-        solver_meta["strength_target_met"] = bool(fc.get("meets_target")) and not fc.get("not_modelled")
         solver_meta["sf_source"] = "final_body"
     elif wants_final:
         # requested final-body SF is unavailable: do not silently fall back to the optimistic coarse SF
         solver_meta["sf_source"] = "coarse"
         solver_meta["strength_target_met"] = False
+
+
+CHECK_LOCK = threading.Lock()
+CHECK_DROPPED: set = set()
+CHECK_PROGRESS: Dict[str, Any] = {"state": "idle"}
+CHECK_QUIET_S = 8.0                                                  # a longer silence is filled with the elapsed time
+CHECK_NUMBERS = itertools.count(1)
+CHECK_ENDED: Dict[int, Dict[str, Any]] = {}                          # the last few finished checks by their number, so that nobody reads the result of another body
+_CHECK_NUMBER: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("biotopo_check_number", default=None)
+
+
+def _check_say(pl: str, en: str, **extra: Any) -> None:
+    now = time.monotonic()
+    with CHECK_LOCK:
+        CHECK_PROGRESS.update(pl=pl, en=en, said=now, **extra)
+        steps = CHECK_PROGRESS.setdefault("steps", [])
+        steps.append({"at_s": round(now - CHECK_PROGRESS.get("t0", now), 1), "pl": pl, "en": en})
+        del steps[:-12]
+
+
+def _url_of(mesh: Any) -> Optional[str]:
+    """The address under which this very body stands on the screen; None for any other."""
+    with STATE_LOCK:
+        return STATE.get("stl_url") if mesh is not None and STATE.get("latest_mesh") is mesh else None
+
+
+def first_colours(number: int) -> Optional[Dict[str, Any]]:
+    """Stresses of a check that is not over yet, in the shape of STATE["check_lines"], with `stress_view`. They live only in the record of that check: no file and no state holds them."""
+    with CHECK_LOCK:
+        return CHECK_PROGRESS.get("colours") if CHECK_PROGRESS.get("id") == number and CHECK_PROGRESS.get("state") == "running" else None
+
+
+def _check_begin(name: str, mesh: Any, waiting: bool = False) -> int:
+    """Open the record behind `GET /api/check/progress`; returns its number. A check that waited keeps its number when it starts."""
+    now = time.monotonic()
+    with CHECK_LOCK:
+        n = (None if waiting else _CHECK_NUMBER.get()) or next(CHECK_NUMBERS)
+        dropped = n in CHECK_DROPPED
+        CHECK_DROPPED.discard(n)
+        if CHECK_PROGRESS.get("state") == "waiting" and CHECK_PROGRESS.get("id") != n:
+            CHECK_ENDED[CHECK_PROGRESS["id"]] = {**CHECK_PROGRESS, "state": "waiting"}
+        CHECK_PROGRESS.clear()
+        CHECK_PROGRESS.update(id=n, state="waiting" if waiting else "running", project=name, t0=now, said=now, pl="Zaczynam kontrolę…", en="Starting the check…", steps=[], partial=None, colours=None, mesh_id=id(mesh), body=None if waiting else _url_of(mesh))
+    if dropped:
+        PIPELINE_CANCEL_EVENT.set()                                  # cancelled while it was waiting
+    return n
+
+
+def _check_end(state: str, fc: Optional[Dict[str, Any]] = None, pl: str = "", en: str = "", number: Optional[int] = None) -> None:
+    with CHECK_LOCK:
+        if number is not None and CHECK_PROGRESS.get("id") != number:  # another check stands in the record already
+            CHECK_ENDED[number] = {**CHECK_ENDED.get(number, {"t0": time.monotonic(), "said": time.monotonic()}), "id": number, "state": state, "ended": time.monotonic(), "pl": pl, "en": en, "result": fc, "partial": None}
+            return
+        CHECK_PROGRESS.update(state=state, ended=time.monotonic(), pl=pl, en=en, result=fc, partial=None, colours=None)
+        CHECK_ENDED[CHECK_PROGRESS.get("id", 0)] = dict(CHECK_PROGRESS)
+        for old in sorted(CHECK_ENDED)[:-8]:
+            del CHECK_ENDED[old]
+
+
+PENDING_WORDS = {"buckling": ("wyboczenie", "buckling"), "modal": ("drgania", "vibration"), "weakest_place": ("dokładniejsze spojrzenie na najsłabsze miejsce", "a closer look at the weakest place")}
+
+
+def _first_look(part: Dict[str, Any], may_change: bool) -> Dict[str, Any]:
+    """What a check knows before its end, for the screen and for agents. It never says "holds": the missing questions cannot say "no" yet, so the verdict of the engine for a report
+    without them would sound like a pass. "Does not hold" stays only when nothing that is still computed can take it back (`may_change`: another criterion of strength was asked for)."""
+    judged = part.get("verdict") or {}
+    out = {**part, "preliminary": True}
+    out.pop("meets_target", None)
+    if judged.get("status") == "fail" and not may_change:
+        return out
+    pending = [*(part.get("pending") or []), "weakest_place"]
+    left = [", ".join(PENDING_WORDS[p][i] for p in pending if p in PENDING_WORDS) for i in (0, 1)]
+    out.update(pending=pending, verdict={"status": "preliminary", "icon": "⏳", "label_pl": "Wstępnie, jeszcze sprawdzam", "label_en": "Preliminary, still checking",
+                                         "pl": f"Wstępnie, jeszcze sprawdzam. Zostało: {left[0]}.", "en": f"Preliminary, still checking. Left: {left[1]}."})
+    return out
+
+
+def _brief_check(fc: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The numbers of a check without the arrays for the screen."""
+    return None if fc is None else {k: v for k, v in fc.items() if k not in ("view", "deformation_field", "stress_field", "mesh_id")}
+
+
+def _check_clock(stop: threading.Event, number: int) -> None:
+    """Says that the program is still working when a long step has nothing to say itself."""
+    while not stop.wait(2.0):
+        with CHECK_LOCK:
+            if CHECK_PROGRESS.get("id") != number or CHECK_PROGRESS.get("state") != "running":
+                return
+            now = time.monotonic()
+            quiet, total = now - CHECK_PROGRESS["said"], now - CHECK_PROGRESS["t0"]
+            last = (CHECK_PROGRESS["steps"] or [{"pl": CHECK_PROGRESS["pl"], "en": CHECK_PROGRESS["en"]}])[-1]
+            if quiet < CHECK_QUIET_S:
+                continue
+            pl, en = (f"{last[k].rstrip('…. ')}… ({w} {total:.0f} s)" for k, w in (("pl", "od startu"), ("en", "since the start:")))
+            CHECK_PROGRESS.update(pl=pl, en=en, said=now)
+            name = CHECK_PROGRESS.get("project")
+        _record_activity(f"🧪 „{name}”: {pl}", state="running", source="fem", message_en=f"🧪 “{name}”: {en}")
+
+
+def _first_sentence(text: str) -> str:
+    """The verdict in one sentence, for the activity card and the log. "ok. 1,6 mm" and "np. gumowe" do not end a sentence."""
+    return re.split(r"(?<=[.!?])\s+(?=[A-ZĄĆĘŁŃÓŚŹŻ])", str(text or "").strip(), maxsplit=1)[0]
 
 
 def _run_final_check_locked(
@@ -912,18 +1520,53 @@ def _run_final_check_locked(
     final_check_solver: Optional[str] = None,
     final_check_threads: Optional[Any] = None,
     precast_joints: Optional[Dict[str, Any]] = None,
+    buckling_level: Optional[str] = None,
+    step_limit_s: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Run the final-body FEM check on `mesh` and store it in STATE (caller holds PIPELINE_LOCK)."""
-    from biotopo.engine.final_check import run_final_check
+    from biotopo.engine.final_check import apply_final_verdict, run_final_check
 
+    with PIPELINE_JOB_LOCK:
+        if PIPELINE_ACTIVE_JOB_ID is None:                           # inside /api/pipeline/run the event may already hold a request
+            PIPELINE_CANCEL_EVENT.clear()
+    PIPELINE_CANCEL_EVENT.abandoned = False                          # type: ignore[attr-defined]
+    ext = spec.external_body
+    if buckling_level is None:                                       # a rough look at every body, with a time limit; the exact one only when asked for by name
+        buckling_level = "concept"
+    number = _check_begin(spec.project_name, mesh)
+    clock_stop = threading.Event()
+    clock = contextvars.copy_context()                               # the activity log names the caller of this request
+    threading.Thread(target=lambda: clock.run(_check_clock, clock_stop, number), name="check-clock", daemon=True).start()
+    try:
+        shown, points, slices = _view_points(spec, mesh)
+    except Exception as exc:                                         # no colours then, but the numbers do not depend on them
+        logger.warning("Points for stress colours were not prepared: %s", exc)
+        shown, points, slices = mesh, None, {}
     _record_activity(
         "🧪 Sprawdzanie gotowej bryły (MES na wokselach)...",
         state="running",
         source="fem",
         message_en="🧪 Checking finished solid body (voxel FEM)...",
     )
+
+    def tell(pl: str, en: str) -> None:
+        _check_say(pl, en)
+        _record_activity(f"🧪 „{spec.project_name}”: {pl}", state="running", source="fem", message_en=f"🧪 “{spec.project_name}”: {en}")
+
+    may_change = orthotropic_print_axis is not None or coating is not None or precast_joints is not None
+
+    def ready(part: Any) -> None:
+        view, told = part.get("view"), _first_look({k: v for k, v in part.items() if k != "view"}, may_change)
+        colours = None
+        if isinstance(view, dict) and ext is None:
+            colours = {**_check_surface(view, shown, mesh, told), "stress_view": {**_stress_view(view, shown), "source": "preliminary", "pl": "wstępnie, kontrola jeszcze trwa", "en": "preliminary, the check is still running"}}
+        with CHECK_LOCK:
+            if CHECK_PROGRESS.get("id") == number:
+                CHECK_PROGRESS.update(partial=told, colours=colours or CHECK_PROGRESS.get("colours"))
+
     try:
-        fc = run_final_check(
+        with cancel_scope(PIPELINE_CANCEL_EVENT), progress_scope(tell), partial_scope(ready):
+          fc = {"error": " ".join(p["pl"] for p in ext.problems), "error_en": " ".join(p["en"] for p in ext.problems)} if ext is not None and ext.problems else run_final_check(
             spec,
             mesh,
             h_mm=h_mm,
@@ -946,32 +1589,61 @@ def _run_final_check_locked(
             final_check_solver=final_check_solver,
             final_check_threads=final_check_threads,
             precast_joints=precast_joints,
+            view_points=points,
+            buckling_level=buckling_level,
+            step_limit_s=step_limit_s,
         )
         if coating is not None or export_deformation_field:
+            view = fc.pop("view", None)                              # arrays for the screen stay arrays
             fc = _encode_numpy_b64(fc)
+            if view is not None:
+                fc["view"] = view
+    except ComputationCancelled as exc:
+        clock_stop.set()
+        _check_end("cancelled", None, "Kontrola przerwana, wyniku nie ma.", "The check was cancelled, there is no result.")
+        _record_activity(f"⛔ „{spec.project_name}”: kontrola przerwana, wyniku nie ma.", state="cancelled", source="fem", message_en=f"⛔ “{spec.project_name}”: check cancelled, there is no result.")
+        raise PipelineCancelledError(str(exc)) from exc
     except MemoryError:
-        fc = {"error": "Za mało pamięci na sprawdzenie gotowej bryły — podaj większe h_mm."}
+        fc = {"error": "Za mało pamięci na sprawdzenie gotowej bryły — podaj większe h_mm.", "error_en": "Not enough memory to check the finished body: use a larger h_mm."}
     except Exception as exc:  # report, never leave the activity panel in 'running'
         fc = {"error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        clock_stop.set()
+    if any("przerwan" in str((fc.get(k) or {}).get("error") or "") for k in ("modal",)) or (fc.get("buckling") or {}).get("stopped_by_user"):
+        fc["stopped"] = True                                         # what was ready before the user stopped it is not the result of the check
+    if ext is not None:
+        from biotopo.engine.body_setup import places_in_file
+
+        fc["body_source"] = _body_source(spec, checked=not fc.get("error"))
+        if not fc.get("error"):
+            fc["in_file"] = places_in_file(ext, fc)
+    _drop_check_view(spec)
+    if ext is not None and not fc.get("error") and isinstance(fc.get("view"), dict):
+        try:
+            _keep_check(spec, {k: v for k, v in fc.items() if k not in ("view", "deformation_field")}, fc["view"], points, len(shown.vertices))
+        except Exception as exc:                                     # only the copy for reopening is missing then
+            logger.warning("The check was not stored: %s", exc)
     with STATE_LOCK:
         sm = STATE.get("solver_meta") or {}
         fc["safety_factor_coarse"] = sm.get("safety_factor_coarse", sm.get("safety_factor"))
-        sm["final_check"] = fc
         _apply_sf_source(spec, sm, fc)
         STATE["solver_meta"] = sm
+    try:                                                             # files are written outside the state lock: the screen may ask for the state meanwhile
+        if isinstance(fc.get("view"), dict):
+            fc["view"]["part_slices"] = slices
+        _publish_check_view(spec, mesh, shown, fc)
+    except Exception as exc:                                         # colours are an extra: the numbers stand without them
+        fc.pop("view", None)
+        logger.warning("Stress colours of the check were not written: %s", exc)
+    _colour_split_parts(spec, mesh, STATE.get("split_report"))          # a divided model takes the colours of the newest calculation
+    with STATE_LOCK:
+        verdict = apply_final_verdict(sm, fc)
         STATE["state_version"] += 1
-    msg = (
-        f"✅ Gotowa bryła: zapas {fc.get('sf_p98')} (szacunek {fc.get('safety_factor_coarse')}), "
-        f"najgorszy punkt {fc.get('sf_max_excl')}, {fc.get('time_s')} s"
-        if not fc.get("error")
-        else f"⚠️ Sprawdzenie gotowej bryły: {fc['error']}"
-    )
-    msg_en = (
-        f"✅ Finished solid body: safety factor {fc.get('sf_p98')} (coarse {fc.get('safety_factor_coarse')}), "
-        f"worst point {fc.get('sf_max_excl')}, {fc.get('time_s')} s"
-        if not fc.get("error")
-        else f"⚠️ Finished solid body check: {fc['error']}"
-    )
+    _check_end("error" if fc.get("error") else "done", _brief_check(fc), verdict["pl"], verdict["en"])
+    # log, result box, badge and API all show this one verdict
+    took = f" ({fc['time_s']} s)" if fc.get("time_s") is not None else ""
+    msg = f"{verdict['icon']} Gotowa bryła „{spec.project_name}”. {_first_sentence(verdict['pl'])}{took}"               # the whole verdict stands in the strength card
+    msg_en = f"{verdict['icon']} Finished body “{spec.project_name}”. {_first_sentence(verdict['en'])}{took}"
     _record_activity(
         msg,
         state="ready" if not fc.get("error") else "error",
@@ -981,12 +1653,96 @@ def _run_final_check_locked(
     return fc
 
 
+def _split_stress_field(spec: BionicSpec, mesh: Any) -> Optional[Dict[str, Any]]:
+    """Stress tensor for the splitter: from the check of this finished body when there is one, else from the optimiser (Stage 2)."""
+    with STATE_LOCK:
+        lines, cached = STATE.get("check_lines"), STATE.get("cached_fem")
+    if isinstance(lines, dict) and lines.get("mesh_id") == id(mesh) and lines.get("dirs") is not None:
+        return {"principal_dirs_3d": lines["dirs"], "principal_sigmas_3d": lines["sigmas"], "bounds_mm": lines["bounds_mm"], "solid": lines.get("solid")}
+    if spec.external_body is not None or not cached or cached.get("key") != _fem_cache_key(spec):
+        return None
+    fem, dims = cached.get("fem_res"), tuple(int(d) for d in cached.get("dims") or ())
+    if len(dims) != 3 or getattr(fem, "principal_dirs", None) is None or getattr(fem, "principal_sigmas", None) is None:
+        return None
+    bounds = (getattr(fem, "solver_stats", None) or {}).get("fem_bounds") or compute_fem_domain_bounds(spec)
+    return {"principal_dirs_3d": np.asarray(fem.principal_dirs, dtype=np.float32).reshape(*dims, 3), "principal_sigmas_3d": np.asarray(fem.principal_sigmas, dtype=np.float32).reshape(*dims, 3),
+            "vm_3d": np.asarray(fem.vm_stress, dtype=np.float32).reshape(dims), "bounds_mm": bounds,
+            "solid": (np.asarray(fem.xphys, dtype=np.float32).reshape(dims) >= 0.3).astype(np.float32) if getattr(fem, "xphys", None) is not None else None}
+
+
+def _tell_print(pl: str, en: str) -> None:
+    _record_activity(f"🖨️ {pl}", state="running", source="pipeline", message_en=f"🖨️ {en}")
+
+
+def _bone_job(spec: BionicSpec, mesh: Any, chosen: Dict[str, Any]) -> BoneJob:
+    """What the program knows about this body and its printer, for the spongy middle of the parts."""
+    field = _split_stress_field(spec, mesh)
+    with STATE_LOCK:
+        lines = STATE.get("check_lines")
+    profile = get_printer_profile(str(getattr(spec.bionic, "printer_profile", None) or ""), WORKSPACE_DIR / "workspace") or {}
+    stuff = get_material(getattr(spec, "print_material", None) or spec.material)
+    axes = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
+    holes = [{"center": z.center, "axis": axes[z.axis], "radius": z.hole_radius, "height": z.height} for z in spec.zones if z.shape == "cylinder" and z.hole_radius > 0.0]
+    technology = str(profile.get("technology") or "fdm").lower()
+    return BoneJob(core=Core(**chosen), stress=load_field_data(field) if field else None, checked=isinstance(lines, dict) and lines.get("mesh_id") == id(mesh) and lines.get("dirs") is not None,
+                   holes=tuple(holes), technology=technology if technology in ("sla", "sls") else "fdm", density_g_cm3=float(stuff.density_kg_m3) / 1000.0, material=str(getattr(stuff, "name", None) or "PLA"))
+
+
+def _colour_split_parts(spec: BionicSpec, mesh: Any, report: Optional[Dict[str, Any]]) -> None:
+    """Stress view of a divided model: the field of the whole body on every part (caller holds PIPELINE_LOCK). Without a field the parts have no `stress_url`."""
+    from biotopo.engine.topo_solver import stress_to_colormap_rgba
+    from biotopo.print3d.split_stress import colour_parts
+
+    rows = (report or {}).get("parts") or []
+    if len(rows) < 2 or (report or {}).get("from_external_body"):        # elements of an imported body are coloured by its check
+        return
+    field = _split_stress_field(spec, mesh)
+    if field is None:
+        with STATE_LOCK:
+            for row in rows:
+                row.pop("stress_url", None)
+        return
+    folder = OUTPUT_DIR / "split_parts"
+    try:
+        solids = [(r["index"], trimesh.load(str(folder / (f"in_place_{r['index']:02d}.stl" if r.get("in_place_url") else r["filename"])), force="mesh")) for r in rows]
+        written = dict(colour_parts(solids, mesh, field, folder, stress_to_colormap_rgba))
+    except (OSError, ValueError, KeyError) as exc:
+        logger.warning("Stress colours of the parts were not made: %s", exc)
+        written = {}
+    with STATE_LOCK:                                                     # the screen sees either all old colours or all new ones
+        for row in rows:
+            row.pop("stress_url", None)
+            if row["index"] in written:
+                row["stress_url"] = f"/outputs/split_parts/{written[row['index']].name}?t={time.monotonic():.2f}"
+
+
+def _skeleton_forks(path: Path) -> Optional[List[List[float]]]:
+    """Places where three or more branches meet (`biotopo.skeleton.v1`), so that seams keep away from them."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        forks = [[float(v) for v in n["position_mm"]] for n in doc.get("nodes") or [] if int(n.get("degree") or 0) >= 3 and len(n.get("position_mm") or ()) == 3]
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    return forks or None
+
+
+def _bed_is_settled(print_report: Optional[Dict[str, Any]], split_report: Optional[Dict[str, Any]]) -> None:
+    """The model is divided and every part fits: the report must not ask for a split any more."""
+    parts = (split_report or {}).get("parts") or []
+    places = ((split_report or {}).get("assembly_manifest") or {}).get("print_positions") or {}
+    warning, layout = (print_report or {}).get("bed_orientation_warning"), (split_report or {}).get("bed_layout")
+    fits = layout["ok"] if layout else all(p.get("print_position") or places.get(str(p.get("index"))) for p in parts)
+    if len(parts) > 1 and warning and fits:
+        print_report["bed_orientation_warning"] = None                   # type: ignore[index]
+        print_report["printer_compatibility"] = str(print_report.get("printer_compatibility") or "").replace(f" | {warning}", "")      # type: ignore[index,union-attr]
+
+
 def _run_stage4_print_prep(
     spec: Optional[BionicSpec] = None,
     split_for_bed: bool = False,
     add_dowel_pins: bool = True,
     split_style: str = "bio_wave_2d",
-    seam_clearance_mm: float = 0.20,
+    seam_clearance_mm: Optional[float] = None,
     stress_guided: bool = True,
     custom_cut_axis: Optional[str] = None,
     custom_cut_offset_mm: Optional[float] = None,
@@ -1001,9 +1757,17 @@ def _run_stage4_print_prep(
     engrave_part_numbers: bool = True,
     verify_assembly: bool = True,
     skeleton: Optional[Any] = None,
+    split_mode: Optional[str] = None,
+    mix_styles: Optional[List[str]] = None,
+    allow_substitute: bool = False,
+    allow_deviations: bool = False,
+    swell_seams: bool = False,
+    cut_places: Optional[List[Dict[str, Any]]] = None,
+    seam_look: str = "visible",
+    bone_core: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Etap 4: DfAM Analysis, Printer Bed Fit Check & Optional Multi-Part Splitting."""
-    with PIPELINE_LOCK:
+    with PIPELINE_LOCK, progress_scope(_tell_print):
         if spec is not None:
             _invalidate_for_spec(spec)
         with STATE_LOCK:
@@ -1027,6 +1791,8 @@ def _run_stage4_print_prep(
         print_report["bed_fit"] = bed_fit
 
         split_report = None
+        bone = _bone_job(active_spec, mesh, bone_core) if bone_core is not None else None
+        nozzle = float(getattr(active_spec.bionic, "nozzle_mm", 0.4) or 0.4)
         if (
             split_for_bed
             or split_trigger == "intentional_modular"
@@ -1034,35 +1800,18 @@ def _run_stage4_print_prep(
             or custom_cut_points is not None
         ):
             rc_cal_s4 = resolve_active_reality_calibration(active_spec, WORKSPACE_DIR / "workspace")
-            eff_seam_clr = float(seam_clearance_mm)
+            eff_seam_clr = None if seam_clearance_mm is None else float(seam_clearance_mm)      # None: the printer's own calibration, else the gap that suits each joint
             seam_cal_applied = False
-            if (
-                rc_cal_s4.get("active")
-                and rc_cal_s4.get("calibrated_seam_clearance_mm") is not None
-                and abs(eff_seam_clr - 0.20) < 1e-6
-            ):
+            if eff_seam_clr is None and rc_cal_s4.get("active") and rc_cal_s4.get("calibrated_seam_clearance_mm") is not None:
                 eff_seam_clr = float(rc_cal_s4["calibrated_seam_clearance_mm"])
                 seam_cal_applied = True
             field_path = OUTPUT_DIR / "latest_field.biotop.field.npz"
             resolved_field = field_path if field_path.is_file() else None
-            resolved_skeleton = skeleton
-            if split_style == "branch_bayonet" and resolved_skeleton is None:
-                skel_path = OUTPUT_DIR / "latest_skeleton.json"
-                if skel_path.is_file():
-                    try:
-                        skel_json = json.loads(skel_path.read_text(encoding="utf-8"))
-                        polylines = []
-                        if isinstance(skel_json, dict):
-                            for st in skel_json.get("strokes", []) or []:
-                                pts = st.get("points") if isinstance(st, dict) else None
-                                if isinstance(pts, list) and len(pts) >= 2:
-                                    polylines.append(pts)
-                        elif isinstance(skel_json, list):
-                            polylines = skel_json
-                        if polylines:
-                            resolved_skeleton = polylines
-                    except Exception:
-                        resolved_skeleton = None
+            place_by_place = split_mode is not None or split_style == "locking_suture"
+            forks = None
+            if place_by_place:
+                resolved_field = _split_stress_field(active_spec, mesh)      # never a file: it could describe another body
+                forks = _skeleton_forks(OUTPUT_DIR / "latest_skeleton.json")
 
             split_report = split_mesh_for_bed(
                 mesh,
@@ -1083,22 +1832,48 @@ def _run_stage4_print_prep(
                 grid_divisions=grid_divisions,
                 field_data=resolved_field,
                 joinery_target=joinery_target,
-                nozzle_mm=float(getattr(active_spec.bionic, "nozzle_mm", 0.4) or 0.4),
+                nozzle_mm=nozzle,
                 material=str(getattr(active_spec, "print_material", None) or active_spec.material or "pla"),
+                bone=bone,
                 wedge_angle_deg=wedge_angle_deg,
                 tendon_diameter_mm=tendon_diameter_mm,
                 engrave_part_numbers=engrave_part_numbers,
                 verify_assembly=verify_assembly,
-                skeleton=resolved_skeleton,
+                skeleton=skeleton,
+                split_mode=split_mode,
+                mix_styles=mix_styles,
+                allow_substitute=allow_substitute,
+                allow_deviations=allow_deviations,
+                skeleton_nodes=forks,
+                swell_seams=swell_seams,
+                cut_places=cut_places,
+                seam_look=seam_look,
             )
+            settings = {"split_mode": split_mode or ("auto" if cut_places else None), "joinery_target": joinery_target, "split_style": split_style, "mix_styles": mix_styles, "seam_clearance_mm": seam_clearance_mm, "add_dowel_pins": add_dowel_pins, "stress_guided": stress_guided,
+                        "split_trigger": split_trigger, "target_modules": target_modules, "custom_cut_axis": custom_cut_axis, "custom_cut_offset_mm": custom_cut_offset_mm, "allow_substitute": allow_substitute,
+                        "swell_seams": swell_seams, "cut_places": cut_places, "seam_look": seam_look if seam_look != "visible" else None, "bone_core": bone_core}
+            with STATE_LOCK:                                             # what a saved project remembers: the settings, never the parts
+                STATE["split_settings"] = {"project": active_spec.project_name, "shape": _shape_key(active_spec), **{k: v for k, v in settings.items() if v is not None}}
             if isinstance(split_report, dict) and seam_cal_applied:
                 split_report["calibrated_seam_clearance_applied"] = True
-                split_report["calibrated_seam_clearance_mm"] = eff_seam_clr
+                split_report["calibrated_seam_clearance_mm"] = min(eff_seam_clr, 0.6)      # what was really used
+                if isinstance(split_report.get("seam_gaps"), dict):
+                    split_report["seam_gaps"]["chosen_by"] = "printer" if split_report["seam_gaps"]["chosen_by"] == "you" and not any(q.get("clearance_mm") for q in cut_places or []) else "mixed"
 
+            if isinstance(split_report, dict) and eff_seam_clr is None and rc_cal_s4.get("seam_clearance_unconfirmed"):
+                _say_gap_not_trusted(split_report)
+        elif bone is not None:                                           # nobody asked for a split: the body stays in one piece
+            split_report = hollow_whole(mesh, OUTPUT_DIR, active_spec.project_name, active_spec.bionic.printer_bed_mm, bone, nozzle)
+            with STATE_LOCK:
+                STATE["split_settings"] = {"project": active_spec.project_name, "shape": _shape_key(active_spec), "split_mode": split_mode or "auto", "bone_core": bone_core}
+
+        _bed_is_settled(print_report, split_report)
+        _colour_split_parts(active_spec, mesh, split_report)
         with STATE_LOCK:
             STATE["print_report"] = print_report
             STATE["bed_fit"] = bed_fit
-            STATE["split_report"] = split_report
+            if split_report is not None or not (STATE.get("split_report") or {}).get("from_external_body"):      # elements of an imported body are not a split
+                STATE["split_report"] = split_report
             if isinstance(split_report, dict) and split_report.get("status") == "too_many_parts":
                 STATE["ai_warning"] = split_report.get("error")
             STATE["stage_status"]["print_prep"] = "ready"
@@ -1108,22 +1883,317 @@ def _run_stage4_print_prep(
         return _state_response()
 
 
+def _say_gap_not_trusted(report: Dict[str, Any]) -> None:
+    """1.5.1 wrote 0.20 mm into the calibration by itself: the split did not use it, and the user has to know."""
+    said = {"code": "old_gap_not_used",
+            "pl": "W kalibracji tej drukarki jest luz 0,20 mm, ale starsza wersja programu wpisywała tę liczbę sama, gdy luzu nie zmierzono. Dlatego nie została użyta i luz dobrał program. Jeśli 0,20 mm to Twój pomiar, zapisz kalibrację jeszcze raz z tą liczbą.",
+            "en": "The calibration of this printer has a gap of 0.20 mm, but an older version of the program wrote that number by itself when the gap had not been measured. That is why it was not used and the program chose the gap. If 0.20 mm is your own measurement, save the calibration once more with that number."}
+    report["notices"] = [*(report.get("notices") or []), said]
+
+
+def _split_settings(spec: BionicSpec) -> Optional[Dict[str, Any]]:
+    """Settings of the last split, only when they belong to this project."""
+    s = STATE.get("split_settings")
+    if not isinstance(s, dict):
+        return None
+    same = s.get("shape") == _shape_key(spec)                            # saving under another name renames the project, not the shape
+    if not same and s.get("project") != spec.project_name:
+        return None
+    tied = () if same else ("cut_places", "custom_cut_axis", "custom_cut_offset_mm")      # places belong to a shape: on another one they would point at nothing
+    return {k: v for k, v in s.items() if k not in tied and k != "shape"}
+
+
+def _shape_key(spec: BionicSpec) -> str:
+    return hashlib.sha256(json.dumps(spec.model_dump(mode="json", exclude={"project_name", "description"}), sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _dropped(since: float) -> bool:
+    """The user stopped the work (`/api/pipeline/cancel`) after this moment."""
+    return float(STATE.get("ai_dropped_at") or 0.0) >= since
+
+
+def _stop_if_dropped(since: float) -> None:
+    """Between two steps nobody listens to the event, and the next step would forget it: the time of the wish is remembered."""
+    if _dropped(since):
+        raise PipelineCancelledError("Przerwane. Projekt został bez zmian. / Stopped. The project stays as it was.")
+
+
+def _my_turn(since: float, stop: Callable[[float], None] = _stop_if_dropped) -> None:
+    """The lock has come (caller holds PIPELINE_LOCK). Work given up while it waited ends here, and the sign "stop" goes with it: it was not meant for the next work."""
+    if _dropped(since):
+        PIPELINE_CANCEL_EVENT.clear()
+    stop(since)
+
+
+def _project_mark(spec: BionicSpec) -> str:
+    """The version of a project, read from what stands in it: two projects with the same mark are the same. Whether the body is checked is a choice beside the form."""
+    text = spec.model_dump_json(exclude={"optimizer": {"final_check", "final_check_by_user", "sf_source"}})
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _project_now() -> Dict[str, Any]:
+    """{spec, mark, epoch}: the project on the screen. `epoch` changes when another one is opened, not when this one is changed."""
+    with STATE_LOCK:
+        spec = STATE["current_spec"].model_copy(deep=True)
+        return {"spec": spec, "mark": _project_mark(spec), "epoch": STATE.get("project_epoch", 0)}
+
+
+def _same_project(start: Dict[str, Any]) -> None:
+    """A command given to one project must not run on another that was opened while it waited (caller holds PIPELINE_LOCK)."""
+    with STATE_LOCK:
+        if STATE.get("project_epoch", 0) == start["epoch"]:
+            return
+    raise HTTPException(status_code=409, detail={"code": "other_project", "pl": "W tym czasie otwarto inny projekt, więc ta zmiana nie weszła.", "en": "Another project was opened meanwhile, so this change was not made."})
+
+
+def _on_newest(make: Callable[[BionicSpec], BionicSpec], run: Callable[[BionicSpec], Any], start: Optional[Dict[str, Any]] = None) -> Any:
+    """A change of the project: `make(project)` gives the changed one and `run` builds it. What was built while the change waited for the lock stays: the change is then made again, on the newest project."""
+    asked, start = time.monotonic(), start or _project_now()
+    new = make(start["spec"])
+    with PIPELINE_LOCK:
+        _my_turn(asked)
+        _same_project(start)
+        now = _project_now()
+        return run(new if now["mark"] == start["mark"] else make(now["spec"]))
+
+
+def _unless_changed(start: Dict[str, Any], **drawn: Any) -> None:
+    """The answer of an AI that took minutes does not replace a project changed meanwhile: the change of the user stays and the answer waits among the versions (caller holds PIPELINE_LOCK)."""
+    now = _project_now()
+    if now["mark"] == start["mark"]:
+        return
+    with STATE_LOCK:
+        STATE["generation_stages"] = _default_generation_stages()
+        STATE["state_version"] += 1
+    if now["epoch"] != start["epoch"]:
+        raise HTTPException(status_code=409, detail={"code": "other_project", "pl": "Otwarto inny projekt, gdy AI pracowało, więc jej propozycja nie weszła.", "en": "Another project was opened while the AI was working, so its proposal was not used."})
+    _record_version_snapshot(aside=True, **drawn)
+    raise HTTPException(status_code=409, detail={"code": "project_changed", "pl": "Zmieniłeś projekt, gdy AI pracowało, więc została Twoja wersja. Propozycja AI czeka w „Wersje”.",
+                                                 "en": "You changed the project while the AI was working, so your version stayed. The proposal of the AI waits in “Versions”."})
+
+
+@contextmanager
+def _former_body_back(parts: bool = False) -> Iterator[None]:
+    """Work stopped by the user leaves the project, the body and its files as they were before (caller holds PIPELINE_LOCK). `parts`: the files of a division too."""
+    more = ("last_provider", "ai_warning", "ai_fallback", "ai_last_history", "split_settings", "version_history", "current_version_id", "active_project_id", "active_project_name", "last_auto_plan", "project_epoch")
+    with STATE_LOCK:
+        also = {k: STATE.get(k) for k in more}
+    shot = _rounds_snapshot()
+    folder = OUTPUT_DIR / "split_parts"
+    if parts and folder.is_dir():
+        shutil.copytree(folder, shot["folder"].with_name(shot["folder"].name + "-parts"))
+    kept = shot["folder"].with_name(shot["folder"].name + "-parts")
+    try:
+        yield
+    except (PipelineCancelledError, ComputationCancelled) as exc:
+        with STATE_LOCK:
+            ready = STATE.get("latest_mesh") is not None and STATE["latest_mesh"] is not shot["state"]["latest_mesh"] and STATE["stage_status"].get("mesh") == "ready"
+        if ready:                                                    # the new body is finished, only its check was given up: it stays
+            raise
+        _rounds_restore(shot)
+        if parts:
+            shutil.rmtree(folder, ignore_errors=True)
+            if kept.is_dir():
+                shutil.copytree(kept, folder)
+        with STATE_LOCK:
+            STATE.update(also)
+            STATE["generation_stages"] = _default_generation_stages()
+        PIPELINE_CANCEL_EVENT.clear()
+        raise PipelineCancelledError(str(exc)) from exc
+    finally:
+        shutil.rmtree(shot["folder"], ignore_errors=True)
+        shutil.rmtree(kept, ignore_errors=True)
+
+
 def _run_to_stage(
     spec: BionicSpec,
     target_stage: int,
     provider_label: Optional[str] = None,
     ai_warning: Optional[str] = None,
     force_reset: bool = True,
+    fit_to: Optional[str] = None,
+    same_project: bool = False,
+    light: Optional[str] = None,
 ) -> Dict[str, Any]:
-    with PIPELINE_LOCK:
-        _run_stage1_layout(spec, provider_label=provider_label, ai_warning=ai_warning, force_reset=force_reset)
+    """`light`: the request behind a new design; when it asks for a light thing, parts with much to spare get thinner, also with full imagination. `same_project`: a change of the project on the screen, whatever it is called now. `fit_to`: the request behind a new design from an AI; its first body is then fitted to the forces (`_fit_first_body`).
+    Stopped by the user before the body is ready, it brings back what was on the screen before."""
+    asked = time.monotonic()                                         # before the wait for the lock: a request dropped while it waited does not start
+    with PIPELINE_LOCK, _former_body_back():
+        _stop_if_dropped(asked)
+        _need_body(spec)
+        _run_stage1_layout(spec, provider_label=provider_label, ai_warning=ai_warning, force_reset=force_reset, same_project=same_project)
         if target_stage >= 2:
-            _run_stage2_fem()
+            with _doing("forces", "Liczę, którędy idą siły", "Finding the way of the forces"):
+                _run_stage2_fem()
+            _stop_if_dropped(asked)
         if target_stage >= 3:
-            _run_stage3_mesh()
+            with _doing("form", "Wzdłuż sił narasta bryła", "The body grows along the forces"):
+                _run_stage3_mesh()
+            if fit_to is not None and not _dropped(asked) and float(STATE.get("check_dropped_at") or 0.0) < asked:           # only the check was given up: the body stays as it is
+                _fit_first_body(fit_to, provider_label, ai_warning)
+            if light is not None and not _dropped(asked):
+                _make_light(light, provider_label, ai_warning)
         if target_stage >= 4:
             _run_stage4_print_prep(split_for_bed=False)
         return _state_response()
+
+
+def to_own_size(spec: BionicSpec, overrides: Optional[Dict[str, Any]], since: float) -> BionicSpec:
+    """The form of an AI in the size the user set: built quickly, measured, and stretched when there is air round it in the box."""
+    if "bounding_box_mm" not in flat(overrides) or spec.external_body is not None:
+        return spec
+    folder = Path(tempfile.mkdtemp(prefix="biotop-size-"))
+    try:
+        with PIPELINE_LOCK, _doing("forces", "Dopasowuję wymiary do Twoich", "Fitting the size to yours"):
+            _stop_if_dropped(since)
+            PIPELINE_CANCEL_EVENT.clear()
+            wish, best = flat(overrides)["bounding_box_mm"], (math.inf, spec)
+            for _ in range(3):                                       # rounded ends do not grow evenly: the nearest of three looks stays
+                quick = spec.model_copy(deep=True)
+                quick.bionic.mesh_quality = "draft"
+                with cancel_scope(PIPELINE_CANCEL_EVENT):
+                    fem_res, dims = run_fem_analysis_and_optimization(quick, cancel_event=PIPELINE_CANCEL_EVENT)
+                    mesh, _meta = generate_bionic_mesh(quick, folder, cached_fem=(fem_res, *dims))
+                best = min(best, (max(abs(float(e) / float(w) - 1.0) for e, w in zip(mesh.extents, wish)), spec), key=lambda q: q[0])
+                if off_size(mesh.extents, overrides, 0.015) is None:
+                    break
+                spec = stretched(spec, mesh.bounds, overrides)
+        return best[1]
+    except PipelineCancelledError:
+        raise
+    except Exception as exc:                                         # the size stays as drawn then, and `say_settings` says so
+        _stop_if_dropped(since)
+        logger.info("The size was not fitted: %s", exc)
+        return spec
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def say_settings(overrides: Optional[Dict[str, Any]], answer: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """After a build with the settings of the user: a notice names every one that could not stay, and why."""
+    with STATE_LOCK:
+        lost = broken(STATE["current_spec"], overrides)
+        mesh = STATE.get("latest_mesh")
+        if mesh is not None and (wish := off_size(mesh.extents, overrides)) is not None:
+            real = max(1.0, float(STATE["current_spec"].loads.model_scale or 1.0))      # people think of the building, not of its model
+            a, b = (" × ".join(f"{v * real / 10:.4g}" for v in row) for row in (wish, mesh.extents))
+            lost.append({"key": "size_of_the_body", "pl": f"wymiary: {pl_num(a)} → {pl_num(b)} cm, bo tyle zajmuje ta forma", "en": f"size: {a} → {b} cm, because that is what this form takes"})
+        if lost and STATE.get("solver_meta") is not None:
+            attach(STATE["solver_meta"], [notice("setting_changed", f"Zmienione z Twoich ustawień: {'; '.join(q['pl'] for q in lost)}.", f"Changed from your settings: {'; '.join(q['en'] for q in lost)}.")])
+            STATE["state_version"] += 1
+    return {**(answer or {}), **_state_response(), "changed_settings": lost}
+
+
+def _say_left_alone() -> None:
+    """Full imagination: the form stays as the AI drew it; when it does not hold, the user hears it and decides (`/api/rounds`)."""
+    from biotopo.engine import first_fit
+
+    with STATE_LOCK:
+        meta = STATE.get("solver_meta") or {}
+        fc = meta.get("final_check") or {}
+        if not fc or fc.get("error") or first_fit.status(fc) == "pass":
+            return
+        got, need = first_fit.factor(fc) * float(fc.get("target_safety_factor") or 2.0), float(fc.get("target_safety_factor") or 2.0)
+        attach(STATE["solver_meta"], [notice("form_left_alone", f"Pełna fantazja: program nie zmienił tej formy, choć jeszcze nie wytrzymuje (zapas {pl_num(f'{got:.2g}')}, wymagany {pl_num(f'{need:g}')}). „Wzmocnij najsłabsze miejsca” pogrubi tylko to, co trzeba.",
+                                             f"Full imagination: the program has not changed this form, though it does not hold yet (factor {got:.2g}, {need:g} is required). “Strengthen the weakest places” makes thicker only what has to be.")])
+        STATE["state_version"] += 1
+
+
+def _fit_first_body(words: str, provider_label: Optional[str], ai_warning: Optional[str]) -> None:
+    """The first body of a design from an AI does not hold, or is many times too strong: change it once more (`first_fit`) and keep
+    the change only when the same check of the finished body likes it more (caller holds PIPELINE_LOCK)."""
+    from biotopo.engine import first_fit
+    from biotopo.engine.topo_solver import estimate_solver_voxel_mm
+
+    def now() -> Tuple[BionicSpec, Dict[str, Any], float, int]:
+        with STATE_LOCK:
+            meta, mesh = STATE.get("solver_meta") or {}, STATE.get("latest_mesh")
+            return STATE["current_spec"].model_copy(deep=True), dict(meta.get("final_check") or {}), abs(float(getattr(mesh, "volume", 0.0) or 0.0)), sum(n.get("code") == "islands_removed" for n in meta.get("notices") or [])
+
+    def build(spec: BionicSpec) -> None:
+        _run_stage1_layout(spec, provider_label=provider_label, ai_warning=ai_warning, force_reset=False)
+        _run_stage2_fem()
+        _run_stage3_mesh()
+
+    done: List[Dict[str, Any]] = []
+    first = now()
+    for _ in range(first_fit.ROUNDS):
+        spec, fc, volume, loose = now()
+        change = first_fit.step(spec, fc, estimate_solver_voxel_mm(spec), words) if fc and _final_check_wanted(spec) else None
+        if change is None or (done and change["kind"] == "slimmer"):
+            break
+        what = ("Program pogrubia za słabe części", "The program makes the weak parts thicker") if change["kind"] == "thicker" else ("Program odchudza bryłę do potrzebnych sił", "The program slims the body to the forces")
+        with _doing("form", *what):
+            build(_apply_spec_patch_dict(spec.model_dump(), change["patch"]))
+            _s, fc2, volume2, loose2 = now()
+            if not first_fit.better(change["kind"], (fc, volume), (fc2, volume2), loose2 > loose):
+                build(spec)
+                break
+        done.append(change)
+        if change["kind"] == "slimmer":
+            break
+    if done:
+        last = now()
+        with STATE_LOCK:
+            attach(STATE["solver_meta"], [first_fit.said(done[0]["kind"], list(dict.fromkeys(n for c in done for n in c["names"])), (first[1], first[2]), (last[1], last[2]))])
+            STATE["state_version"] += 1
+
+
+def _make_light(words: str, provider_label: Optional[str], ai_warning: Optional[str]) -> None:
+    """Somebody asked for a light thing and its first body has much to spare: its parts get thinner in a few rounds, axes and outline stay
+    (`engine/lightness.py`). Every body is built and checked as always; the last one that holds stays (caller holds PIPELINE_LOCK)."""
+    from biotopo.engine import lightness
+    from biotopo.engine.topo_solver import estimate_solver_voxel_mm
+
+    if not lightness.asked(words):
+        return
+
+    def now() -> Tuple[BionicSpec, Dict[str, Any], float, int, Any, float]:
+        with STATE_LOCK:
+            meta, mesh = STATE.get("solver_meta") or {}, STATE.get("latest_mesh")
+            volume = abs(float(getattr(mesh, "volume", 0.0) or 0.0))
+            scale = float(STATE["current_spec"].loads.model_scale or 1.0)
+            kg = volume * 1e-9 * scale ** 3 * float(meta.get("density_kg_m3") or 0.0)
+            return STATE["current_spec"].model_copy(deep=True), dict(meta.get("final_check") or {}), volume, sum(n.get("code") == "islands_removed" for n in meta.get("notices") or []), None if mesh is None else mesh.bounds.copy(), kg
+
+    first, changed, ease = now(), False, 1.0
+    for _ in range(lightness.ROUNDS):
+        spec, fc, volume, loose, bounds, _kg = now()
+        if bounds is None or not fc or not _final_check_wanted(spec):
+            return
+        dense = lightness.finest(spec)
+        finer = _apply_spec_patch_dict(spec.model_dump(), dense) if dense else spec
+        change = lightness.plan(finer, fc, estimate_solver_voxel_mm(finer), bounds, words, ease, first[0])
+        if change is None:
+            break
+        shot = _rounds_snapshot()
+        try:
+            with _doing("form", "Rzecz ma być lekka: program odchudza to, co ma duży zapas", "The thing is to be light: the program slims what has much to spare"):
+                _run_stage1_layout(_apply_spec_patch_dict(finer.model_dump(), change["patch"]), provider_label=provider_label, ai_warning=ai_warning, force_reset=False)
+                _run_stage2_fem()
+                _run_stage3_mesh()
+        except (PipelineCancelledError, ComputationCancelled):       # "Stop" ends the slimming, the body that was there stays
+            _rounds_restore(shot)
+            shutil.rmtree(shot["folder"], ignore_errors=True)
+            PIPELINE_CANCEL_EVENT.clear()
+            break
+        _s, fc2, volume2, loose2, _b, _k = now()
+        if not lightness.better((fc, volume), (fc2, volume2), loose2 > loose):
+            _rounds_restore(shot)
+            shutil.rmtree(shot["folder"], ignore_errors=True)
+            if ease < 1.0:
+                break
+            ease = 0.45                                              # too much at once: a shorter step the same way, then enough
+            continue
+        shutil.rmtree(shot["folder"], ignore_errors=True)
+        changed = True
+        if volume2 > lightness.KEEP * volume:
+            break
+    if changed:
+        last = now()
+        with STATE_LOCK:
+            attach(STATE["solver_meta"], [lightness.said((first[1], first[2]), (last[1], last[2]), first[5], last[5], lightness.at_the_grid(last[0], last[1], estimate_solver_voxel_mm(last[0])))])
+            STATE["state_version"] += 1
 
 
 def _ref_frame_url(fp: str) -> Optional[str]:
@@ -1189,9 +2259,23 @@ def _apply_spec_patch_dict(cur_dict: Dict[str, Any], patch: Dict[str, Any]) -> B
     if upsert_zones or remove_zones:
         merged["zones"] = _apply_named_list_patch(merged.get("zones") or [], upsert_zones, remove_zones)
     try:
-        return BionicSpec.model_validate(merged)
+        out = BionicSpec.model_validate(merged)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Niepoprawny patch BionicSpec: {exc}") from exc
+    said = patch.get("bionic") or {}
+    if "material_purpose" not in said:
+        return out
+    moved = _follow_purpose(BionicSpec.model_validate(cur_dict), out)
+    if said.get("joint_blend_mm") is not None:                       # both sliders in one change: the number the user gave stays
+        moved.bionic.joint_blend_mm = out.bionic.joint_blend_mm
+    return moved
+
+
+def _follow_purpose(before: BionicSpec, after: BionicSpec) -> BionicSpec:
+    """The slider „what the material is for" on a finished project: the thicknesses follow it, sizes given by the user in words stay."""
+    from biotopo.engine import purpose, rounds
+
+    return purpose.follow(before, after, rounds.given_sizes(before, _rounds_words()))
 
 
 _PREVIEW_VIEWS = ("sheet", "iso", "top", "front", "side", "bottom", "custom")
@@ -1211,6 +2295,7 @@ def _ensure_preview_render(
     show_axes: bool = True,
     show_title: bool = False,
     annotate_engineering_grid: bool = False,
+    lang: str = "pl",
 ) -> Dict[str, Any]:
     view_norm = str(view or "sheet").strip().lower()
     if view_norm not in _PREVIEW_VIEWS:
@@ -1263,10 +2348,11 @@ def _ensure_preview_render(
                 zones=spec_eff.zones if include_zones else None,
                 strokes=spec_eff.strokes if include_zones else None,
                 annotate_engineering_grid=bool(annotate_engineering_grid),
+                lang=lang,
             )
         else:
             is_blueprint = True
-            render_stage1_blueprint(spec, out_path)
+            render_stage1_blueprint(spec, out_path, lang=lang)
 
         url = f"/outputs/renders/{out_name}?v={state_ver}_{int(time.time() * 100)}"
         resolved_path = str(out_path.resolve())
@@ -1311,33 +2397,54 @@ def _tools_status_dict() -> Dict[str, Any]:
     }
 
 
+def _active_notices(validation: Any, solver_meta: Dict[str, Any]) -> List[Dict[str, str]]:
+    """Notices about the current project (caller holds STATE_LOCK): spec, body, finished-body check, precast split."""
+    split = STATE.get("precast_notices")
+    if not (isinstance(split, dict) and split.get("mesh_id") == id(STATE.get("latest_mesh"))):
+        split = None                                                  # the split belongs to an older body
+    fc = solver_meta.get("final_check")
+    unknown = {"notices": [check_choice.not_checked_notice()]} if STATE.get("latest_mesh") is not None and fc is None and CHECK_PROGRESS.get("state") not in ("running", "waiting") else None
+    return collect_notices(unknown, validation, solver_meta, fc, split)
+
+
 def _state_response() -> Dict[str, Any]:
     with STATE_LOCK:
         spec: BionicSpec = STATE["current_spec"]
         last_val = STATE.get("last_validation")
         invalid_spec = isinstance(last_val, dict) and not bool(last_val.get("ok", True))
-        sm_out = dict(STATE["solver_meta"] or {})
+        sm_out = check_choice.told(STATE["solver_meta"] or {}, STATE.get("latest_mesh") is not None)
         res_flag = _compute_result_flag(invalid_spec, sm_out, spec)
         if res_flag == "disconnected":
             sm_out["strength_target_met"] = False
         return {
             "spec": spec.model_dump(),
+            "project_mark": _project_mark(spec),                      # version of the project itself; `state_version` also counts progress and results
             "state_version": STATE["state_version"],
+            "startup_version": STATE.get("startup_version"),          # as long as both are the same, the body is the example the program built for itself
             "active_stage": STATE["active_stage"],
             "stage_status": dict(STATE["stage_status"]),
             "stage_timings": dict(STATE["stage_timings"]),
+            "pace": _pace(),
             "validation": last_val,
             "result_flag": res_flag,
+            "notices": _active_notices(last_val, sm_out),
+            "forces": counted(spec, sm_out.get("final_check")),
+            "body_source": _body_source(spec, checked=bool(sm_out.get("final_check")) and not (sm_out.get("final_check") or {}).get("error")),
+            "sketch": _sketch_on_screen(spec),
             "solver_meta": sm_out,
             "print_report": STATE["print_report"],
             "bed_fit": STATE["bed_fit"],
             "split_report": STATE["split_report"],
+            "split_settings": _split_settings(spec),
             "formwork_report": sm_out.get("formwork_report") if isinstance(sm_out, dict) else None,
             "last_provider": STATE["last_provider"],
             "active_project_id": STATE.get("active_project_id"),
             "active_project_name": STATE.get("active_project_name"),
             "ai_warning": STATE["ai_warning"],
             "ai_fallback": bool(STATE.get("ai_fallback")),
+            "unavailable_tools": _unavailable_tools(spec, sm_out),
+            "view_request": STATE.get("view_request"),
+            "concept_card": STATE.get("concept_card"),
             "presets": {k: v.project_name for k, v in PRESETS.items()},
             "preset_meta": PRESET_CATEGORIES,
             "printer_presets": list_all_printer_profiles(WORKSPACE_DIR / "workspace"),
@@ -1388,8 +2495,10 @@ OPENAPI_TAGS = [
     {"name": "Automatyzacja & Batch", "description": "Jednoetapowy punkt wejścia `/api/pipeline/run` do automatycznej obsługi przez zewnętrzne programy."},
     {"name": "AI & Media", "description": "Generacja projektów AI, wieloiteracyjna pętla Krytyka, referencje foto/wideo oraz skrzynka Antigravity MCP."},
     {"name": "Wymiana AI (OpenClaw / Agenty)", "description": "Uniwersalny protokół wymiany danych `biotopo.ai_exchange.v1` dla OpenClaw, Antigravity, botów i asystentów AI."},
+    {"name": "Koncepcja", "description": "Procedura projektowa z bramkami (dowód zamiast deklaracji) i karta koncepcji w jednym pliku HTML, PL i EN."},
     {"name": "Projekty", "description": "Zapis, lista, otwieranie i usuwanie projektów `.biotop.json` na serwerze."},
     {"name": "Eksport & CAD", "description": "Pobieranie siatek STL/OBJ/PLY/ZIP oraz mosty FreeCAD (.FCStd/.STEP) i Blender (.blend)."},
+    {"name": "Atlas", "description": "Dane dla ekranu Atlas: bryła, części, linie sił i pochodzenie kształtu."},
     {"name": "Dokumentacja", "description": "Wbudowana instrukcja użytkownika i dokumentacja klienta API offline."},
 ]
 
@@ -1398,6 +2507,7 @@ OPENAPI_TAGS = [
 async def lifespan(_app: FastAPI):
     startup_spec, startup_provider, startup_stage = _build_startup_spec()
     _run_to_stage(startup_spec, target_stage=startup_stage, provider_label=startup_provider, force_reset=True)
+    STATE["startup_version"] = STATE["state_version"]
     yield
 
 
@@ -1418,8 +2528,15 @@ app = FastAPI(
 )
 
 
+from biotopo.alive import follow_flair
+from biotopo.web.atlas import router as atlas_router
+from biotopo.web.atlas_touch import router as atlas_touch_router
+from biotopo.web.garden_api import router as garden_router
+from biotopo.web.mending_api import router as mending_router
+from biotopo.web.atlas_live import begin_rounds, keep_round, note_rounds, router as atlas_live_router
+from biotopo.web.chat_road import router as chat_router
+from biotopo.web.host_guard import is_host_allowed, refusal
 from biotopo.web.public_sandbox import (
-    COMPUTE_QUEUE_PATHS,
     CURRENT_BYOK,
     CURRENT_SESSION_ID,
     SESSION_COOKIE_NAME,
@@ -1430,8 +2547,15 @@ from biotopo.web.public_sandbox import (
     is_blocked_in_demo,
     is_public_demo_enabled,
     sanitize_public_payload,
+    uses_compute_queue,
 )
 
+app.include_router(atlas_router)
+app.include_router(atlas_live_router)
+app.include_router(mending_router)
+app.include_router(atlas_touch_router)
+app.include_router(garden_router)
+app.include_router(chat_router)
 DEMO_SESSIONS = DemoSessionRegistry(REPO_ROOT / "workspace" / "sessions")
 
 
@@ -1497,7 +2621,7 @@ async def _api_key_auth_middleware(request: Request, call_next):
         raw_sid = request.headers.get(SESSION_HEADER_NAME) or request.cookies.get(SESSION_COOKIE_NAME)
         demo_sess = DEMO_SESSIONS.get_or_create(raw_sid)
         tok_sess = CURRENT_SESSION_ID.set(demo_sess.session_id)
-        if request.method == "POST" and path in COMPUTE_QUEUE_PATHS:
+        if uses_compute_queue(path, request.method):
             sem = get_compute_semaphore()
             if not sem.acquire(blocking=False):
                 CURRENT_BYOK.reset(tok_byok)
@@ -1543,13 +2667,30 @@ _cors_origins = [o.strip().rstrip("/") for o in _cors_raw.split(",") if o.strip(
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
+def _get_that_changes(request: Request) -> bool:
+    """Two addresses change the program although they are GET (kept for programs that use them): taking a task and cutting windows by the stress map."""
+    path = request.url.path.rstrip("/")
+    return path in ("/api/ai/pending_task", "/api/ai/exchange/task") and "claim" in request.query_params or path == "/api/plate_stress_map" and bool(request.query_params)
+
+
 @app.middleware("http")
 async def _cross_origin_write_guard(request: Request, call_next):
-    """Blokuje zapisy z obcych stron (CSRF): CORS nie zatrzymuje „prostych” POST-ów (formularz, multipart)."""
+    """Blokuje zapisy z obcych stron (CSRF): CORS nie zatrzymuje „prostych” POST-ów (formularz, multipart). Najpierw sprawdza, czy sam adres serwera jest znany (`host_guard`)."""
+    host = request.headers.get("host") or ""
+    if not is_host_allowed(host) and not os.getenv("BIOTOPO_API_KEY", "").strip() and not is_public_demo_enabled():
+        said = refusal(host)
+        if "text/html" in (request.headers.get("accept") or "") and not request.url.path.startswith("/api/"):
+            return HTMLResponse(f'<!doctype html><meta charset="utf-8"><title>BioTop Studio</title><p>{html_lib.escape(said["pl"])}</p><p lang="en">{html_lib.escape(said["en"])}</p>', status_code=403)
+        return JSONResponse(status_code=403, content={"detail": said})
     origin = (request.headers.get("origin") or "").strip().rstrip("/")
-    if origin and request.method not in _SAFE_METHODS and "*" not in _cors_origins:
+    if "*" not in _cors_origins and (request.method not in _SAFE_METHODS or _get_that_changes(request)):
         own = f"{request.url.scheme}://{request.headers.get('host', '')}"
-        if origin != own and origin not in _cors_origins:
+        if not origin:                                               # a browser may leave out Origin; programs send none of these headers
+            page = urlsplit((request.headers.get("referer") or "").strip())
+            origin = f"{page.scheme}://{page.netloc}" if page.netloc else ""
+            if not origin and (request.headers.get("sec-fetch-site") or "").strip().lower() == "cross-site":
+                origin = "?"
+        if origin and origin != own and origin not in _cors_origins:
             return JSONResponse(
                 status_code=403,
                 content={"detail": f"Żądanie z obcej strony ({origin}) zablokowane. Dopisz ją do BIOTOPO_CORS_ORIGINS."},
@@ -1566,7 +2707,18 @@ app.add_middleware(
 )
 
 _outputs_static = StaticFiles(directory=str(OUTPUT_DIR))
-_static_files = StaticFiles(directory=str(STATIC_DIR))
+
+
+class _ScreenFiles(StaticFiles):
+    """Files of the page. The browser asks every time whether they changed (ETag), so an update never mixes old and new modules."""
+
+    async def get_response(self, path: str, scope: Any) -> Any:
+        res = await super().get_response(path, scope)
+        res.headers.setdefault("Cache-Control", "no-cache")
+        return res
+
+
+_static_files = _ScreenFiles(directory=str(STATIC_DIR))
 _refs_static = StaticFiles(directory=str(REFERENCES_DIR))
 app.mount("/outputs", _outputs_static, name="outputs")
 app.mount("/static", _static_files, name="static")
@@ -1633,6 +2785,11 @@ def reset_state(run_pipeline: bool = False) -> None:
                     "current_version_id": None,
                     "last_auto_plan": None,
                     "generation_stages": [],
+                    "external_body_id": None,
+                    "check_lines": None,
+                    "view_request": None,
+                    "view_snapshot": None,
+                    "concept_card": None,
                 }
             )
             _cleanup_stale_formwork_zip()
@@ -1712,6 +2869,7 @@ class StartAIJobRequest(BaseModel):
     reference_ids: List[str] = Field(default_factory=list)
     critic_provider: Optional[str] = None
     critic_model: Optional[str] = None
+    critic_effort: Optional[str] = Field(default=None, description="How long the critic thinks: low, medium, high, xhigh, max; None: as long as the one who builds")
     architect_provider: Optional[str] = None
     architect_model: Optional[str] = None
     design_preferences: Optional[Dict[str, Any]] = None
@@ -1798,6 +2956,10 @@ class LayoutStageRequest(BaseModel):
 
 
 SplitStyleLiteral = Literal[
+    "grown_bud",
+    "grown_liana",
+    "grown_calyx",
+    "grown_suture",
     "flat",
     "bio_wave_2d",
     "cranial_suture",
@@ -1808,7 +2970,35 @@ SplitStyleLiteral = Literal[
     "condyle_tendon",
     "tapered_dovetail",
     "branch_bayonet",
+    "locking_suture",
 ]
+SplitModeLiteral = Literal["auto", "manual", "mix"]
+
+
+class CutPlace(BaseModel):
+    model_config = {"extra": "forbid"}
+    point_mm: Tuple[float, float, float] = Field(description="Punkt na gałęzi, w osiach modelu; cięcie idzie w poprzek tej gałęzi")
+    joint: Literal["auto", "grown_bud", "grown_liana", "grown_calyx", "grown_suture", "bio_wave_2d", "flat"] = "auto"
+    clearance_mm: Optional[float] = Field(default=None, ge=0.05, le=0.6, description="Luz tylko w tym miejscu; bez tego: seam_clearance_mm")
+    look: Optional[Literal["visible", "hidden"]] = Field(default=None, description="Wygląd szwu tylko w tym miejscu; bez tego: seam_look")
+    slide_direction: Optional[Tuple[float, float, float]] = Field(default=None, description="Kierunek, w którym część wsuwa się do gniazda (szew pancerza)")
+
+
+class BoneCore(BaseModel):
+    model_config = {"extra": "forbid"}
+    strength: float = Field(default=0.5, ge=0.0, le=1.0, description="0 = lżej, 1 = mocniej: gęstość środka i grubość skóry")
+    cortical_shell_mm: Optional[float] = Field(default=None, ge=0.8, le=20.0, description="Grubość skóry [mm]; bez tego dobiera program")
+    trabecular_porosity: Optional[float] = Field(default=None, ge=0.1, le=0.8, description="Udział pustego w najmniej obciążonych miejscach; bez tego wynika ze strength")
+    trabecular_scale_mm: Optional[float] = Field(default=None, ge=2.0, le=60.0, description="Wielkość oczek [mm]; bez tego dobiera program do grubości części")
+
+
+def _bone_choice(raw: Any) -> Any:
+    """`true` means the middle with the settings of the program, `false` means none."""
+    return {} if raw is True else None if raw is False else raw
+
+
+BoneCoreField = Annotated[Optional[BoneCore], BeforeValidator(_bone_choice)]
+BONE_CORE_ABOUT = "Środek jak w kości w częściach do druku: pusto tam, gdzie siły są małe, pełno przy łączeniach, śrubach i w cienkich szyjkach. true albo {strength 0..1, ...}. Drukować ze 100% wypełnienia. Bez split_for_bed: cała bryła w jednej części"
 
 
 class PrintPrepRequest(BaseModel):
@@ -1817,7 +3007,7 @@ class PrintPrepRequest(BaseModel):
     add_dowel_pins: bool = True
     printer_profile: Optional[str] = None
     split_style: SplitStyleLiteral = "bio_wave_2d"
-    seam_clearance_mm: float = Field(default=0.20, ge=0.0, le=0.6)
+    seam_clearance_mm: Optional[float] = Field(default=None, ge=0.0, le=0.6, description="Jeden luz dla wszystkich szwów, mm. Bez tego: kalibracja drukarki, a gdy jej nie ma, 0,10 w łączeniach wyrastających z formy i 0,20 w falach, płaskich cięciach i podziale jednym stylem")
     stress_guided: bool = True
     custom_cut_axis: Optional[Literal["x", "y", "z"]] = None
     custom_cut_offset_mm: Optional[float] = None
@@ -1832,6 +3022,16 @@ class PrintPrepRequest(BaseModel):
     engrave_part_numbers: bool = True
     verify_assembly: bool = True
     skeleton: Optional[Any] = None
+    split_mode: Optional[SplitModeLiteral] = Field(
+        default=None, description="Cięcie i łączenie każdej gałęzi osobno: auto = program dobiera łączenie do miejsca i mówi dlaczego, manual = split_style, mix = mix_styles. Bez tego pola: jeden styl na całą bryłę, jak w 1.5."
+    )
+    mix_styles: Optional[List[SplitStyleLiteral]] = None
+    allow_substitute: bool = Field(default=False, description="manual / mix: tam, gdzie wybrane łączenie nie pasuje, daj łączenie na klej dobrane przez program zamiast odmowy")
+    swell_seams: bool = Field(default=False, description="Zgrubienie gałęzi przy szwach, jak nasada kości. Dodaje materiał; objętość jest w notices")
+    seam_look: Literal["visible", "hidden"] = Field(default="visible", description="visible = płatki widać na skórze; hidden = płatki pąka, liany i kielicha zostają w środku, na zewnątrz jedna spokojna linia. Gdzie się nie da, szew zostaje widoczny, a powód jest w seams[].visible_because")
+    cut_places: Optional[List[CutPlace]] = Field(default=None, max_length=24, description="Cięcia w poprzek wskazanych gałęzi zamiast cięć programu; gałąź trzymana z dwóch stron potrzebuje dwóch punktów")
+    bone_core: BoneCoreField = Field(default=None, description=BONE_CORE_ABOUT)
+    allow_deviations: bool = Field(default=False, description="Styl na całą bryłę: oddaj też części z odchyleniami (za duże na stół, dodany materiał, kolizja), nazwanymi w ostrzeżeniach")
 
 
 class VariantsGenerateRequest(BaseModel):
@@ -1893,6 +3093,8 @@ class ImportJsonRequest(BaseModel):
     as_refinement: bool = False
     prompt_note: str = ""
     strict: bool = False
+    own_settings: Optional[Dict[str, Any]] = Field(default=None, description="All the settings on the user's screen: they win with what the chat wrote")
+    from_file: bool = Field(default=False, description="A project file opened by the user, not an answer of an AI: the choice saved in it (`optimizer.final_check`) counts")
 
 
 class PipelineRunRequest(BaseModel):
@@ -1914,7 +3116,12 @@ class PipelineRunRequest(BaseModel):
     split_for_bed: bool = False
     add_dowel_pins: bool = True
     split_style: SplitStyleLiteral = "bio_wave_2d"
-    seam_clearance_mm: float = Field(default=0.20, ge=0.0, le=0.6)
+    split_mode: Optional[SplitModeLiteral] = None
+    mix_styles: Optional[List[SplitStyleLiteral]] = None
+    allow_substitute: bool = False
+    seam_look: Literal["visible", "hidden"] = "visible"
+    bone_core: BoneCoreField = Field(default=None, description=BONE_CORE_ABOUT)
+    seam_clearance_mm: Optional[float] = Field(default=None, ge=0.0, le=0.6, description="Jeden luz dla wszystkich szwów, mm. Bez tego: kalibracja drukarki, a gdy jej nie ma, 0,10 w łączeniach wyrastających z formy i 0,20 w falach, płaskich cięciach i podziale jednym stylem")
     stress_guided: bool = True
     provider_label: Optional[str] = None
     render_preview: bool = False
@@ -1932,8 +3139,9 @@ class PipelineRunRequest(BaseModel):
     )
 
 
-@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/studio", response_class=HTMLResponse, include_in_schema=False)
 def index() -> HTMLResponse:
+    """The full screen with every setting. The program opens with the Atlas (`atlas.py`); both show the same project."""
     index_file = STATIC_DIR / "index.html"
     if not index_file.is_file():
         raise HTTPException(status_code=404, detail="Brak strony startowej (index.html).")
@@ -2034,6 +3242,40 @@ def llms_txt() -> PlainTextResponse:
         "- `print_3d`: The only mode obeying current 3D printing / formwork manufacturing constraints (bed fit, nozzle, overhangs, drain holes).",
         "- Project Soul (PL / EN): `/api/docs/soul?lang=en` (or `/help?doc=soul&lang=en`)",
         "",
+        "## Start here: you design the whole form, the generator makes the body",
+        "- 1. GET /api/ai/knowledge?task=<user request>&prompt=1 — the design prompt that the AI on the screen gets and the method. Goals of the user are optional: `design_preferences.priorities` in POST /api/ai/generate and /api/ai/start_job, `priorities` in POST /api/ai/auto_generate; any of daylight, water_snow_runoff, easy_cleaning, simple_smooth, low_material. None is assumed.",
+        "- 2. Think how the forces reach the ground and derive the whole form from it and write the project (`BionicSpec`); its character follows from the words of the user. POST /api/ai/exchange/import {spec, stop_at_stage: 3, render_preview: true} — the generator returns the body (GET /api/download/stl) and a picture.",
+        "- 3. Look, name 1-3 concrete flaws, correct only those with `patch` (upsert_strokes, remove_strokes, bionic), at least once. 4. POST /api/final_check. 5. Hand over the STL of the generator as it is: the user can go on changing the project.",
+        "- Useful things too: `flat_top`, a screw hole (`anchor` zone with `hole_radius`), `flat_base_cut`, `keep_out`, `cutout`, exact sizes in mm. They are no reason for a body of your own.",
+        "- MCP: `biotopo_get_design_knowledge(task)`, `biotopo_build_form(project=...)`, corrections `biotopo_build_form(changes=...)`, `biotopo_final_check`.",
+        "",
+        "## Helper: preview of the force paths",
+        "- POST /api/sketch {task: {name, material, surfaces: [{name, x: [from, to], y: [from, to], z, kpa | total_n}], supports: [{box | at + radius, kind: fixed|stands, on: floor|wall_x-|..., screws: [{at, d}]}], loads: [{at, force_n, either_way}], keep_out: [{box}]}} — in seconds: a picture of how the forces run, as bars and flat plates. A hint where ribs and stems should go, not a design and not a skeleton: it knows no shells, arches or ribs.",
+        "- POST /api/sketch/{id}/edit changes it, POST /api/sketch/{id}/use {variant, how: body | grow} checks it or grows it when the user wants the sketch itself. GET /api/sketch/schema — schema and the simplest example. MCP: `biotopo_force_sketch`, `biotopo_edit_sketch`, `biotopo_use_sketch`.",
+        "",
+        "## How to design here (read before drawing any shape)",
+        *CORE["en"].splitlines(),
+        *look_block("en").splitlines(),
+        *process_text("en").splitlines(),
+        "For a simple thing (a hook, a holder) use scope `simple`: forces, check, card.",
+        "",
+        "## Work with gates, from a task to a concept card",
+        "- POST /api/concept/start {title, scope: full|simple, author} — returns the procedure and `next`: what to do now and the JSON schema of the proof",
+        "- POST /api/concept/{id}/step (multipart: step, data = JSON, files = pictures, skip = reason) — passes one gate or says what is missing",
+        "- GET /api/concept/{id}/card?format=html|json — one HTML file for the client (PL and EN) and the same data as JSON",
+        "- Give texts as {\"pl\": ..., \"en\": ...}. Numbers need a source: `agent` (you computed it) or `estimate`; the program adds its own.",
+        "",
+        "## Checking a body made elsewhere (a file the user already has; a new design goes through the generator)",
+        "- POST /api/body/import (multipart: file = STL|OBJ|GLB|3MF, request = JSON, check = JSON options or `off`, parts = separate elements for the exploded view)",
+        "- request: {units: mm|cm|m|in, material, supports: [{box: [[x0,x1],[y0,y1],[z0,z1]], fix: xyz}], loads: [{box | center+radius, force_n}], surface_loads: [{kpa | total_n, x, y, permanent}], load_cases, story}. Places in file units. Full schema: GET /api/body/schema",
+        "- The body is never changed silently: it must be closed, repairs only on request (`repair`), each one reported. Same check and verdict as for bodies made here.",
+        "- POST /api/sketch/beside — a force sketch for the same supports and loads beside the body in the window, with the differences",
+        "- GET /api/check/progress — what the check is computing, stresses as soon as they are ready; POST /api/pipeline/cancel stops it and keeps them. Buckling: `buckling`: concept (default, a range) | exact | off; `step_limit_s`; `estimate_only`",
+        "- POST /api/view {mode, camera | direction, section, split, scale_figure, force_lines, exploded, capture} — sets the open window; GET /api/view/snapshot?id= returns its picture",
+        "",
+        "Topic cards (get the matching ones with GET /api/ai/knowledge?task=<user request>&lang=en|pl, or by ?cards=id,id):",
+        *[f"- {c['id']}: {c['title']}. Use for: {c['when']}" for c in knowledge_index("en")],
+        "",
         "## Coordinate System Rule (Critical)",
         "- Units: millimeters (mm). Origin (0, 0, 0) is ALWAYS at the center of bounding_box_mm = [bx, by, bz].",
         "- All zone centers and stroke points must lie within [-bx/2..bx/2, -by/2..by/2, -bz/2..bz/2].",
@@ -2041,12 +3283,31 @@ def llms_txt() -> PlainTextResponse:
         "## CLI, MCP & OpenClaw Skill",
         "- Remote CLI: `./biotop_cli.sh exchange export --preview --out bundle.json`",
         "- Remote CLI import: `./biotop_cli.sh exchange import model.json --assistant openclaw --stage 4`",
-        "- MCP 2.0 Server (`stdio`): `.venv/bin/python -m biotopo.mcp_server` (22 tools, 7 resources, 3 prompts, MCP App 3D Viewer `ui://biotopo/viewer.html`)",
+        "- MCP 2.0 Server (`stdio`): `.venv/bin/python -m biotopo.mcp_server` (37 tools, 8 resources, 3 prompts, MCP App 3D Viewer `ui://biotopo/viewer.html`)",
         "- MCP 2.0 Server (`streamable-http`): `.venv/bin/python -m biotopo.mcp_server --transport streamable-http --port 8082 --path /mcp` (optional `BIOTOPO_MCP_TOKEN` Bearer auth)",
         "- OpenClaw Skill: `integrations/openclaw/biotopo-studio/SKILL.md` (installer: `./integrations/openclaw/install_openclaw_skill.sh`)",
         "- Full AI Assistants Guide (PL / EN): `/api/docs/ai-assistants?lang=en` (or `/help?doc=ai&lang=en`)",
     ]
     return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; charset=utf-8")
+
+
+@app.get("/api/ai/knowledge", response_class=PlainTextResponse, tags=["AI & Media"])
+def api_ai_knowledge(task: str = "", cards: str = "", lang: Optional[str] = None, prompt: bool = False, priorities: str = "") -> PlainTextResponse:
+    """Wiedza projektowa dla AI: metoda i karty pasujące do `task` (najwyżej 3), wybrane `cards` albo `cards=all`; `prompt=1` daje polecenie projektowe z ekranu i metodę, `priorities` to cele zaznaczone przez użytkownika."""
+    lg = "en" if str(lang or guess_lang(task)).lower().startswith("en") else "pl"
+    ids = [c.strip() for c in cards.split(",") if c.strip()]
+    if ids == ["all"]:
+        text = knowledge_full(lg)
+    elif ids:
+        try:
+            text = "\n\n".join([CORE[lg]] + [c.text(lg, own_code=True) for c in get_cards(ids)]) + "\n"
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
+    else:
+        text = CORE[lg] + "\n" if prompt else knowledge_block(task[:4000], lang=lg, own_code=True)            # a card picked by a word would favour one form
+    if prompt:
+        text = f"{SYSTEM_PROMPT}{priorities_text(priorities.split(','), lg)}\n{text}"
+    return PlainTextResponse(text, media_type="text/plain; charset=utf-8")
 
 
 @app.get("/api/ai/integration-info", tags=["AI & Media"])
@@ -2342,7 +3603,7 @@ def get_schema() -> Dict[str, Any]:
         "enums": {
             "archetypes": ["mechanical_bracket", "bionic_architecture", "botanical_column", "organic_sculpt"],
             "zone_roles": ["anchor", "ground_contact", "load", "keep_out", "solid_body", "room_cavity", "opening"],
-            "zone_shapes": ["cylinder", "sphere", "box", "dome", "ellipsoid"],
+            "zone_shapes": ["cylinder", "sphere", "box", "dome", "ellipsoid", "polygon"],
             "stroke_kinds": ["spine", "plate", "ring", "cutout"],
             "bio_patterns": [
                 "solid",
@@ -2379,8 +3640,13 @@ def get_schema() -> Dict[str, Any]:
             ],
             "spatial_freedom_range": [0.0, 1.0],
             "bionic_flair_range": [0.0, 1.0],
+            "material_purpose_range": [0.0, 1.0],
             "nozzle_mm_options": [0.25, 0.4, 0.6, 0.8],
             "split_styles": [
+                "grown_bud",
+                "grown_liana",
+                "grown_calyx",
+                "grown_suture",
                 "bio_wave_2d",
                 "organic_dovetail",
                 "cranial_suture",
@@ -2391,7 +3657,10 @@ def get_schema() -> Dict[str, Any]:
                 "condyle_tendon",
                 "tapered_dovetail",
                 "branch_bayonet",
+                "locking_suture",
             ],
+            "split_modes": ["auto", "manual", "mix"],
+            "split_joints": {k: {"pl": v["pl"], "en": v["en"], "holds_when_pulled": v["holds"], "classic": bool(v.get("classic"))} for k, v in SPLIT_JOINTS.items()},
             "optimizer_methods": [
                 "simp",
                 "stress_constrained",
@@ -2399,6 +3668,7 @@ def get_schema() -> Dict[str, Any]:
                 "sko_tree",
                 "auto_supreme",
                 "hybrid_mix",
+                "force_form",
             ],
             "primary_load_modes": ["auto", "custom"],
             "mesh_qualities": ["draft", "standard", "high", "ultra"],
@@ -2475,7 +3745,18 @@ def set_spec(
 ) -> Dict[str, Any]:
     """Zastępuje aktywny BionicSpec i uruchamia rurociąg do wskazanego etapu (1..4)."""
     stage = max(1, min(4, int(stop_at_stage)))
-    return _run_to_stage(spec, target_stage=stage, provider_label=provider_label, force_reset=True)
+    return _run_to_stage(_settle_check(spec, by_ai=True), target_stage=stage, provider_label=provider_label, force_reset=True, same_project=_named_alike(spec))
+
+
+def _named_alike(spec: BionicSpec) -> bool:
+    with STATE_LOCK:
+        return STATE["current_spec"].project_name == spec.project_name
+
+
+def _forget_versions() -> None:
+    """Another project is in the window (call under STATE_LOCK): v1, v2... of the previous one must not stand next to it."""
+    STATE["version_history"] = []
+    STATE["current_version_id"] = None
 
 
 @app.post("/api/project/clear", tags=["Projekty"])
@@ -2488,6 +3769,8 @@ def clear_project_model() -> Dict[str, Any]:
     )
     with PIPELINE_LOCK:
         with STATE_LOCK:
+            _settle_check(blank_spec, own_choice=True)
+            STATE["project_epoch"] = STATE.get("project_epoch", 0) + 1
             STATE["current_spec"] = blank_spec
             STATE["state_version"] = int(STATE.get("state_version") or 0) + 1
             STATE["active_stage"] = 1
@@ -2540,25 +3823,28 @@ def clear_project_model() -> Dict[str, Any]:
 def load_preset(preset_id: str, stop_at_stage: int = 4) -> Dict[str, Any]:
     if preset_id not in PRESETS:
         raise HTTPException(status_code=404, detail="Nieznany preset")
-    spec = PRESETS[preset_id].model_copy(deep=True)
+    spec = _settle_check(PRESETS[preset_id].model_copy(deep=True), own_choice=True)
     stage = max(1, min(4, stop_at_stage))
+    label = PRESET_CATEGORIES.get(preset_id, {})
     _record_activity(
-        f"📦 Ładowanie wzorca '{preset_id}' (do Etapu {stage})...",
+        f"📦 Buduję przykład „{label.get('label_pl', preset_id)}” (do Etapu {stage})...",
         state="running",
         source="preset",
-        message_en=f"📦 Loading preset '{preset_id}' (to Stage {stage})...",
+        message_en=f"📦 Building the example “{label.get('label_en', preset_id)}” (to Stage {stage})...",
     )
     try:
-        with STATE_LOCK:
-            STATE["active_project_id"] = None
-            STATE["active_project_name"] = None
-            STATE["last_auto_plan"] = None
-        res = _run_to_stage(spec, target_stage=stage, provider_label=f"preset:{preset_id}", force_reset=True)
+        with PIPELINE_LOCK, _former_body_back():
+            with STATE_LOCK:
+                _forget_versions()
+                STATE["active_project_id"] = None
+                STATE["active_project_name"] = None
+                STATE["last_auto_plan"] = None
+            res = _run_to_stage(spec, target_stage=stage, provider_label=f"preset:{preset_id}", force_reset=True)
         _record_activity(
-            f"✅ Załadowano wzorzec '{spec.project_name}' (Etap {stage})",
+            f"✅ Przykład jest gotowy: „{label.get('label_pl', spec.project_name)}” (Etap {stage})",
             state="ready",
             source="preset",
-            message_en=f"✅ Loaded preset '{spec.project_name}' (Stage {stage})",
+            message_en=f"✅ The example is ready: “{label.get('label_en', spec.project_name)}” (Stage {stage})",
         )
         return res
     except Exception as exc:
@@ -2574,19 +3860,27 @@ def load_preset(preset_id: str, stop_at_stage: int = 4) -> Dict[str, Any]:
 @app.post("/api/ai/generate", tags=["AI & Media"])
 @app.post("/api/generate_ai", tags=["AI & Media"])
 def generate_ai(req: PromptRequest) -> Dict[str, Any]:
-    with STATE_LOCK:
-        cur = STATE["current_spec"] if req.refine else None
+    start = _project_now()
+    cur = start["spec"] if req.refine else None
     ref_paths = _resolve_refs_http(req.reference_ids)
-    spec, used_provider, warn = ai_router.generate_spec(
-        req.prompt,
-        provider=req.provider,
-        current_spec=cur,
-        model_name=req.model_name,
-        refine=req.refine,
-        effort=req.effort,
-        image_paths=ref_paths,
-        design_preferences=req.design_preferences,
-    )
+    began, prefs = time.monotonic(), req.design_preferences or {}
+    own = prefs.get("own_settings")
+    with _doing("ai", "AI projektuje formę do tych sił", "The AI designs a form for these forces"):
+        spec, used_provider, warn = ai_router.generate_spec(
+            req.prompt,
+            provider=req.provider,
+            current_spec=cur,
+            model_name=req.model_name,
+            refine=req.refine,
+            effort=req.effort,
+            image_paths=ref_paths,
+            design_preferences=req.design_preferences,
+        )
+    _unless_dropped(began)
+    if own:
+        spec = apply_design_preferences(spec, prefs)
+    alone = not req.refine and left_alone(prefs)
+    _settle_check(spec, by_ai=True)
     target = max(1, min(4, req.stop_at_stage))
     val = validate_bionic_spec(spec)
     val["formatted"] = format_validation_feedback(val)
@@ -2597,22 +3891,41 @@ def generate_ai(req: PromptRequest) -> Dict[str, Any]:
             f"⚠️ Specyfikacja zawiera błędy walidacji (zatrzymano na Etapie 1 — popraw lub kliknij 'Licz mimo błędów'). {first_err}"
         )
         warn = f"{val_warn} | {warn}" if warn else val_warn
-    with STATE_LOCK:
-        STATE["ai_last_history"] = []
-        STATE["last_auto_plan"] = None
-    return _run_to_stage(spec, target_stage=target, provider_label=used_provider, ai_warning=warn, force_reset=not req.refine)
+    with PIPELINE_LOCK:
+        _my_turn(began, _unless_dropped)
+        _unless_changed(start, kind="refinement" if req.refine else "auto_generate", prompt=req.prompt, spec=spec)
+        with STATE_LOCK:
+            STATE["ai_last_history"] = []
+            STATE["last_auto_plan"] = None
+        if own and target >= 3 and not req.refine:
+            spec = to_own_size(spec, own, began)
+        out = _run_to_stage(spec, target_stage=target, provider_label=used_provider, ai_warning=warn, force_reset=not req.refine, fit_to=None if req.refine or alone else req.prompt, same_project=bool(req.refine), light=None if req.refine else req.prompt)
+        if alone:
+            _say_left_alone()
+            out = _state_response()
+    return say_settings(own, out) if own else out
 
 
 @app.post("/api/update_spec", tags=["Specyfikacja & Presety"])
-def update_spec(spec: BionicSpec) -> Dict[str, Any]:
-    """Smart parametric update: reuses Stage 2 FEM & Stage 3 Mesh caches whenever unchanged."""
+def update_spec(spec: BionicSpec, seen: Optional[str] = None) -> Dict[str, Any]:
+    """Smart parametric update: reuses Stage 2 FEM & Stage 3 Mesh caches whenever unchanged.
+
+    `seen`: `project_mark` of the state this project was made from. When the program has a newer project, the answer is 409 and nothing changes.
+    """
     with PIPELINE_LOCK:
-        _invalidate_for_spec(spec)
+        with STATE_LOCK:
+            before = STATE["current_spec"]
+        if seen and seen != _project_mark(before):
+            raise HTTPException(status_code=409, detail={"code": "project_changed", "pl": "Projekt zmienił się w międzyczasie. Pokazuję najnowszy, powtórz swoją zmianę.", "en": "The project has changed meanwhile. The newest one is shown, make your change again."})
+        spec = _follow_purpose(before, spec)
+        _invalidate_for_spec(_settle_check(spec))
         with STATE_LOCK:
             STATE["last_auto_plan"] = None
             fem_ready = STATE["stage_status"]["fem"] == "ready"
             mesh_ready = STATE["stage_status"]["mesh"] == "ready"
             split_active = STATE.get("split_report") is not None
+        if spec.external_body is not None:                           # only loads or supports changed: nothing to rebuild
+            return _show_external_body(spec) if not mesh_ready else _state_response()
         if not fem_ready:
             _run_stage2_fem()
         if not mesh_ready:
@@ -2658,22 +3971,25 @@ def _mesh_needs_rebuild_locked() -> Tuple[bool, Optional[Path]]:
 
 
 def _safe_download_stem(name: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "biotopo_model")).strip("._")
+    plain = unicodedata.normalize("NFKD", str(name or "biotopo_model").translate(str.maketrans("łŁ", "lL"))).encode("ascii", "ignore").decode()      # "Półka" is Polka, not P_ka
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", plain).strip("._")
     return cleaned or "biotopo_model"
 
 
 @app.post("/api/stage/layout", tags=["Rurociąg 4-Etapowy"])
 def api_stage_layout(req: LayoutStageRequest) -> Dict[str, Any]:
     _validate_scale_and_printer(req.target_size_mm, req.uniform_scale, None)
-    with STATE_LOCK:
-        spec = (req.spec or STATE["current_spec"]).model_copy(deep=True)
-    if req.uniform_scale is not None or req.target_size_mm is not None:
-        spec = rescale_spec_geometry(
-            spec,
-            target_size_mm=req.target_size_mm,
-            uniform_factor=req.uniform_scale,
-            preserve_bolt_holes=req.preserve_bolt_holes,
-        )
+    start = _project_now()
+    spec = _settle_check((req.spec or start["spec"]).model_copy(deep=True))
+    if spec.external_body is not None and (req.uniform_scale is not None or req.target_size_mm is not None):
+        raise HTTPException(status_code=409, detail="Bryły od agenta nie skaluje się w projekcie: wczytaj ją z właściwym units i scale. / An agent's body is not scaled in the project: import it with the right units and scale.")
+
+    def sized(project: BionicSpec) -> BionicSpec:
+        project = _settle_check((req.spec or project).model_copy(deep=True))
+        if req.uniform_scale is None and req.target_size_mm is None:
+            return project
+        return rescale_spec_geometry(project, target_size_mm=req.target_size_mm, uniform_factor=req.uniform_scale, preserve_bolt_holes=req.preserve_bolt_holes)
+
     _record_activity(
         "📐 Etap 1: aktualizacja układu i wymiarów...",
         state="running",
@@ -2681,7 +3997,7 @@ def api_stage_layout(req: LayoutStageRequest) -> Dict[str, Any]:
         message_en="📐 Stage 1: updating layout and dimensions...",
     )
     try:
-        res = _run_stage1_layout(spec, force_reset=False)
+        res = _on_newest(sized, lambda project: _run_stage1_layout(project, force_reset=False, same_project=req.spec is None), start) if req.spec is None else _run_stage1_layout(sized(spec), force_reset=False)
         _record_activity(
             f"✅ Etap 1 ukończony — {spec.project_name}",
             state="ready",
@@ -2708,7 +4024,7 @@ def api_stage_fem(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
         message_en="🔬 Stage 2: 3D FEM and topology optimization...",
     )
     try:
-        res = _run_stage2_fem(spec)
+        res = _run_stage2_fem(None if spec is None else _settle_check(spec))
         _record_activity(
             "✅ Etap 2 (MES 3D) ukończony",
             state="ready",
@@ -2729,9 +4045,15 @@ def api_stage_fem(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
 @app.post("/api/evolve", tags=["Rurociąg 4-Etapowy"])
 def api_evolve(req: GeneticEvolveRequest) -> Dict[str, Any]:
     """Run Memetic Genetic Algorithm + SGLD exploration and apply the champion topology to STATE."""
-    with PIPELINE_LOCK:
+    asked = time.monotonic()
+
+    def told(msg: str) -> None:
+        _stop_if_dropped(asked)
+        _record_activity(msg, state="running", source="genetic")
+
+    with PIPELINE_LOCK, _former_body_back():
         with STATE_LOCK:
-            base_spec = (req.spec or STATE["current_spec"]).model_copy(deep=True)
+            base_spec = _settle_check((req.spec or STATE["current_spec"]).model_copy(deep=True))
         if not base_spec.zones and not base_spec.strokes:
             raise HTTPException(
                 status_code=400,
@@ -2758,13 +4080,14 @@ def api_evolve(req: GeneticEvolveRequest) -> Dict[str, Any]:
             ga_out = run_genetic_topology_evolution(
                 evolve_spec,
                 return_top_k=3,
-                progress_cb=lambda msg: _record_activity(msg, state="running", source="genetic"),
+                progress_cb=told,
             )
+            _stop_if_dropped(asked)
             champ_spec: BionicSpec = ga_out["champion_spec"]
             champ_x3d = ga_out.get("champion_xphys_3d")
             ga_report = ga_out["genetic_report"]
 
-            _run_stage1_layout(champ_spec, force_reset=True)
+            _run_stage1_layout(champ_spec, force_reset=True, same_project=True)
             t0 = time.perf_counter()
             fem_res, dims = run_fem_analysis_and_optimization(champ_spec, _initial_x_3d=champ_x3d)
             fem_metrics = build_fem_metrics(champ_spec, fem_res, *dims, genetic_report=ga_report)
@@ -2795,6 +4118,7 @@ def api_evolve(req: GeneticEvolveRequest) -> Dict[str, Any]:
                 STATE["active_stage"] = 2
                 STATE["stage_timings"]["fem"] = round(time.perf_counter() - t0, 2)
                 STATE["state_version"] += 1
+            _stop_if_dropped(asked)
             if req.stop_at_stage >= 3:
                 _run_stage3_mesh()
             if req.stop_at_stage >= 4:
@@ -2823,7 +4147,7 @@ def api_stage_mesh(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
         message_en="🕸️ Stage 3: generating HD bionic mesh...",
     )
     try:
-        res = _run_stage3_mesh(spec)
+        res = _run_stage3_mesh(None if spec is None else _settle_check(spec))
         _record_activity(
             "✅ Etap 3 (Siatka HD) ukończony",
             state="ready",
@@ -2839,6 +4163,17 @@ def api_stage_mesh(spec: Optional[BionicSpec] = None) -> Dict[str, Any]:
             message_en=f"❌ Stage 3 (Mesh) error: {exc}",
         )
         raise
+
+
+def _divide_or_back(asked: float, **how: Any) -> Dict[str, Any]:
+    """Stage 4 that the user can stop: the body stays, and so do the parts of the former division."""
+    with PIPELINE_LOCK, _former_body_back(parts=True):
+        _stop_if_dropped(asked)
+        PIPELINE_CANCEL_EVENT.clear()
+        with _doing("split", "Dzielę bryłę i sprawdzam składanie", "Dividing the body and checking the assembly"), cancel_scope(PIPELINE_CANCEL_EVENT):
+            answer = _run_stage4_print_prep(**how)
+        _stop_if_dropped(asked)
+        return answer
 
 
 @app.post("/api/stage/print_prep", tags=["Rurociąg 4-Etapowy"])
@@ -2864,8 +4199,10 @@ def api_stage_print_prep(req: PrintPrepRequest) -> Dict[str, Any]:
         source="pipeline",
         message_en="🖨️ Stage 4: 3D printing analysis (DfAM)...",
     )
+    asked = time.monotonic()
     try:
-        res = _run_stage4_print_prep(
+        res = _divide_or_back(
+            asked,
             spec=spec,
             split_for_bed=req.split_for_bed,
             add_dowel_pins=req.add_dowel_pins,
@@ -2885,6 +4222,14 @@ def api_stage_print_prep(req: PrintPrepRequest) -> Dict[str, Any]:
             engrave_part_numbers=req.engrave_part_numbers,
             verify_assembly=req.verify_assembly,
             skeleton=req.skeleton,
+            split_mode=req.split_mode,
+            mix_styles=req.mix_styles,
+            allow_substitute=req.allow_substitute,
+            allow_deviations=req.allow_deviations,
+            swell_seams=req.swell_seams,
+            seam_look=req.seam_look,
+            bone_core=req.bone_core.model_dump(exclude_none=True) if req.bone_core else None,
+            cut_places=[p.model_dump(exclude_none=True) for p in req.cut_places] if req.cut_places else None,
         )
         _record_activity(
             "✅ Etap 4 (Druk 3D / DfAM) ukończony",
@@ -2893,6 +4238,9 @@ def api_stage_print_prep(req: PrintPrepRequest) -> Dict[str, Any]:
             message_en="✅ Stage 4 (3D Print / DfAM) completed",
         )
         return res
+    except SplitRefused as exc:
+        _record_activity(f"✂️ Podział wstrzymany: {exc.pl}", state="error", source="pipeline", message_en=f"✂️ Split stopped: {exc.en}")
+        raise HTTPException(status_code=422, detail=exc.detail()) from exc
     except ValueError as exc:
         _record_activity(
             f"❌ Błąd Etapu 4 (DfAM): {exc}",
@@ -2921,7 +4269,7 @@ def api_stage_print_prep(req: PrintPrepRequest) -> Dict[str, Any]:
 
 class FinalCheckRequest(BaseModel):
     h_mm: Optional[float] = Field(
-        default=None, ge=0.3, le=10.0, description="Voxel size [mm]; omit for automatic (thinnest member / 3, 0.5-3 mm)."
+        default=None, ge=0.05, le=2000.0, description="Voxel size [mm]; omit for automatic (thinnest member / 3, 0.5-3 mm; larger for bodies of several metres)."
     )
     temperature_uniform_k: Optional[float] = Field(
         default=None, description="Optional uniform ΔT [K] for thermal pre-strain (overrides spec.loads.temperature_uniform_k)."
@@ -2996,6 +4344,16 @@ class FinalCheckRequest(BaseModel):
         default=None,
         description="Optional thread count for Voxel-MG in final_check ('auto' or positive int).",
     )
+    buckling: Optional[Literal["off", "concept", "exact"]] = Field(
+        default=None,
+        description="Buckling level: 'concept' = rough, on coarse grids, with a range and a time limit (default for an imported body and whenever buckling_modes > 0); 'exact' = grid of the stress check, only on request; 'off'.",
+    )
+    step_limit_s: Optional[float] = Field(
+        default=None, gt=0.0, le=14400.0,
+        description="Time limit of buckling and of vibration, each on its own [s]. Default: 60 (concept), 900 (exact), 600 (vibration). Stresses and deflections have none; models below 45 000 unknowns are solved directly in seconds and do not look at it.",
+    )
+    background: bool = Field(default=False, description="Return at once and compute in the background; follow it with GET /api/check/progress.")
+    estimate_only: bool = Field(default=False, description="Only say how long the check would take and how much memory it needs.")
     precast_joints: Optional[Dict[str, Any]] = Field(
         default=None,
         description="Optional bionic_precast joint verification config (seams_x_m, pad_thickness_mm, pad_E_mpa, friction_mu, f_cd_mpa, prestress).",
@@ -3006,13 +4364,20 @@ class FinalCheckConfigRequest(BaseModel):
     final_check: Literal["off", "auto"] = "off"
 
 
+def _with_check(spec: BionicSpec, wish: str) -> BionicSpec:
+    spec = spec.model_copy(deep=True)
+    spec.optimizer.final_check, spec.optimizer.final_check_by_user = wish, True
+    if wish == "off":
+        spec.optimizer.sf_source = "coarse"
+    return spec
+
+
 @app.post("/api/final_check/config", tags=["Rurociąg 4-Etapowy"])
 def api_final_check_config(req: FinalCheckConfigRequest) -> Dict[str, Any]:
     """Przełącza `optimizer.final_check` ('off' | 'auto') w aktywnej specyfikacji bez utraty gotowej siatki."""
     with STATE_LOCK:
-        spec = STATE["current_spec"].model_copy(deep=True)
-        spec.optimizer.final_check = req.final_check
-        STATE["current_spec"] = spec
+        STATE["current_spec"] = _with_check(STATE["current_spec"], req.final_check)
+        STATE["check_chosen"] = (time.monotonic(), req.final_check)
         STATE["state_version"] += 1
         ver = STATE["state_version"]
     return {"status": "ok", "final_check": req.final_check, "state_version": ver}
@@ -3026,17 +4391,31 @@ def api_final_check(req: Optional[FinalCheckRequest] = None) -> Dict[str, Any]:
     `solver_meta.final_check` (sf_p98, sf_p999, sf_max_excl, hotspot_mm, load_path_ok, loose_parts, h_mm, time_s).
     """
     req = req or FinalCheckRequest()
+    if req.estimate_only:
+        with STATE_LOCK:
+            spec, mesh = STATE["current_spec"], STATE.get("latest_mesh")
+            stale, _why = _mesh_needs_rebuild_locked()
+        if mesh is None or stale:
+            raise HTTPException(status_code=409, detail="Brak gotowej siatki tego projektu — uruchom Etap 3.")
+        return {"status": "estimate", "estimate": _estimate_check(spec, mesh, req)}
     with PIPELINE_LOCK:
         with STATE_LOCK:
             need_mesh, _ = _mesh_needs_rebuild_locked()
         if need_mesh:
             _run_stage3_mesh()
+        if req.background and not (req.export_deformation_field or req.coating):      # fields travel only with the answer itself
+            with STATE_LOCK:
+                spec, mesh = STATE["current_spec"], STATE.get("latest_mesh")
+            plan = _estimate_check(spec, mesh, req)
+            return {"status": "started", "id": _check_in_background(req), "estimate": plan, "progress": "GET /api/check/progress"}
         with STATE_LOCK:
             spec: BionicSpec = STATE["current_spec"].model_copy(deep=True)
             mesh = STATE.get("latest_mesh")
             cached_coating_for_fem = STATE.get("latest_coating_for_fem")
         if mesh is None:
             raise HTTPException(status_code=409, detail="Brak gotowej siatki — uruchom Etap 3.")
+        with STATE_LOCK:
+            STATE["check_request"] = req                             # the rounds check every body the same way
         eff_coating = req.coating
         if eff_coating is None:
             coat_cfg = getattr(spec.bionic, "coating", None)
@@ -3078,6 +4457,7 @@ def api_final_check(req: Optional[FinalCheckRequest] = None) -> Dict[str, Any]:
             or req.final_check_solver is not None
             or req.final_check_threads is not None
             or req.precast_joints is not None
+            or req.buckling is not None
         )
         if fresh and req.h_mm is None and not has_extra_opts and not fresh.get("error"):
             fc = fresh  # Stage 3 just ran the check (option B/C) — do not compute it twice
@@ -3105,8 +4485,1280 @@ def api_final_check(req: Optional[FinalCheckRequest] = None) -> Dict[str, Any]:
                 final_check_solver=req.final_check_solver,
                 final_check_threads=req.final_check_threads,
                 precast_joints=req.precast_joints,
+                buckling_level=req.buckling,
+                step_limit_s=req.step_limit_s,
             )
     return {"status": "ok" if not fc.get("error") else "error", "final_check": fc, "state": _state_response()}
+
+
+def _estimate_check(spec: BionicSpec, mesh: Any, req: FinalCheckRequest) -> Dict[str, Any]:
+    """Time and memory of a check of this body, from its volume and surface: nothing is divided or solved."""
+    from biotopo.engine.buckling_levels import CONCEPT_MAX_DOF
+    from biotopo.engine.check_plan import estimate, free_memory_gb
+    from biotopo.engine.final_check import DEFAULT_MAX_ELEMENTS, _parse_modal, auto_voxel_size
+
+    h = float(req.h_mm) if req.h_mm is not None else float(auto_voxel_size(mesh)["h_mm"])
+    vol, area = abs(float(mesh.volume)), float(mesh.area)
+    inner, skin = vol / h ** 3, area / h ** 2
+    elements = inner + 0.55 * skin
+    if req.h_mm is None and elements > 1.15 * DEFAULT_MAX_ELEMENTS:        # the check makes its grid coarser until it fits
+        h *= (elements / DEFAULT_MAX_ELEMENTS) ** (1.0 / 3.0)
+        inner, skin = vol / h ** 3, area / h ** 2
+        elements = float(DEFAULT_MAX_ELEMENTS)
+    dof = 3.0 * (elements + 0.5 * skin)
+    level = req.buckling or ("concept" if spec.external_body is not None or req.buckling_modes else "off")
+    cases = len(req.load_cases or getattr(spec.loads, "load_cases", None) or []) or 1
+    out = estimate(int(elements), int(dof), cases, buckling=None if level == "off" else level, buckling_dof=int(min(dof, CONCEPT_MAX_DOF) if level == "concept" else dof), modes=max(1, int(req.buckling_modes or 1)), modal=_parse_modal(req.modal)["n"])
+    out.update(h_mm=round(h, 3), free_memory_gb=round(free_memory_gb(), 1), too_many_elements=bool(elements > 1.6 * DEFAULT_MAX_ELEMENTS))
+    return out
+
+
+def _check_in_background(req: FinalCheckRequest) -> int:
+    """Start the check of the current body on its own thread (caller holds PIPELINE_LOCK, so the body cannot change before)."""
+    with STATE_LOCK:
+        name, mesh = STATE["current_spec"].project_name, STATE.get("latest_mesh")
+    number = _check_begin(name, mesh, waiting=True)
+    ctx = contextvars.copy_context()
+
+    def work() -> None:
+        try:
+            with PIPELINE_LOCK:
+                with STATE_LOCK:
+                    same = STATE.get("latest_mesh") is mesh
+                if not same:
+                    _check_end("cancelled", None, "Kontroli nie zaczęto: w programie jest już inna bryła.", "The check was not started: the program holds another body now.", number)
+                    return
+                _CHECK_NUMBER.set(number)
+                fc = api_final_check(req.model_copy(update={"background": False}))["final_check"]
+                with CHECK_LOCK:
+                    waiting = CHECK_PROGRESS.get("state") == "waiting" and CHECK_PROGRESS.get("id") == number          # the result was already there and nothing was computed again
+                if waiting:
+                    _check_end("done", _brief_check(fc), (fc.get("verdict") or {}).get("pl", ""), (fc.get("verdict") or {}).get("en", ""))
+        except PipelineCancelledError:
+            pass                                                     # already recorded
+        except Exception as exc:
+            logger.exception("Background check failed")
+            _check_end("error", {"error": f"{type(exc).__name__}: {exc}"}, f"Kontrola nie powiodła się: {exc}", f"The check failed: {exc}", number)
+
+    threading.Thread(target=lambda: ctx.run(work), name="final-check", daemon=True).start()
+    return number
+
+
+# ------------------------------------------------------------------------------------------- rounds: the program corrects the weakest places itself
+ROUNDS_LOCK = threading.Lock()
+ROUNDS_CANCEL = threading.Event()
+ROUNDS_NOW: Dict[str, Any] = {"state": "idle"}
+_ROUNDS_KEEP = ("current_spec", "cached_fem", "mesh_key", "latest_mesh", "external_body_id", "stl_url", "stress_ply_url", "fem_preview_url", "solver_meta", "print_report", "split_report", "bed_fit", "cad_files",
+                "blender_files", "stage_status", "stage_timings", "active_stage", "last_validation", "preview_render_url", "preview_render_path", "precast_notices", "check_lines")
+
+
+class RoundsRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    max_rounds: int = Field(default=5, ge=1, le=8, description="At most this many rounds; each one builds and checks a whole body")
+    keep: List[str] = Field(default_factory=list, max_length=200, description="Names of parts (strokes) that must stay as they are")
+    words: str = Field(default="", max_length=20000, description="Request of the user; sizes of sections given in it stay. The requests of this project are read anyway")
+    background: bool = Field(default=False, description="Answer at once; follow with GET /api/rounds/progress")
+
+
+def _rounds_snapshot() -> Dict[str, Any]:
+    """The body on the screen with its check and files, so that it can come back exactly as it was (caller holds PIPELINE_LOCK)."""
+    folder = Path(tempfile.mkdtemp(prefix="biotop-rounds-"))
+    for f in OUTPUT_DIR.glob("latest_*"):
+        if f.is_file():
+            shutil.copy2(f, folder / f.name)
+    with STATE_LOCK:
+        kept = {k: STATE.get(k) for k in _ROUNDS_KEEP}
+        kept.update(current_spec=kept["current_spec"].model_copy(deep=True), solver_meta=dict(kept["solver_meta"] or {}), stage_status=dict(kept["stage_status"]), stage_timings=dict(kept["stage_timings"]))
+    return {"state": kept, "folder": folder, "at": time.monotonic()}
+
+
+def _rounds_restore(shot: Dict[str, Any]) -> None:
+    for f in OUTPUT_DIR.glob("latest_*"):
+        if f.is_file() and not (shot["folder"] / f.name).exists():
+            f.unlink(missing_ok=True)
+    for f in shot["folder"].iterdir():
+        shutil.copy2(f, OUTPUT_DIR / f.name)
+    mark = f"{time.monotonic():.2f}"
+    with STATE_LOCK:
+        STATE.update({k: v for k, v in shot["state"].items()})
+        chosen = STATE.get("check_chosen")
+        if chosen and chosen[0] > shot["at"]:                        # switched while the work went on: the body goes back, the choice stays
+            STATE["current_spec"] = _with_check(STATE["current_spec"], chosen[1])
+        for key in ("stl_url", "stress_ply_url", "fem_preview_url"):
+            if STATE.get(key):
+                STATE[key] = f"{str(STATE[key]).split('?')[0]}?t={mark}_back"
+        STATE["state_version"] += 1
+
+
+def _rounds_words() -> str:
+    """What the user asked for in this project, in his own words."""
+    with STATE_LOCK:
+        said = [str(v.get("prompt") or "") for v in STATE.get("version_history") or []]
+    return "\n".join(q for q in said if q)
+
+
+def _rounds_say(**more: Any) -> None:
+    with ROUNDS_LOCK:
+        ROUNDS_NOW.update(more)
+
+
+def _rounds_check(spec: BionicSpec, mesh: Any, **more: Any) -> Dict[str, Any]:
+    """The usual check with the options of the last one by the user, always with every load case of the project."""
+    with STATE_LOCK:
+        last = STATE.get("check_request")
+    base = (last or FinalCheckRequest()).model_copy(update={"background": False, "estimate_only": False, "load_cases": None, "export_deformation_field": False, **more})
+    fc = api_final_check(base)["final_check"]
+    if last is not None or more:
+        with STATE_LOCK:
+            STATE["check_request"] = last                            # a finer grid for one body is not a wish for the next one
+    return fc
+
+
+def _rounds_locked(req: RoundsRequest) -> Dict[str, Any]:
+    """Thicken the weakest, slim what has much to spare, build, check; the best body stays (caller holds PIPELINE_LOCK)."""
+    from biotopo.engine import rounds as R
+    from biotopo.engine.geometry_audit import closed_opening
+    from biotopo.engine.purpose import before_sparing, effort
+    from biotopo.engine.thin_rounds import NoLook
+    from biotopo.engine.thin_skin import thin_sheets
+    from biotopo.engine.topo_solver import estimate_solver_voxel_mm, joint_blend
+
+    def stop_if_asked() -> None:
+        if ROUNDS_CANCEL.is_set():
+            raise PipelineCancelledError("Rundy przerwane. / The rounds were stopped.")
+
+    def here() -> Dict[str, Any]:
+        with STATE_LOCK:
+            meta, mesh = STATE.get("solver_meta") or {}, STATE.get("latest_mesh")
+            return {"spec": STATE["current_spec"].model_copy(deep=True), "mesh": mesh, "volume": abs(float(getattr(mesh, "volume", 0.0) or 0.0)),
+                    "openings": 0 if mesh is None else 1 - int(mesh.euler_number) // 2, "holes": sum(n.get("code") == "hole_not_in_design" for n in (meta.get("final_check") or {}).get("notices") or []), "loose": sum(n.get("code") == "islands_removed" for n in meta.get("notices") or []), "fc": dict(meta.get("final_check") or {})}
+
+    def checked(**more: Any) -> Dict[str, Any]:
+        with STATE_LOCK:
+            spec, mesh = STATE["current_spec"], STATE.get("latest_mesh")
+        _rounds_check(spec, mesh, **more)
+        return here()
+
+    with STATE_LOCK:
+        spec0, printed = STATE["current_spec"], STATE["stage_status"].get("print_prep") == "ready"
+        need_mesh, _why = _mesh_needs_rebuild_locked()
+    if spec0.external_body is not None or not R.changeable(spec0):
+        raise HTTPException(status_code=422, detail={"code": "no_parts", "pl": "Rundy zmieniają grubość prętów i płyt z projektu, a ta bryła ich nie ma.", "en": "The rounds change the thickness of rods and plates of the project, and this body has none."})
+    if spec0.optimizer.method == "force_form":
+        raise HTTPException(status_code=422, detail={"code": "no_parts", "pl": "Ta bryła rośnie wprost z sił, a nie z prętów i płyt, więc rundy nie mają czego pogrubić.", "en": "This body grows straight from the forces, not from rods and plates, so the rounds have nothing to thicken."})
+    density = float(MATERIALS[spec0.material].density_kg_m3)
+    density *= max(1.0, float(spec0.loads.model_scale or 1.0)) ** 3    # tonnes of the building, not grams of its 1:50 model
+    keep = set(req.keep) | R.given_sizes(spec0, f"{_rounds_words()}\n{req.words}")
+    unknown = set(req.keep) - {st.name for st in spec0.strokes}
+    if unknown:
+        raise HTTPException(status_code=422, detail={"code": "unknown_parts", "pl": f"Nie ma takich części: {listed(sorted(unknown))}.", "en": f"There are no such parts: {listed(sorted(unknown))}."})
+    stop_if_asked()
+    if need_mesh:
+        _run_stage3_mesh(check=False)
+    stop_if_asked()
+    now = here()
+    if not now["fc"] or now["fc"].get("error") or "parts" not in now["fc"] or now["fc"].get("cases_left_out"):
+        now = checked()
+        stop_if_asked()
+    if now["fc"].get("error"):
+        raise HTTPException(status_code=422, detail={"code": "no_check", "pl": f"Rundy potrzebują kontroli, a ta się nie udała: {now['fc'].get('error')}", "en": f"The rounds need the check, and it failed: {now['fc'].get('error_en') or now['fc'].get('error')}"})
+    row = lambda q: R.numbers(q["fc"], q["volume"], density)  # noqa: E731
+    first, best, shot = now, now, _rounds_snapshot()
+    table: List[Dict[str, Any]] = [{"round": 0, "kept": True, "said": {"pl": "Bryła na początku.", "en": "The body at the start."}, **row(now)}]
+    _rounds_say(rows=table)
+    kept, slim, push, misses, settled, stopped = 0, True, 1.0, 0, set(), False
+    use = effort(spec0)
+    thrift = not use.spare                                           # sparing rounds go the usual way first and take the rest afterwards, so they never end heavier than the usual ones
+    ease = 1.0                                                       # shorter steps of slimming, when the user wants to spare material and a step went too far
+    blend0 = joint_blend(spec0, estimate_solver_voxel_mm(spec0))
+    options: Dict[str, Any] = {}                                     # a closer check of one body holds for the next ones too: bodies are compared on the same terms
+    in_sight = True                                                  # the best body is the one on the screen
+    thrown: Optional[Dict[str, Any]] = None                          # the check of the round that was thrown away just before
+    why = ("Zrobiono wszystkie rundy.", "All rounds are done.")
+    shown = None                                                     # the body the user sees, while the rounds go on from a fuller one
+    failed = True
+    try:
+        fuller = before_sparing(best["spec"]) if use.spare and R.status(best["fc"]) == "pass" else None
+        if fuller is not None:
+            in_sight = False
+            _rounds_say(now=("Zaczynam od pełniejszej bryły sprzed suwaka", "Starting from the fuller body before the slider"))
+            with STATE_LOCK:
+                STATE["cached_fem"] = None
+            _run_stage1_layout(_settle_check(fuller), provider_label=STATE.get("last_provider"), force_reset=False)
+            stop_if_asked()
+            _run_stage2_fem()
+            stop_if_asked()
+            _run_stage3_mesh(check=False)
+            stop_if_asked()
+            start = checked(**options)
+            stop_if_asked()
+            if R.status(start["fc"]) == "pass":
+                shown, best = (best, shot), start
+                shot, in_sight = _rounds_snapshot(), True
+                table.append({"round": 0, "kept": False, "said": {"pl": "Pełniejsza bryła sprzed suwaka: od niej program odchudza.", "en": "The fuller body before the slider: the program slims from it."}, **row(start)})
+                _rounds_say(rows=table)
+            else:
+                _rounds_restore(shot)
+                in_sight = True
+        n = 0
+        while n < req.max_rounds:
+            stop_if_asked()
+            fc = best["fc"]
+            holds = R.status(fc) == "pass"
+            change = R.plan(best["spec"], fc, estimate_solver_voxel_mm(best["spec"]), best["mesh"].bounds, keep, slim=slim, push=push, volume_mm3=best["volume"], blend_of_project=blend0, ease=ease, use=None if thrift else effort(spec0, usual=True), failed=thrown)
+            if holds and change is not None and not change["slimmer"] and R.factor(fc) >= use.grow_from:
+                change = None
+            if change is None and holds and not thrift:
+                thrift = True
+                continue
+            ask = ((fc.get("verdict") or {}).get("call") or {}).get("options") or {}
+            if change is None and holds and id(best["mesh"]) not in settled and (fine := R.finer_grid(fc, best["volume"])):
+                ask = {"h_mm": fine}                                                                 # it holds, but on a grid that hardly sees the thinnest parts: only the finer one may end the rounds
+            if change is None and ask and id(best["mesh"]) not in settled:                           # nothing is too thin, the check only cannot tell yet: ask it closer
+                settled.add(id(best["mesh"]))
+                _rounds_say(now=("Sprawdzam dokładniej", "Checking more closely"))
+                options.update({"buckling": "exact"} if ask.get("buckling") == "exact" else {"h_mm": float(ask["h_mm"])} if ask.get("h_mm") else {})
+                if not in_sight:                                                                     # the round before was dropped: its body is still on the screen, and that one would be computed and kept
+                    _rounds_restore(shot)
+                in_sight = False
+                closer = checked(**options)
+                stop_if_asked()
+                if closer["fc"].get("error"):
+                    why = ("Dokładniejsza kontrola się nie udała, więc zostaje poprzedni wynik.", "The closer check failed, so the previous result stays.")
+                    break
+                best = closer
+                shutil.rmtree(shot["folder"], ignore_errors=True)
+                shot, in_sight = _rounds_snapshot(), True
+                table.append({"round": n, "kept": True, "closer": True, "said": {"pl": "Ta sama bryła policzona dokładniej.", "en": "The same body computed more closely."}, **row(best)})
+                _rounds_say(rows=table)
+                continue
+            if change is None:
+                locked = bool(keep) and R.plan(best["spec"], fc, estimate_solver_voxel_mm(best["spec"]), best["mesh"].bounds) is not None
+                why = (("", "") if holds else
+                       ("Słabe miejsce ma wymiar podany przez Ciebie, więc go nie ruszam.", "The weak place has a size given by you, so it stays.") if locked else
+                       ("Zapas prętów i płyt już wystarcza. Reszty, o której mówi kontrola (np. wyboczenie, stanie na podłodze, zbyt rzadka siatka), rundy nie umieją poprawić.", "The rods and plates are strong enough now. What the check still says (buckling, standing on the floor, a grid that is too coarse) is beyond the rounds.") if R.factor(fc) >= 1.0 else
+                       ("Tego miejsca rundy nie umieją poprawić grubością prętów i płyt.", "The rounds cannot mend this place by the thickness of rods and plates."))
+                break
+            n += 1
+            told = R._change_words(change)
+            _rounds_say(now=(f"Runda {n}: {told[0]}", f"Round {n}: {told[1]}"), round=n)
+            in_sight = False
+            with _doing("form", f"Runda {n} z {req.max_rounds}: {told[0]}", f"Round {n} of {req.max_rounds}: {told[1]}"):
+                with STATE_LOCK:
+                    STATE["cached_fem"] = None                                                       # every body starts from the same point, whatever round came before
+                _run_stage1_layout(_settle_check(_apply_spec_patch_dict(best["spec"].model_dump(), change["patch"])), provider_label=STATE.get("last_provider"), force_reset=False)
+                stop_if_asked()
+                _run_stage2_fem()
+                stop_if_asked()
+                _run_stage3_mesh(check=False)
+            stop_if_asked()
+            new = checked(**options)
+            stop_if_asked()                                                                          # a check that was cut short is no result
+            closed = change["rounder"] and new["openings"] < best["openings"] and closed_opening(best["mesh"], new["mesh"], estimate_solver_voxel_mm(best["spec"]))      # the triangles only raise the question
+            broken = "pieces" if new["loose"] > best["loose"] else "hole" if new["holes"] > best["holes"] else "opening" if closed else ""
+            refused = R.refusal((best["fc"], best["volume"]), (new["fc"], new["volume"]), broken, use.grow_from)
+            stays = not refused
+            said = R.say(n, change, row(best), row(new), refused) if not new["fc"].get("error") else {"pl": f"Runda {n}: kontrola się nie udała, zostaje poprzednia bryła.", "en": f"Round {n}: the check failed, the previous body stays."}
+            table.append({"round": n, "kept": stays, **({"refused": refused} if refused else {}), "said": said, "thicker": change["thicker"], "slimmer": change["slimmer"], **({"doubts": sorted(R._doubts(new["fc"]))} if thin_sheets(new["spec"]) else {}), **row(new)})
+            _rounds_say(rows=table)
+            _record_activity(f"🔁 {said['pl']}", state="running", source="fem", message_en=f"🔁 {said['en']}")
+            if stays:
+                best, kept, misses, push, thrown = new, kept + 1, 0, 1.0, None
+                shutil.rmtree(shot["folder"], ignore_errors=True)
+                shot, in_sight = _rounds_snapshot(), True
+                continue
+            misses, thrown = misses + 1, None if new["fc"].get("error") or change["slimmer"] else new["fc"]       # a body that was slimmed is weak because of that
+            if thin_sheets(best["spec"]) and misses < 2:                                             # a building is sized as a whole: once more with a larger reserve
+                push = 1.8
+                continue
+            if holds and use.spare and misses < 4 and change["slimmer"]:
+                thrift, ease = True, ease * (0.5 if thrift else 1.0)
+                continue
+            if misses >= 2 or holds:
+                why = ("Dalsze rundy nic nie dają.", "Further rounds bring nothing.")
+                break
+            slim, push = False, 1.5                                                                  # once more: only thicken, and more boldly
+    except PipelineCancelledError:
+        stopped, why = True, ("Przerwano na Twoje życzenie.", "Stopped at your wish.")
+    except NoLook as exc:
+        why = (f"Nie udało się dobrać grubości: {exc.pl}", f"The thicknesses could not be chosen: {exc.en}")
+    else:
+        failed = False
+    finally:
+        if shown is not None:
+            if (failed and not kept) or best["volume"] >= shown[0]["volume"]:        # the way from the fuller body brought nothing lighter than the one on the screen
+                shutil.rmtree(shot["folder"], ignore_errors=True)
+                (best, shot), kept, in_sight = shown, 0, False
+            else:
+                shutil.rmtree(shown[1]["folder"], ignore_errors=True)
+        if not in_sight:
+            _rounds_restore(shot)
+        shutil.rmtree(shot["folder"], ignore_errors=True)
+        PIPELINE_CANCEL_EVENT.clear()
+    if kept and printed and not stopped:
+        _run_stage4_print_prep(split_for_bed=False)
+    last = row(best)
+    said = R.summary(table[0], last, best["fc"], kept, why)
+    with STATE_LOCK:
+        report = {"rounds": table, "said": said, "kept": kept, "stopped": stopped, "kept_as_given": sorted(keep)}
+        STATE["solver_meta"] = {**(STATE.get("solver_meta") or {}), "rounds": report}
+        STATE["state_version"] += 1
+    _record_activity(f"🔁 {said['pl']}", state="ready", source="fem", message_en=f"🔁 {said['en']}")
+    return report
+
+
+def _rounds_run(req: RoundsRequest, start: Dict[str, Any]) -> Dict[str, Any]:
+    with PIPELINE_LOCK:
+        try:
+            _same_project(start)
+            report = _rounds_locked(req)
+            _rounds_say(state="cancelled" if report["stopped"] else "done", result=report)
+            return report
+        except HTTPException as exc:
+            _rounds_say(state="error", error=exc.detail)
+            raise
+        except PipelineCancelledError:                               # before the first round: nothing has changed
+            _rounds_say(state="cancelled")
+            raise
+        except Exception as exc:
+            _rounds_say(state="error", error={"pl": f"Rundy się nie udały: {exc}", "en": f"The rounds failed: {exc}"})
+            raise
+
+
+@app.post("/api/rounds", tags=["Rurociąg 4-Etapowy"])
+def api_rounds(req: Optional[RoundsRequest] = None) -> Dict[str, Any]:
+    """Program sam poprawia najsłabsze miejsca: pogrubia je, odchudza części z dużym nadmiarem i liczy znowu (najwyżej `max_rounds` rund).
+
+    Siły, układy obciążeń i wymagany zapas zostają bez zmian; o wyniku mówi zwykła kontrola gotowej bryły. Zostaje najlepsza bryła, nigdy gorsza od początkowej.
+    Wymiary przekrojów podane przez człowieka i części z `keep` zostają. Przerwanie: POST /api/rounds/cancel (zostaje najlepsza dotąd bryła).
+    """
+    req, start = req or RoundsRequest(), _project_now()
+    with ROUNDS_LOCK:
+        if ROUNDS_NOW.get("state") == "running":
+            raise HTTPException(status_code=409, detail={"code": "busy", "pl": "Rundy już trwają.", "en": "The rounds are running already."})
+        ROUNDS_NOW.clear()
+        ROUNDS_CANCEL.clear()
+        ROUNDS_NOW.update(state="running", round=0, max_rounds=req.max_rounds, t0=time.monotonic(), rows=[], now=("Zaczynam od kontroli bryły", "Starting with the check of the body"))
+    if req.background:
+        ctx = contextvars.copy_context()
+
+        def work() -> None:
+            try:
+                _rounds_run(req, start)
+            except (HTTPException, PipelineCancelledError):
+                pass                                                 # told by the progress
+            except Exception:
+                logger.exception("Rounds failed")
+
+        threading.Thread(target=lambda: ctx.run(work), name="rounds", daemon=True).start()
+        return {"status": "started", "progress": "GET /api/rounds/progress"}
+    report = _rounds_run(req, start)
+    return {"status": "cancelled" if report["stopped"] else "ok", **report, "state": _state_response()}
+
+
+@app.get("/api/rounds/progress", tags=["Rurociąg 4-Etapowy"])
+def api_rounds_progress(wait_s: float = 0.0) -> Dict[str, Any]:
+    """Która runda trwa i co dały poprzednie. state: idle | running | done | cancelled | error. `wait_s` (do 25): czekaj na koniec."""
+    end = time.monotonic() + max(0.0, min(25.0, wait_s))
+    while True:
+        with ROUNDS_LOCK:
+            c = dict(ROUNDS_NOW)
+        if c.get("state") != "running" or time.monotonic() >= end:
+            break
+        time.sleep(0.25)
+    out = {k: c[k] for k in ("state", "round", "max_rounds", "error") if k in c}
+    if c.get("state") == "running":
+        out.update(pl=c["now"][0], en=c["now"][1], elapsed_s=round(time.monotonic() - c["t0"], 1), rounds=list(c.get("rows") or []))
+    return {**out, **(c.get("result") or {})}
+
+
+@app.post("/api/rounds/cancel", tags=["Rurociąg 4-Etapowy"])
+def api_rounds_cancel() -> Dict[str, Any]:
+    """Przerywa rundy. Zostaje najlepsza dotąd bryła z wynikiem jej kontroli."""
+    with ROUNDS_LOCK:
+        if ROUNDS_NOW.get("state") != "running":
+            return {"status": "not_running"}
+    ROUNDS_CANCEL.set()
+    PIPELINE_CANCEL_EVENT.set()
+    return {"status": "cancel_requested"}
+
+
+@app.get("/api/check/progress", tags=["Rurociąg 4-Etapowy"])
+def api_check_progress(wait_s: float = 0.0, id: int = 0) -> Dict[str, Any]:
+    """Co robi teraz kontrola gotowej bryły. `partial`: naprężenia i ugięcia, gdy wyboczenie albo drgania jeszcze się liczą.
+
+    state: idle | waiting | running | done | error | cancelled | gone (kontroli o tym numerze już nie pamiętam). `wait_s` (do 25): czekaj na koniec.
+    `id`: numer kontroli z odpowiedzi, która ją zaczęła; bez niego: ostatnia. Przerwanie: POST /api/check/cancel?id=…; gotowe naprężenia zostają.
+    """
+    end = time.monotonic() + max(0.0, min(25.0, wait_s))
+    while True:
+        with CHECK_LOCK:
+            c = dict(CHECK_PROGRESS if not id or CHECK_PROGRESS.get("id") == id else CHECK_ENDED.get(id) or {"state": "gone", "id": id})
+            steps = [dict(q) for q in c.get("steps") or []]
+        if c.get("state") not in ("running", "waiting") or time.monotonic() >= end:
+            break
+        time.sleep(0.25)
+    now = time.monotonic()
+    out: Dict[str, Any] = {"state": c.get("state", "idle"), "id": c.get("id", 0)}
+    if out["state"] in ("idle", "gone"):
+        return out
+    out.update(project=c.get("project"), body=c.get("body"), pl=c.get("pl"), en=c.get("en"), elapsed_s=round(float(c.get("ended") or now) - c["t0"], 1), silent_s=round(now - c["said"], 1) if out["state"] in ("running", "waiting") else 0.0, steps=steps)
+    part = c.get("partial")
+    if isinstance(part, dict):
+        out.update(partial=_brief_check(part), pending=part.get("pending") or [], colours=c.get("colours") is not None)
+    if out["state"] in ("running", "waiting"):
+        out["cancel"] = f"POST /api/check/cancel?id={out['id']}"
+    elif c.get("result") is not None:
+        out["final_check"] = _brief_check(c["result"])
+    return out
+
+
+@app.post("/api/check/cancel", tags=["Rurociąg 4-Etapowy"])
+def api_check_cancel(id: int = 0, abandon: bool = False) -> Dict[str, Any]:
+    """Przerywa tylko kontrolę o tym numerze (bez numeru: bieżącą). Innych obliczeń nie rusza; gotowe naprężenia zostają.
+
+    `abandon`: bryła zaraz się zmieni, więc nie kończ nawet oceny tego, co policzone; kontrola nie zostawia wtedy żadnego wyniku.
+    """
+    with CHECK_LOCK:
+        now = CHECK_PROGRESS.get("id"), CHECK_PROGRESS.get("state")
+        number = id or now[0]
+        if number is not None and (now == (number, "waiting") or CHECK_ENDED.get(number, {}).get("state") == "waiting"):
+            CHECK_DROPPED.add(number)
+            return {"status": "cancel_requested", "id": number}
+        if now != (number, "running"):
+            return {"status": "not_running", "id": number}
+        PIPELINE_CANCEL_EVENT.abandoned = abandon                    # type: ignore[attr-defined]
+        PIPELINE_CANCEL_EVENT.set()
+    STATE["check_dropped_at"] = time.monotonic()
+    pl, en = "Przerywam. Kończę ocenę tego, co już policzone…", "Stopping. Finishing the judgement of what is already computed…"
+    _check_say(pl, en)
+    _record_activity(f"🧪 {pl}", state="running", source="fem", message_en=f"🧪 {en}")
+    return {"status": "cancel_requested", "id": number}
+
+
+@app.post("/api/body/import", tags=["Rurociąg 4-Etapowy"])
+def api_body_import(
+    request: str = Form(..., description="JSON BodySetup: units, material, supports, loads, surface_loads, load_cases, repair ... (schemat: GET /api/body/schema)"),
+    file: Optional[UploadFile] = File(default=None, description="STL, OBJ, GLB albo 3MF"),
+    path: str = Form(default="", description="Zamiast pliku: ścieżka w folderze roboczym programu albo w BIOTOPO_FILE_ROOTS"),
+    parts: Optional[UploadFile] = File(default=None, description="Opcjonalnie: te same elementy osobno (te same jednostki i osie), tylko do widoku rozstrzelonego"),
+    check: str = Form(default="{}", description="JSON FinalCheckRequest (h_mm, modal, e_mode, buckling_modes ...) albo 'off'"),
+) -> Dict[str, Any]:
+    """Bryła zbudowana poza programem: odczyt, kontrola szczelności, jednostek i liczby kawałków, a potem ta sama kontrola gotowej bryły.
+
+    Bryła nie jest zmieniana. Naprawy (`repair`) dzieją się tylko na polecenie i każda jest opisana w `body.operations`.
+    """
+    from biotopo.engine.body_setup import BodySetup
+    from biotopo.engine.external_body import MAX_BYTES, BodyError, file_roots, resolve_allowed
+
+    try:
+        setup = BodySetup.model_validate_json(request)
+        want = None if check.strip().lower() in ("off", "false", "none") else FinalCheckRequest.model_validate_json(check or "{}")
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=[{"field": ".".join(map(str, e["loc"])), "problem": e["msg"]} for e in exc.errors(include_url=False)]) from exc
+    try:
+        if (file is None) == (not path.strip()):
+            raise BodyError("Podaj dokładnie jedno: plik albo path.", "Give exactly one: a file or a path.")
+        if file is not None:
+            name, data = file.filename or "body", file.file.read(MAX_BYTES + 1)
+        else:
+            if is_public_demo_enabled():
+                raise BodyError("Ścieżki na serwerze są wyłączone w publicznym demo.", "Server paths are disabled in the public demo.")
+            src = resolve_allowed(path.strip(), file_roots(WORKSPACE_DIR / "workspace"))
+            if src.stat().st_size > MAX_BYTES:
+                raise BodyError("Plik jest za duży (limit 150 MB).", "The file is too large (150 MB limit).")
+            name, data = src.name, src.read_bytes()
+        more = None if parts is None else (parts.filename or "parts", parts.file.read(MAX_BYTES + 1))
+    except BodyError as exc:
+        raise HTTPException(status_code=422, detail={"pl": exc.pl, "en": exc.en}) from exc
+    return _import_body(name, data, setup, want, more)
+
+
+def _import_body(name: str, data: bytes, setup: Any, want: Optional["FinalCheckRequest"], parts: Optional[Tuple[str, bytes]] = None, story: Optional[Tuple[str, str]] = None,
+                 sketch: Optional[Tuple[str, int]] = None) -> Dict[str, Any]:
+    """Body from bytes into the window, and its check. `story`: what to write in the activity log instead of 'imported a body'."""
+    from biotopo.engine.body_setup import build_spec
+    from biotopo.engine.external_body import BodyError, load_body, save_body
+
+    asked = time.monotonic()
+    try:
+        mesh, info = load_body(data, name, setup.units, setup.scale, setup.up_axis, setup.repair, setup.expected_size)
+        spec = build_spec(setup, info)
+        if sketch is not None:
+            spec.external_body.sketch_id, spec.external_body.sketch_variant = sketch
+        parts_mesh = None
+        if parts is not None:
+            parts_mesh, parts_info = load_body(parts[1], parts[0], setup.units, setup.scale, setup.up_axis)
+            off = np.abs(np.asarray(parts_info["bounds_mm"], dtype=float) - np.asarray(info["bounds_mm"], dtype=float)).reshape(2, 3).max(0)
+            size = np.asarray(info["size_mm"], dtype=float)          # each axis on its own: 3% of the length would hide a shift larger than the thickness
+            if (off > 0.03 * size + 0.1).any():
+                raise BodyError("Elementy z drugiego pliku nie leżą w tym samym miejscu co bryła. Zapisz oba pliki w jednym układzie współrzędnych.",
+                                "The elements in the second file do not lie where the body is. Save both files in one coordinate system.")
+            spec.external_body.parts_id = parts_info["body_id"]
+            vol, whole = float(parts_info["volume_mm3"]), float(info["volume_mm3"])
+            if abs(vol - whole) > 0.25 * whole:
+                spec.external_body.notices.append({"code": "elements_differ", "level": "warning",
+                                                   "pl": f"Elementy z drugiego pliku mają razem {pl_num(f'{100.0 * vol / whole:.0f}')}% objętości bryły. Kolory naprężeń na elementach pokazują miejsce w bryle, a nie wytrzymałość elementu.",
+                                                   "en": f"The elements in the second file have {100.0 * vol / whole:.0f}% of the volume of the body. Stress colours on them show the place in the body, not the strength of the element."})
+    except BodyError as exc:
+        raise HTTPException(status_code=422, detail={"pl": exc.pl, "en": exc.en}) from exc
+    except MemoryError as exc:
+        raise HTTPException(status_code=413, detail={"pl": "Za mało pamięci na tę siatkę. Uprość ją.", "en": "Not enough memory for this mesh. Simplify it."}) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=[{"field": ".".join(map(str, e["loc"])), "problem": e["msg"]} for e in exc.errors(include_url=False)]) from exc
+    with PIPELINE_LOCK, _former_body_back():
+        _stop_if_dropped(asked)
+        save_body(mesh, _bodies_dir())
+        record = spec.external_body.model_dump(include=set(_BODY_FACTS))
+        record["notices"] = [n for n in record["notices"] if n["code"] != "elements_differ"]
+        (_bodies_dir() / f"{info['body_id']}.info.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        if parts_mesh is not None:
+            save_body(parts_mesh, _bodies_dir())
+        _prune_bodies(keep=info["body_id"])
+        parts_mesh = data = None                                     # hundreds of megabytes that the check can use
+        mesh._cache.clear()
+        with STATE_LOCK:
+            _forget_versions()
+            STATE["active_project_id"] = STATE["active_project_name"] = None
+        _run_stage1_layout(spec, provider_label=setup.made_by or "agent", force_reset=True)
+        _show_external_body(spec, mesh, auto_check=False)
+        if story is not None:
+            _record_activity(story[0], state="ready", source="ui", message_en=story[1])
+        who = ("bryłę od agenta", "a body from an agent") if spec.external_body.origin == "agent" else ("bryłę z pliku", "a body from a file")
+        if story is None:
+            _record_activity(f"📥 Wczytano {who[0]}: {info['file_name']} ({info['faces']} trójkątów, {info['pieces']} kaw.)", state="ready", source="ui",
+                             message_en=f"📥 Imported {who[1]}: {info['file_name']} ({info['faces']} triangles, {info['pieces']} pcs)")
+        fc = started = None
+        if want is not None and info["checkable"] and (want.background or want.estimate_only):
+            started = api_final_check(want)
+            if "final_check" in started:
+                started, fc = None, started["final_check"]
+        elif want is not None and want.estimate_only:
+            fc = None
+        elif want is not None:
+            fc = api_final_check(want)["final_check"]
+        elif info["problems"]:
+            fc = _run_final_check_locked(spec, mesh)
+        state = _state_response()
+    if started is not None:
+        return {"status": "ok", "check_status": "estimated" if started["status"] == "estimate" else "running", "body": info, "final_check": None, "verdict": None, "estimate": started["estimate"], "check_id": started.get("id"),
+                "progress": "GET /api/check/progress", "body_source": state["body_source"], "notices": state["notices"], "state": state}
+    done = "not_requested" if want is None else ("failed" if not fc or fc.get("error") else "completed")
+    return {"status": "ok" if info["checkable"] else "not_checkable", "check_status": done, "body": info, "final_check": fc, "verdict": (fc or {}).get("verdict"),
+            "body_source": state["body_source"], "notices": state["notices"], "state": state}
+
+
+# ------------------------------------------------------------------------------------------- force sketch: from forces to a form
+SKETCH_LOCK = threading.Lock()
+_SKETCH_NAME = re.compile(r"[0-9a-f]{12}")
+
+
+def _sketch_dir(ident: str) -> Path:
+    folder = WORKSPACE_DIR / "workspace" / "sketches" / ident
+    if not _SKETCH_NAME.fullmatch(ident) or not (folder / "sketch.json").is_file():
+        raise HTTPException(status_code=404, detail={"pl": "Nie ma takiego szkicu. Zrób nowy: POST /api/sketch.", "en": "There is no such sketch. Make a new one: POST /api/sketch."})
+    return folder
+
+
+def _sketches_in_use() -> set:
+    """Sketches that the project in the window or a saved project still needs for its next step."""
+    with STATE_LOCK:
+        body = STATE["current_spec"].external_body
+    used = {body.sketch_id} if body is not None else set()
+    for f in PROJECTS_DIR.glob("*.biotop.json"):
+        try:
+            used |= set(re.findall(r'"sketch_id"\s*:\s*"([0-9a-f]{12})"', f.read_text(encoding="utf-8")))
+        except (OSError, UnicodeDecodeError):
+            continue
+    return used
+
+
+def _sketch_on_screen(spec: BionicSpec) -> Optional[Dict[str, Any]]:
+    """{id, variant} when the body in the window is a force sketch; id is None when its files are gone. Projects from before the number was kept are found by their name."""
+    body = spec.external_body
+    if body is None or not re.fullmatch(r"szkic-[a-z]+\.stl", body.file_name or ""):
+        return None
+    root = WORKSPACE_DIR / "workspace" / "sketches"
+    if body.sketch_id:
+        return {"id": body.sketch_id if (root / body.sketch_id / "sketch.json").is_file() else None, "variant": body.sketch_variant or 1}
+    principle, found = body.file_name[6:-4], []
+    for f in root.glob("*/sketch.json"):
+        try:
+            for i, v in enumerate(json.loads(f.read_text(encoding="utf-8"))["variants"], 1):
+                if v["principle"] == principle and v["check_setup"].get("name") == spec.project_name:
+                    found.append((f.stat().st_mtime, f.parent.name, i))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    if not found:
+        return {"id": None, "variant": 1}
+    _at, ident, variant = max(found)
+    return {"id": ident, "variant": variant}
+
+
+def _look_at_corner(folder: Path, task: Dict[str, Any], v: Dict[str, Any]) -> None:
+    from biotopo.engine.force_layout import SUPPORT
+    from biotopo.engine.force_sketch import UNITS_MM, SketchTask, corner_notice, seat_corner
+
+    v["corner"] = None
+    try:
+        lay = json.loads((folder / Path(v["files"]["project"]).name.replace(".project.json", ".layout.json")).read_text(encoding="utf-8"))
+        feet = np.array([x for x, kind in zip(lay["X"], lay["kind"]) if kind == SUPPORT], float).reshape(-1, 3)
+        if len(feet) and all(s for s, kind in zip(lay["stands"], lay["kind"]) if kind == SUPPORT):
+            given = SketchTask.model_validate(task)
+            v["corner"] = seat_corner(given, UNITS_MM[given.units], feet, np.array([*feet[:, :2].mean(0), 0.0]), float(v["mass_kg"]) * 9.81)
+            if v["corner"] is not None and v["corner"] < 1.0:
+                v["notices"] = [*v.get("notices", []), corner_notice(len(feet))]
+    except (OSError, ValueError, KeyError) as exc:
+        logger.info("The corner of the seat was not looked at: %s", type(exc).__name__)
+
+
+def _sketch_brief(sketch: Dict[str, Any], variant: int, folder: Path) -> str:
+    """The sketch in words and numbers for the AI that draws a form on it: what has to stay where it is, and the ways of the forces as a skeleton, not as a finished shape."""
+    v = sketch["variants"][variant - 1]
+    raw, setup = json.loads((folder / Path(v["files"]["project"]).name).read_text(encoding="utf-8")), v["check_setup"]
+    mid = np.asarray(raw["bounding_box_center_mm"], float)
+
+    def at(p: Any) -> str:
+        return "(" + ", ".join(f"{q:.0f}" for q in np.asarray(p, float) - mid) + ")"
+
+    def box(b: Any) -> str:
+        return " × ".join(f"{'xyz'[c]} {b[c][0] - mid[c]:.0f}…{b[c][1] - mid[c]:.0f}" for c in range(3))
+
+    lines = [f"SZKIC Z SIŁ, na którym masz narysować formę: „{v['name']['pl']}” ({v['idea']['pl']}).",
+             "Podpory, powierzchnie użytkowe, siły i miejsca wolne zostają dokładnie tam, gdzie są niżej. Drogi sił to szkielet: pokazują, którędy ciężar idzie do ziemi. Narysuj na nich własną, skończoną formę z jednym zamysłem; nie kopiuj szkicu pręt po pręcie, ramiona wolno łączyć, wyginać i rozgałęziać.",
+             f"Milimetry, środek układu w środku pudełka, pudełko {' × '.join(f'{q:.0f}' for q in raw['bounding_box_mm'])}."]
+    lines += [f"- podpora „{s['name']}” ({'tylko stoi' if s.get('kind') == 'stands' else 'przykręcona'}): {box(s['box'])}" for s in setup.get("supports", [])]
+    lines += [f"- powierzchnia „{s['name']}”: x {s['x'][0] - mid[0]:.0f}…{s['x'][1] - mid[0]:.0f}, y {s['y'][0] - mid[1]:.0f}…{s['y'][1] - mid[1]:.0f}, góra na z {s['z'][1] - mid[2]:.0f}, razem {s['total_n']:.0f} N" for s in setup.get("surface_loads", [])]
+    lines += [f"- siła „{q['name']}” w {at(q['center'])}: [{', '.join(f'{c:.0f}' for c in q['force_n'])}] N" for q in setup.get("loads", [])]
+    lines += [f"- wolne miejsce „{z['name']}”: środek {at(z['center'])}, wymiary {2 * z['radius']:.0f} × {2 * (z.get('hole_radius') or z['radius']):.0f} × {z['height']:.0f}" for z in raw.get("zones", []) if z["role"] == "keep_out" and z.get("shape") == "box"]
+    for s in raw.get("strokes", [])[:60]:
+        if s.get("points"):
+            p = s["points"]
+            lines.append(f"- droga sił {s['name']}: " + " → ".join(at(p[i]) for i in sorted({0, len(p) // 2, len(p) - 1})) + f", promień {s['radius_start']:.0f}…{s['radius_end']:.0f}")
+    if any(n.get("code") == "tips_from_corner" for n in v.get("notices", [])):
+        lines.append("Ten szkic przewraca się, gdy ktoś usiądzie na rogu siedziska: rozstaw nogi szerzej, tak żeby obrys stóp obejmował całe siedzisko.")
+    return "\n\n" + "\n".join(lines) + "\n"
+
+
+def _make_sketch(task: Any, quick: bool = False, edited: Optional[Tuple[Dict[str, Any], List[Any], Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """Sketch saved in the workspace; `quick`: one variant, only for comparing; `edited`: layout, corrections and what to note about their origin."""
+    from biotopo.engine.force_sketch import SketchError, make_sketch
+
+    ident = uuid.uuid4().hex[:12]
+    root = WORKSPACE_DIR / "workspace" / "sketches"
+    folder = root / ident
+
+    def tell(pl: str, en: str) -> None:
+        _record_activity(f"🌱 „{task.name}”: {pl}", state="running", source="fem", message_en=f"🌱 “{task.name}”: {en}")
+
+    with SKETCH_LOCK:
+        SKETCH_CANCEL_EVENT.clear()                                  # only one sketch at a time: what is set now belongs to an earlier one
+        try:
+            with cancel_scope(SKETCH_CANCEL_EVENT), progress_scope(tell):
+                if edited is None:
+                    out = make_sketch(task, folder)
+                else:
+                    from biotopo.engine.force_edit import edit_sketch
+
+                    out = {**edit_sketch(task, edited[0], edited[1], folder), **edited[2]}
+        except SketchError as exc:
+            _record_activity(f"🌱 „{task.name}”: {exc.pl}", state="error", source="fem", message_en=f"🌱 “{task.name}”: {exc.en}")
+            raise HTTPException(status_code=422, detail={"pl": exc.pl, "en": exc.en}) from exc
+        except ComputationCancelled as exc:
+            shutil.rmtree(folder, ignore_errors=True)
+            _record_activity("⛔ Szkic przerwany", state="cancelled", source="fem", message_en="⛔ Sketch cancelled")
+            raise PipelineCancelledError(str(exc)) from exc
+    out.pop("_made", None)
+    out["id"] = ident
+    out["picture_url"] = f"/api/sketch/{ident}/szkic.png"
+    out["picture_path"] = out.pop("picture")
+    for v in out["variants"]:
+        v["urls"] = {k: f"/api/sketch/{ident}/{Path(p).name}" for k, p in v["files"].items()}
+    (folder / "sketch.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    old = sorted((q for q in root.iterdir() if q.is_dir() and _SKETCH_NAME.fullmatch(q.name)), key=lambda q: q.stat().st_mtime)
+    if len(old) > 24:
+        needed = _sketches_in_use()
+        for q in old[:-24]:
+            if q.name not in needed:
+                shutil.rmtree(q, ignore_errors=True)
+    if not quick:
+        names = ", ".join(v["name"]["pl"] for v in out["variants"])
+        _record_activity(f"🌱 Szkic z sił „{task.name}”: {names} ({pl_num(str(out['time_s']))} s)", state="ready", source="fem",
+                         message_en=f"🌱 Force sketch “{task.name}”: {', '.join(v['name']['en'] for v in out['variants'])} ({out['time_s']} s)")
+    return out
+
+
+class SketchRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    task: Dict[str, Any] = Field(description="What has to be held: supports, surfaces, loads, keep_out ... (schema: GET /api/sketch/schema)")
+    show: int = Field(default=1, ge=0, le=4, description="Variant to show in the window as a working body right away; 0 = none")
+
+
+@app.get("/api/sketch/schema", tags=["Szkic z sił"])
+def api_sketch_schema() -> Dict[str, Any]:
+    """Schemat zadania dla `POST /api/sketch` i przykład najprostszego wejścia."""
+    from biotopo.engine.force_sketch import EXAMPLE, SketchTask
+
+    return {"schema": SketchTask.model_json_schema(), "example": EXAMPLE}
+
+
+@app.post("/api/sketch", tags=["Szkic z sił"])
+def api_sketch(req: SketchRequest) -> Dict[str, Any]:
+    """Podgląd dróg sił: którędy siły płyną od obciążeń do podpór, jako pręty i płaskie płyty. Trwa kilkanaście sekund. Projekt formy robi AI albo użytkownik w generatorze.
+
+    To szkic: równowaga, zginanie ramy i wzór Eulera dla pojedynczych prętów. Bez werdyktu o wytrzymałości.
+    """
+    from biotopo.engine.force_sketch import SketchTask
+
+    try:
+        task = SketchTask.model_validate(req.task)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=[{"field": ".".join(map(str, e["loc"])), "problem": e["msg"]} for e in exc.errors(include_url=False)]) from exc
+    began = time.monotonic()
+    out = _make_sketch(task)
+    _stop_if_dropped(began)
+    if req.show:
+        out["shown"] = _show_sketch(out["id"], min(req.show, len(out["variants"])), None)["shown"]
+    return out
+
+
+class SketchFromText(BaseModel):
+    model_config = {"extra": "forbid"}
+    prompt: str = Field(min_length=3, max_length=8000)
+    provider: str = "claude_cli"
+    model_name: Optional[str] = None
+
+
+@app.post("/api/sketch/from_text", tags=["Szkic z sił"])
+def api_sketch_from_text(req: SketchFromText) -> Dict[str, Any]:
+    """Zdanie zamiast liczb: wybrany model wypisuje siły i miejsca, a kształt liczy program. Zwraca to samo co `POST /api/sketch`, razem z odczytanym zadaniem."""
+    began = time.monotonic()
+    try:
+        task = ai_router.force_task(req.prompt, ai_router._normalize_provider(req.provider), req.model_name)
+    except ValidationError as exc:
+        first = exc.errors(include_url=False)[0]
+        raise HTTPException(status_code=422, detail={"pl": f"Model źle opisał zadanie ({first['msg']}). Spróbuj jeszcze raz albo dopisz wymiary.", "en": f"The model described the task wrongly ({first['msg']}). Try again or add dimensions."}) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail={"pl": f"Model nie odpowiedział: {exc}", "en": f"The model did not answer: {exc}"}) from exc
+    _unless_dropped(began)
+    if task is None:
+        raise HTTPException(status_code=422, detail={"pl": "W tym poleceniu nie ma sił ani powierzchni do utrzymania. Użyj zwykłego „Stwórz z AI”.", "en": "This request names no forces or surfaces to hold. Use the ordinary “Create with AI”."})
+    out = _make_sketch(task)
+    _stop_if_dropped(began)
+    out["words"] = req.prompt.strip()                                # what the form that comes next is to be, in the words of the user
+    (_sketch_dir(out["id"]) / "sketch.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    out["shown"] = _show_sketch(out["id"], 1, None)["shown"]
+    return out
+
+
+def _fine_sketch(folder: Path, sketch: Dict[str, Any], v: Dict[str, Any]) -> Optional[Path]:
+    """Body on a fine grid, made once; None for sketches of an older version."""
+    from biotopo.engine.force_edit import fine_body
+    from biotopo.engine.force_sketch import SketchError, SketchTask
+
+    stem = Path(v["files"]["project"]).name.replace(".project.json", "")
+    layout, path = folder / f"{stem}.layout.json", folder / f"{stem}.fine.stl"
+    if path.is_file():
+        return path
+    if not layout.is_file():
+        return None
+    _record_activity(f"🌱 „{v['name']['pl']}”: gładka bryła na gęstej siatce…", state="running", source="fem", message_en=f"🌱 “{v['name']['en']}”: smooth body on a fine grid…")
+    with SKETCH_LOCK:
+        SKETCH_CANCEL_EVENT.clear()
+        try:
+            with cancel_scope(SKETCH_CANCEL_EVENT):
+                fine_body(SketchTask.model_validate(sketch["task"]), json.loads(layout.read_text(encoding="utf-8")), path)
+        except (SketchError, MemoryError) as exc:
+            logger.warning("Fine body of the sketch was not made: %s", exc)
+            return None
+        except ComputationCancelled as exc:
+            raise PipelineCancelledError(str(exc)) from exc
+    return path
+
+
+def _show_sketch(ident: str, variant: int, want: Optional["FinalCheckRequest"]) -> Dict[str, Any]:
+    from biotopo.engine.body_setup import BodySetup
+
+    folder = _sketch_dir(ident)
+    sketch = json.loads((folder / "sketch.json").read_text(encoding="utf-8"))
+    if not 1 <= variant <= len(sketch["variants"]):
+        raise HTTPException(status_code=422, detail={"pl": f"Szkic ma warianty 1–{len(sketch['variants'])}.", "en": f"The sketch has variants 1–{len(sketch['variants'])}."})
+    v = sketch["variants"][variant - 1]
+    setup = BodySetup.model_validate({**v["check_setup"], "story": {"principle": v["idea"]["pl"], "load_path": v["line"]["pl"], "strategy": sketch["says"]["pl"]}})
+    fine = _fine_sketch(folder, sketch, v) if want is not None and not want.estimate_only else None                 # what goes to the check is what is handed over
+    body_file = fine or folder / Path(v["files"]["body"]).name
+    data = body_file.read_bytes()
+    res = _import_body(f"szkic-{v['principle']}.stl", data, setup, want,
+                       story=(f"🌱 W oknie jest szkic „{v['name']['pl']}”: bryła robocza bez werdyktu", f"🌱 The window shows the sketch “{v['name']['en']}”: a working body without a verdict"),
+                       sketch=(ident, variant))
+    with STATE_LOCK:
+        STATE["shown_sketch"] = {"id": ident, "variant": variant, "body_id": res["body"]["body_id"], "task": sketch["task"]}
+    more = {"check_leaves_out": sketch["check_leaves_out"]} if sketch.get("check_leaves_out") else {}          # sketches saved before the check knew these loads
+    return {"shown": {"variant": variant, "name": v["name"], "body": str(body_file), "body_url": f"/api/sketch/{ident}/{body_file.name}", "fine": fine is not None, **more}, "body": res}
+
+
+class SketchUse(BaseModel):
+    model_config = {"extra": "forbid"}
+    variant: int = Field(default=1, ge=1, le=4)
+    how: Literal["body", "grow"] = Field(default="grow", description="'body' = the finished body of the sketch on a fine grid, with its check; 'grow' = the generator dresses the skeleton (stages 1-3)")
+    check: Optional[FinalCheckRequest] = None
+    changes: Dict[str, Any] = Field(default_factory=dict, description="Changes of the project before growing, deep merge into BionicSpec")
+
+
+@app.post("/api/sketch/{ident}/use", tags=["Szkic z sił"])
+def api_sketch_use(ident: str, req: SketchUse) -> Dict[str, Any]:
+    """Wariant szkicu na życzenie użytkownika: bryła robocza z kontrolą (`body`) albo rozwinięta generatorem (`grow`)."""
+    if req.how == "body":
+        out = _show_sketch(ident, req.variant, req.check or FinalCheckRequest())
+        return {**out["body"], "shown": out["shown"]}
+    folder = _sketch_dir(ident)
+    sketch = json.loads((folder / "sketch.json").read_text(encoding="utf-8"))
+    if req.variant > len(sketch["variants"]):
+        raise HTTPException(status_code=422, detail={"pl": f"Szkic ma warianty 1–{len(sketch['variants'])}.", "en": f"The sketch has variants 1–{len(sketch['variants'])}."})
+    raw = json.loads((folder / Path(sketch["variants"][req.variant - 1]["files"]["project"]).name).read_text(encoding="utf-8"))
+    try:
+        spec = BionicSpec.model_validate(_deep_merge_dict(raw, req.changes) if req.changes else raw)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=[{"field": ".".join(map(str, e["loc"])), "problem": e["msg"]} for e in exc.errors(include_url=False)]) from exc
+    return api_pipeline_run(PipelineRunRequest(spec=spec, stop_at_stage=3, strict=False, provider_label="Szkic z sił"))
+
+
+class SketchEditRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    variant: int = Field(default=1, ge=1, le=4)
+    edits: List[Dict[str, Any]] = Field(min_length=1, max_length=200, description="Corrections, one after another; limb numbers from the picture")
+    show: bool = Field(default=True, description="Show the corrected body in the window")
+
+
+@app.post("/api/sketch/{ident}/edit", tags=["Szkic z sił"])
+def api_sketch_edit(ident: str, req: SketchEditRequest) -> Dict[str, Any]:
+    """Celowana poprawka szkicu: usuń, pogrub, wyprostuj albo przesuń ramię, dodaj ramię, poręcz lub uchwyt. Siły liczą się od nowa, wynik to nowy szkic z jednym wariantem.
+
+    `edits`: [{op: remove, limbs}, {op: thickness, limbs, times}, {op: straight, limbs}, {op: move, limb, point: from|middle|to, by | to}, {op: add, points}, {op: extra, points, diameter, name}].
+    """
+    from biotopo.engine.force_edit import SketchEdit
+    from biotopo.engine.force_sketch import SketchTask
+
+    folder = _sketch_dir(ident)
+    sketch = json.loads((folder / "sketch.json").read_text(encoding="utf-8"))
+    if req.variant > len(sketch["variants"]):
+        raise HTTPException(status_code=422, detail={"pl": f"Szkic ma warianty 1–{len(sketch['variants'])}.", "en": f"The sketch has variants 1–{len(sketch['variants'])}."})
+    layout = folder / Path(sketch["variants"][req.variant - 1]["files"]["project"]).name.replace(".project.json", ".layout.json")
+    if not layout.is_file():
+        raise HTTPException(status_code=409, detail={"pl": "Ten szkic zrobiła starsza wersja i nie da się go poprawiać. Zrób go jeszcze raz.", "en": "This sketch was made by an older version and cannot be corrected. Make it again."})
+    try:
+        edits = [SketchEdit.model_validate(e) for e in req.edits]
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=[{"field": ".".join(map(str, e["loc"])), "problem": e["msg"]} for e in exc.errors(include_url=False)]) from exc
+    origin = {"edited_from": {"id": ident, "variant": req.variant}, "edits": [e.model_dump(mode="json", exclude_defaults=True) for e in edits]}
+    out = _make_sketch(SketchTask.model_validate(sketch["task"]), edited=(json.loads(layout.read_text(encoding="utf-8")), edits, origin))
+    if req.show:
+        out["shown"] = _show_sketch(out["id"], 1, None)["shown"]
+    return out
+
+
+@app.post("/api/sketch/beside", tags=["Szkic z sił"])
+def api_sketch_beside() -> Dict[str, Any]:
+    """Szkic z sił dla tych samych podpór i obciążeń co bryła w oknie, i różnice. Dla brył zrobionych bez szkicu."""
+    from biotopo.engine.force_sketch import SketchTask, differences, task_from_spec
+
+    with STATE_LOCK:
+        spec, mesh = STATE["current_spec"].model_copy(deep=True), STATE.get("latest_mesh")
+        known = STATE.get("shown_sketch")
+        fc = (STATE.get("solver_meta") or {}).get("final_check")
+    if mesh is None or spec.external_body is None:
+        raise HTTPException(status_code=409, detail={"pl": "W oknie nie ma bryły z zewnątrz.", "en": "The window holds no body from outside."})
+    if isinstance(known, dict) and known.get("body_id") == spec.external_body.body_id:
+        return {"status": "is_a_sketch", "sketch_id": known["id"], "variant": known["variant"]}
+    try:
+        raw = task_from_spec(spec, mesh)
+        if raw is None:
+            return {"status": "not_possible", "pl": "Z tych podpór i obciążeń nie da się ułożyć zadania dla szkicu.", "en": "No sketch task can be made from these supports and loads."}
+        out = _make_sketch(SketchTask.model_validate({**raw, "variants": 2}), quick=True)
+    except HTTPException as exc:
+        return {"status": "not_possible", **(exc.detail if isinstance(exc.detail, dict) else {"pl": str(exc.detail), "en": str(exc.detail)})}
+    except ValidationError as exc:
+        return {"status": "not_possible", "pl": f"Szkic odrzucił to zadanie: {exc.errors(include_url=False)[0]['msg']}", "en": f"The sketch refused this task: {exc.errors(include_url=False)[0]['msg']}"}
+    return {"status": "ok", "sketch_id": out["id"], "picture_url": out["picture_url"], "picture_path": out["picture_path"], "variants": [{k: v[k] for k in ("name", "idea", "line", "mass_kg", "volume_mm3")} for v in out["variants"]],
+            **differences(mesh, spec, out, fc)}
+
+
+@app.get("/api/sketch/{ident}", tags=["Szkic z sił"])
+def api_sketch_get(ident: str) -> Dict[str, Any]:
+    folder = _sketch_dir(ident)
+    sketch = json.loads((folder / "sketch.json").read_text(encoding="utf-8"))
+    for v in sketch["variants"]:
+        if "corner" not in v:                                        # made before the program looked at a person on the corner of a seat
+            _look_at_corner(folder, sketch["task"], v)
+    return sketch
+
+
+@app.get("/api/sketch/{ident}/{name}", tags=["Szkic z sił"])
+def api_sketch_file(ident: str, name: str) -> FileResponse:
+    """Obraz (`szkic.png`), bryła (`1-tree.stl`), projekt albo opis kontroli wariantu."""
+    path = _sketch_dir(ident) / Path(name).name
+    if path.suffix not in (".png", ".stl", ".json") or not path.is_file():
+        raise HTTPException(status_code=404, detail={"pl": "Nie ma takiego pliku.", "en": "There is no such file."})
+    return FileResponse(path)
+
+
+class SplitCheckStep(BaseModel):
+    model_config = {"extra": "forbid"}
+    part: Optional[Union[int, str]] = None
+    parts: Optional[List[Union[int, str]]] = None
+    onto: Optional[List[Union[int, str]]] = Field(default=None, description="Do czego dokładamy; bez tego: do wszystkiego, co już stoi")
+    direction: Tuple[float, float, float] = Field(description="Kierunek ostatniego, prostego ruchu części, w osiach modelu")
+    twist: Optional[Dict[str, Any]] = Field(default=None, description="Obrót po wsunięciu: axis, axis_point_mm, angle_deg (reguła prawej ręki)")
+    motion: Optional[Dict[str, Any]] = Field(default=None, description="Ruch po śrubie albo po łuku: kind (screw | arc), axis (oś, wzdłuż której część WYCHODZI), axis_point_mm, lead_mm (śruba) albo radius_mm (łuk), travel_mm, reach_mm, seat_mm")
+
+    @model_validator(mode="after")
+    def _one(self) -> "SplitCheckStep":
+        if (self.part is None) == (not self.parts):
+            raise ValueError("Podaj part albo parts. / Give part or parts.")
+        return self
+
+
+class SplitCheckSeam(BaseModel):
+    model_config = {"extra": "forbid"}
+    parts: Tuple[Union[int, str], Union[int, str]]
+    joint: str = Field(default="", max_length=80)
+    why: str = Field(default="", max_length=300)
+
+
+class SplitCheckSetup(BaseModel):
+    """Parts divided outside the program. They must lie where they belong in the model."""
+
+    model_config = {"extra": "forbid"}
+    units: Literal["mm", "cm", "m", "in"] = "mm"
+    up_axis: Literal["z", "y"] = "z"
+    clearance_mm: float = Field(default=0.2, ge=0.0, le=2.0, description="Luz, z jakim zrobiono szwy; program zmierzy prawdziwy")
+    bed_mm: Optional[Tuple[float, float, float]] = Field(default=None, description="Stół; domyślnie z projektu")
+    names: Optional[List[str]] = Field(default=None, description="Nazwy części w kolejności plików")
+    assembly: Optional[List[SplitCheckStep]] = Field(default=None, description="Kolejność i kierunki składania; bez tego program szuka ich sam")
+    seams: Optional[List[SplitCheckSeam]] = Field(default=None, max_length=400, description="Opis szwów do pokazania: [{parts: [a, b], joint, why}]")
+    made_by: str = Field(default="agent", max_length=80)
+
+
+@app.post("/api/split/check", tags=["Rurociąg 4-Etapowy"])
+def api_split_check(
+    request: str = Form(default="{}", description="JSON SplitCheckSetup"),
+    files: List[UploadFile] = File(..., description="Części: po jednym pliku STL, OBJ, GLB lub 3MF na część albo jeden plik ze wszystkimi częściami"),
+) -> Dict[str, Any]:
+    """Podział zrobiony poza programem (własny kod agenta, inny program) sprawdzony tą samą kontrolą, co podziały BioTopu, i pokazany w oknie.
+
+    Porównanie z modelem otwartym w programie: szczelność, nachodzenie, luz, objętość, stół i składanie. Program niczego nie poprawia.
+    """
+    from biotopo.engine.external_body import MAX_BYTES, BodyError, load_body, split_solids
+
+    try:
+        setup = SplitCheckSetup.model_validate_json(request or "{}")
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=[{"field": ".".join(map(str, e["loc"])), "problem": e["msg"]} for e in exc.errors(include_url=False)]) from exc
+    if len(files) > 120:
+        raise HTTPException(status_code=422, detail={"pl": "Najwyżej 120 części naraz.", "en": "At most 120 parts at a time."})
+    meshes, names, total = [], [], 0
+    try:
+        for f in files:
+            data = f.file.read(MAX_BYTES + 1)
+            total += len(data)
+            if total > MAX_BYTES:
+                raise BodyError("Pliki są za duże (razem ponad 150 MB).", "The files are too large (over 150 MB together).")
+            meshes.append(load_body(data, f.filename or "part.stl", setup.units, 1.0, setup.up_axis)[0])
+            names.append(Path(f.filename or "part").stem)
+        if len(meshes) == 1:                                          # one file with everything: its separate closed bodies are the parts
+            meshes = [m for m in split_solids(meshes[0]) if float(m.volume) > 0.0]
+            names = [str(i) for i in range(1, len(meshes) + 1)]
+        if setup.names is not None:
+            if len(setup.names) != len(meshes) or len(set(setup.names)) != len(meshes):
+                raise BodyError(f"Podano {len(setup.names)} nazw na {len(meshes)} części; nazwy nie mogą się powtarzać.", f"{len(setup.names)} names for {len(meshes)} parts were given; names must not repeat.")
+            names = list(setup.names)
+        if len(set(names)) != len(names):
+            names = [str(i) for i in range(1, len(meshes) + 1)]
+    except BodyError as exc:
+        raise HTTPException(status_code=422, detail={"pl": exc.pl, "en": exc.en}) from exc
+    with PIPELINE_LOCK:
+        with STATE_LOCK:
+            spec: BionicSpec = STATE["current_spec"]
+            mesh = STATE["latest_mesh"] if STATE["stage_status"].get("mesh") == "ready" else None
+        if mesh is None:
+            raise HTTPException(status_code=409, detail={"pl": "W programie nie ma gotowej bryły, z którą można porównać części. Wczytaj ją albo zbuduj (etap 3).", "en": "There is no finished body in the program to compare the parts with. Import or build one (stage 3)."})
+        try:
+            report = check_external_split(mesh, meshes, OUTPUT_DIR, spec.project_name, setup.bed_mm or spec.bionic.printer_bed_mm, setup.clearance_mm, float(getattr(spec.bionic, "nozzle_mm", 0.4) or 0.4), names,
+                                          [st.model_dump(exclude_none=True) for st in setup.assembly] if setup.assembly else None, [q.model_dump() for q in setup.seams] if setup.seams else None, setup.made_by)
+        except SplitRefused as exc:
+            raise HTTPException(status_code=422, detail=exc.detail()) from exc
+        _colour_split_parts(spec, mesh, report)
+        with STATE_LOCK:
+            STATE["split_report"] = report
+            _bed_is_settled(STATE.get("print_report"), report)
+            STATE["state_version"] += 1
+        ok = report["ok"]
+        _record_activity(f"🧩 Sprawdzono podział spoza programu: {report['parts_count']} części, {'bez zastrzeżeń' if ok else 'są problemy'}", state="ready" if ok else "error", source="ui",
+                         message_en=f"🧩 Checked a split made outside: {report['parts_count']} parts, {'no objections' if ok else 'there are problems'}")
+        state = _state_response()
+    return {"status": "ok" if ok else "problems", "problems": report["problems"], "remarks": report["remarks"], "assembly_plan": report["assembly_plan"], "parts": report["parts"],
+            "verification": report["assembly_verification"], "state": state}
+
+
+class ViewRequest(BaseModel):
+    """What the open window should show. Omitted fields stay as the user left them."""
+
+    model_config = {"extra": "forbid"}
+    mode: Optional[Literal["stress", "active_mat", "bone", "wireframe", "xray"]] = Field(default=None, description="stress = colours from the finished-body check, active_mat = material")
+    camera: Optional[Literal["iso", "front", "side", "top"]] = None
+    direction: Optional[Tuple[float, float, float]] = Field(default=None, description="Instead of camera: from the body towards the viewer, Z up, e.g. [0.6, -1, 0.35]")
+    zoom: float = Field(default=1.0, ge=0.3, le=6.0, description="1 = whole body with margin, 2 = twice as close")
+    section: Optional[Literal["off", "x", "y", "z"]] = Field(default=None, description="Cut away half of the body across this axis")
+    section_at: float = Field(default=0.5, ge=0.0, le=1.0, description="Place of the cut along that axis, 0..1 of the body size")
+    split: Optional[bool] = Field(default=None, description="Curtain: shape on the left, stresses on the right")
+    scale_figure: Optional[Literal["auto", "off", "human", "hand", "bolt_m6", "ruler"]] = None
+    force_lines: Optional[bool] = None
+    exploded: Optional[bool] = None
+    zones: Optional[bool] = Field(default=None, description="Show markers of supports and loads")
+    capture: bool = Field(default=False, description="Ask the open window for a picture of this view: GET /api/view/snapshot?id=...")
+
+    @model_validator(mode="after")
+    def _one_direction(self) -> "ViewRequest":
+        if self.direction is not None and (self.camera is not None or not 1e-9 < sum(v * v for v in self.direction) < 1e18):
+            raise ValueError("Podaj camera albo niezerowy direction, nie oba. / Give camera or a non-zero direction, not both.")
+        return self
+
+
+@app.post("/api/view", tags=["Eksport & CAD"])
+def api_set_view(req: ViewRequest) -> Dict[str, Any]:
+    """Ustawia widok w otwartym oknie programu: tryb, kamera, przekrój, kurtyna, sylwetka skali, linie sił, rozstrzelenie."""
+    want = req.model_dump(exclude_none=True, exclude_unset=True)
+    with STATE_LOCK:
+        blocked = _unavailable_tools(STATE["current_spec"], STATE.get("solver_meta") or {})
+        skipped = [{"field": f, **blocked[t]} for f, t, on in (("mode", "stress", want.get("mode") == "stress"), ("split", "stress", want.get("split")),
+                                                               ("force_lines", "wolff", want.get("force_lines")), ("exploded", "explode", want.get("exploded")))
+                   if on and t in blocked]
+        for s in skipped:
+            want.pop(s["field"], None)
+        prev = STATE.get("view_request") or {}
+        STATE["view_request"] = {"id": int(prev.get("id") or 0) + 1, **want}
+        STATE["view_request_body"] = _body_mark() if want.get("capture") else None
+        STATE["state_version"] += 1
+        return {"status": "ok", "view": STATE["view_request"], "skipped": skipped}
+
+
+class ViewSnapshot(BaseModel):
+    id: int
+    image: str = Field(max_length=24_000_000)
+
+
+@app.post("/api/view/snapshot", tags=["Eksport & CAD"])
+def api_store_snapshot(req: ViewSnapshot) -> Dict[str, Any]:
+    """Okno programu odsyła tu obraz widoku, o który poprosił agent (`capture`)."""
+    from PIL import Image
+
+    prefix = "data:image/png;base64,"
+    with STATE_LOCK:
+        asked, body = STATE.get("view_request") or {}, _body_mark()
+        same = asked.get("capture") and req.id == asked.get("id") and STATE.get("view_request_body") == body
+    if not req.image.startswith(prefix) or not same:
+        raise HTTPException(status_code=409, detail="Ten obraz nie odpowiada na ostatnią prośbę o widok tej bryły. / This picture does not answer the last request for a view of this body.")
+    try:
+        raw = base64.b64decode(req.image[len(prefix):], validate=True)
+        with Image.open(io.BytesIO(raw), formats=("PNG",)) as im:
+            im.verify()
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="To nie jest obraz PNG. / This is not a PNG picture.") from exc
+    path = RENDERS_DIR / f"screen_view_{req.id}_{uuid.uuid4().hex[:6]}.png"
+    path.write_bytes(raw)
+    with STATE_LOCK:
+        if (STATE.get("view_request") or {}).get("id") != req.id or _body_mark() != body:      # a newer request or another body came meanwhile
+            path.unlink(missing_ok=True)
+            raise HTTPException(status_code=409, detail="Ten obraz nie odpowiada na ostatnią prośbę o widok tej bryły. / This picture does not answer the last request for a view of this body.")
+        STATE["view_snapshot"] = {"id": req.id, "path": str(path), "body": body}
+        for old in RENDERS_DIR.glob("screen_view_*.png"):
+            if old != path:
+                old.unlink(missing_ok=True)
+    return {"status": "ok"}
+
+
+@app.get("/api/view/snapshot", tags=["Eksport & CAD"])
+def api_get_snapshot(id: Optional[int] = None) -> FileResponse:
+    """Obraz z ekranu programu po `POST /api/view` z `capture = true`; 404, dopóki żadne otwarte okno go nie przysłało."""
+    snap = STATE.get("view_snapshot") or {}
+    if not snap or (id is not None and snap.get("id") != id) or not Path(snap["path"]).is_file():
+        raise HTTPException(status_code=404, detail="Nie ma obrazu tego widoku: czy okno programu jest otwarte? / No picture of this view: is the program window open?")
+    return FileResponse(snap["path"], media_type="image/png")
+
+
+def _body_mark() -> Optional[str]:
+    """Fingerprint of the shown body, to bind a check result or a picture to it."""
+    from biotopo.engine.external_body import body_id
+
+    mesh = STATE.get("latest_mesh")
+    if mesh is None:
+        return None
+    ext = STATE["current_spec"].external_body
+    return ext.body_id if ext is not None else body_id(mesh)
+
+
+# ---- v1.6: design procedure with gates and the concept card
+def _concepts_dir() -> Path:
+    return OUTPUT_DIR / "concepts"
+
+
+def _concept_state() -> Dict[str, Any]:
+    """Facts about the shown body that only the program may put into a dossier."""
+    with STATE_LOCK:
+        spec: BionicSpec = STATE["current_spec"]
+        sm, mesh = STATE.get("solver_meta") or {}, STATE.get("latest_mesh")
+        if mesh is None or STATE["stage_status"].get("mesh") != "ready":
+            return {}
+        k = max(1.0, float(spec.loads.model_scale))
+        mat = MATERIALS.get(spec.material)
+        return {
+            "final_check": sm.get("final_check"), "body_mark": _body_mark(), "body_source": _body_source(spec, checked=bool(sm.get("final_check")) and not sm["final_check"].get("error")), "material": spec.material,
+            "material_name": mat.name if mat else spec.material, "size_mm": [round(float(v) * k, 1) for v in mesh.extents], "volume_m3": abs(float(mesh.volume)) * k ** 3 * 1e-9,
+            "notices": _active_notices(STATE.get("last_validation"), sm), "program_version": __version__,
+        }
+
+
+_CONCEPT_LOCK = threading.Lock()                                    # a step reads, changes and writes one dossier
+
+
+def _concept_call(fn: Any) -> Any:
+    from biotopo.ai.concept_process import ConceptError
+
+    try:
+        with _CONCEPT_LOCK:
+            return fn()
+    except ConceptError as exc:
+        raise HTTPException(status_code=404 if exc.missing else 422, detail={"pl": exc.pl, "en": exc.en}) from exc
+
+
+class ConceptStart(BaseModel):
+    model_config = {"extra": "forbid"}
+    title: Union[str, Dict[str, str]]
+    scope: Literal["full", "simple"] = Field(default="full", description="'simple' = a hook, a holder, a small shelf: three steps")
+    author: str = Field(default="", max_length=80)
+
+
+@app.post("/api/concept/start", tags=["Koncepcja"])
+def api_concept_start(req: ConceptStart) -> Dict[str, Any]:
+    """Zaczyna procedurę: siły → formy → wybór → rozwinięcie → kontrola → karta. Dla prostych rzeczy trzy kroki."""
+    from biotopo.ai import concept_process as cp
+
+    d = _concept_call(lambda: cp.start(_concepts_dir(), req.title, req.scope, req.author))
+    return {"procedure": {"pl": process_text("pl", req.scope), "en": process_text("en", req.scope)}, **cp.status(d)}
+
+
+@app.get("/api/concept/{concept_id}", tags=["Koncepcja"])
+def api_concept_status(concept_id: str) -> Dict[str, Any]:
+    from biotopo.ai import concept_process as cp
+
+    d = _concept_call(lambda: cp.load(_concepts_dir(), concept_id))
+    return {**cp.status(d), "dossier": {k: v for k, v in d.items() if k != "files"}, "files": sorted(d["files"])}
+
+
+@app.post("/api/concept/{concept_id}/step", tags=["Koncepcja"])
+def api_concept_step(
+    concept_id: str,
+    step: str = Form(..., description="forces | variants | choice | development | check | card"),
+    data: str = Form(default="{}", description="JSON kroku; schemat w polu next.send poprzedniej odpowiedzi"),
+    skip: str = Form(default="", description="Powód jawnego pominięcia kroku (tekst albo JSON {pl, en}); trafia na kartę"),
+    files: List[UploadFile] = File(default=[], description="Obrazy, do których odwołują się dane kroku (po nazwie pliku)"),
+) -> Dict[str, Any]:
+    """Przechodzi jedną bramkę. Odpowiedź mówi, czego brakuje, albo co dalej. Po kroku `card` powstaje karta koncepcji."""
+    from biotopo.ai import concept_process as cp
+
+    def run() -> Dict[str, Any]:
+        d = cp.load(_concepts_dir(), concept_id)
+        try:
+            body = json.loads(data or "{}")
+            why = None if not skip.strip() else (json.loads(skip) if skip.lstrip().startswith("{") else skip)
+        except json.JSONDecodeError as exc:
+            raise cp.ConceptError(f"Niepoprawny JSON: {exc}", f"Invalid JSON: {exc}") from exc
+        if len(files) > 12:
+            raise cp.ConceptError("Najwyżej 12 obrazów naraz.", "At most 12 pictures at a time.")
+        for f in files:
+            cp.add_image(_concepts_dir(), d, Path(f.filename or "obraz").name, f.file.read(cp.MAX_IMAGE_BYTES + 1))
+        if files:
+            cp.save(_concepts_dir(), d)
+        problems = cp.submit(_concepts_dir(), d, step, body, _concept_state(), why)
+        if not problems and step == "check" and not why:
+            try:                                                     # the card shows what was checked, whatever pictures the agent sends
+                shot = _ensure_preview_render(include_zones=False, tag="concept", view="iso", width=1200, height=800, show_axes=False)
+                d["steps"]["check"]["proof"]["picture"] = cp.add_image(_concepts_dir(), d, "sprawdzona-bryla.png", Path(shot["preview_path"]).read_bytes(), origin="render")["file"]
+                cp.save(_concepts_dir(), d)
+            except Exception as exc:
+                logger.warning("The checked body was not drawn for the concept card: %s", exc)
+        res = {"passed": not problems, "problems": problems, **cp.status(d)}
+        if step in ("check", "card") and (seen := cp.checked(d)):
+            res["checked"] = seen
+        if not problems and step == "card":
+            res["card"] = _write_concept_card(d)
+        return res
+
+    return _concept_call(run)
+
+
+def _write_concept_card(d: Dict[str, Any]) -> Dict[str, Any]:
+    """Picture order: the one named by the agent, the last view from the BioTop screen, a render made here."""
+    from biotopo.ai import concept_card, concept_process as cp
+
+    name = d["steps"]["card"]["data"]["image"]
+    image = d["files"].get(name) if name else None
+    checked = (d["steps"].get("check") or {}).get("proof", {}).get("body")
+    snap = STATE.get("view_snapshot") or {}
+    if image is None and checked and snap.get("body") == checked and Path(snap["path"]).is_file():
+        image = cp.add_image(_concepts_dir(), d, "widok-z-ekranu.png", Path(snap["path"]).read_bytes(), origin="screen")
+    if image is None and checked and checked == _body_mark():
+        shot = _ensure_preview_render(include_zones=False, tag="concept", view="iso", width=1600, height=900, show_axes=False)
+        image = cp.add_image(_concepts_dir(), d, "render.png", Path(shot["preview_path"]).read_bytes(), origin="render")
+    cp.save(_concepts_dir(), d)
+    page, js, data = concept_card.write_card(_concepts_dir(), d, image)
+    _record_activity(f"📄 Karta koncepcji gotowa: {data['title'].get('pl') or data['title'].get('en')}", state="ready", source="ui",
+                     message_en=f"📄 Concept card ready: {data['title'].get('en') or data['title'].get('pl')}")
+    base = f"/api/concept/{d['id']}/card"
+    with STATE_LOCK:
+        STATE["concept_card"] = {"concept_id": d["id"], "title": data["title"], "url": base, "body": checked}
+        STATE["state_version"] += 1
+    return {"url": base, "json_url": f"{base}?format=json", "html_path": str(page), "json_path": str(js), "missing_translations": data["missing_translations"],
+            "remarks": data["remarks"], "skipped_steps": data["skipped_steps"]}
+
+
+@app.get("/api/concept/{concept_id}/card", tags=["Koncepcja"])
+def api_concept_card(concept_id: str, format: Literal["html", "json"] = "html", download: bool = False) -> FileResponse:
+    """Karta koncepcji: jeden plik HTML (PL i EN) albo te same dane w JSON."""
+    from biotopo.ai import concept_process as cp
+
+    folder = _concept_call(lambda: cp.concept_dir(_concepts_dir(), concept_id))
+    f = folder / f"karta-koncepcji.{format}"
+    if not f.is_file():
+        raise HTTPException(status_code=404, detail="Karta jeszcze nie powstała: przejdź kroki procedury. / There is no card yet: go through the steps of the procedure.")
+    kw = {"filename": f"{concept_id}.{format}"} if download else {}
+    return FileResponse(f, media_type="text/html; charset=utf-8" if format == "html" else "application/json", **kw)
+
+
+@app.get("/api/body/schema", tags=["Rurociąg 4-Etapowy"])
+def api_body_schema() -> Dict[str, Any]:
+    """Schemat pola `request` dla `POST /api/body/import` i lista materiałów."""
+    from biotopo.engine.body_setup import BodySetup
+    from biotopo.engine.external_body import FORMATS, MAX_BYTES, MAX_FACES
+
+    return {"formats": list(FORMATS), "max_bytes": MAX_BYTES, "max_faces": MAX_FACES, "schema": BodySetup.model_json_schema(),
+            "materials": {k: m.name for k, m in MATERIALS.items()}}
+
+
+def _prune_bodies(keep: str, max_keep: int = 20) -> None:
+    """Delete the oldest stored bodies that no saved project uses."""
+    files = sorted((p for p in _bodies_dir().glob("*.npz") if not p.name.endswith(".check.npz")), key=lambda p: p.stat().st_mtime, reverse=True)
+    if len(files) <= max_keep:
+        return
+    used = set()
+    for q in PROJECTS_DIR.glob("*.biotop.json"):
+        used.update(re.findall(r'"(?:body_id|parts_id)"\s*:\s*"([0-9a-f]{64})"', q.read_text(encoding="utf-8", errors="ignore")))
+    for p in files[max_keep:]:
+        if p.stem != keep and p.stem not in used and p.stem not in str(STATE["current_spec"].external_body):
+            p.unlink(missing_ok=True)
+            p.with_suffix(".info.json").unlink(missing_ok=True)
+            for c in _bodies_dir().glob(f"{p.stem}.*.check.npz"):
+                c.unlink(missing_ok=True)
 
 
 class PrecastSplitRequest(BaseModel):
@@ -3138,8 +5790,11 @@ def api_precast_split(req: Optional[PrecastSplitRequest] = None) -> Dict[str, An
             spec: BionicSpec = STATE["current_spec"].model_copy(deep=True)
         if mesh is None:
             raise HTTPException(status_code=409, detail="Brak gotowej siatki — uruchom Etap 3.")
-        raw_cfg = req.config if req.config is not None else (spec.precast.model_dump() if spec.precast else None)
-        cfg = PrecastSplitConfig.from_any(raw_cfg)
+        raw_cfg = req.config if req.config is not None else (spec.precast.model_dump(exclude_defaults=True) if spec.precast else None)
+        try:
+            cfg = PrecastSplitConfig.from_any(raw_cfg)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         scale_val = float(getattr(spec.loads, "model_scale", 1.0) or 1.0)
         mesh_real = mesh
         if scale_val > 1.0:
@@ -3156,6 +5811,9 @@ def api_precast_split(req: Optional[PrecastSplitRequest] = None) -> Dict[str, An
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        with STATE_LOCK:
+            STATE["precast_notices"] = {"notices": res["notices"], "mesh_id": id(mesh)}
+            STATE["state_version"] += 1
         mockup = None
         if req.export_mockup:
             mockup = export_precast_k1_mockup(res, out_dir / "mockup_k1", scale=req.mockup_scale)
@@ -3169,6 +5827,7 @@ def api_precast_split(req: Optional[PrecastSplitRequest] = None) -> Dict[str, An
         "variants": variants,
         "manifest": res["manifest"],
         "warnings": res["warnings"],
+        "notices": res["notices"],
         "mockup": mockup,
     }
 
@@ -3288,6 +5947,8 @@ def api_coating_apply(req: CoatingApplyRequest) -> Dict[str, Any]:
             mesh = STATE.get("latest_mesh")
         if mesh is None:
             raise HTTPException(status_code=409, detail="Brak gotowej siatki — uruchom Etap 3.")
+        if spec.external_body is not None:
+            raise HTTPException(status_code=409, detail="Program nie zmienia bryły od agenta. Zmień ją u źródła i wczytaj ponownie. / The program does not change an agent's body. Change it at the source and import it again.")
 
         try:
             if req.modifier == "round_sharp_nodes":
@@ -3329,6 +5990,10 @@ def api_coating_apply(req: CoatingApplyRequest) -> Dict[str, Any]:
         with STATE_LOCK:
             STATE["latest_mesh"] = new_mesh
             STATE["latest_coating_for_fem"] = None
+            if _has_verdict(STATE.get("solver_meta")):
+                _say_check_is_old(("zmieniono kształt bryły", "the shape of the body has changed"))
+                _drop_check_locked()
+            STATE["split_report"] = None                                     # cut from the body before the change
             STATE["stl_url"] = f"/outputs/latest_bionic.stl?t={ts}"
             STATE["state_version"] += 1
             ver = STATE["state_version"]
@@ -3341,13 +6006,34 @@ def api_coating_apply(req: CoatingApplyRequest) -> Dict[str, Any]:
         return payload
 
 
+@app.exception_handler(PipelineCancelledError)
+async def _on_pipeline_cancelled(_request: Request, exc: PipelineCancelledError) -> JSONResponse:
+    """A stage started on its own (not by /api/pipeline/run) and cancelled by the user: not a server error."""
+    _record_activity("⛔ Przerwano obliczenia", state="cancelled", source="pipeline", message_en="⛔ Computation cancelled")
+    return JSONResponse(status_code=499, content={"status": "cancelled", "detail": str(exc)})
+
+
+@app.exception_handler(ForceFormError)
+async def _on_form_without_basis(_request: Request, exc: ForceFormError) -> JSONResponse:
+    """The project has no supports, forces or room for a form from forces: say what is missing."""
+    return JSONResponse(status_code=422, content={"status": "error", "detail": str(exc)})
+
+
 @app.post("/api/pipeline/cancel", tags=["Automatyzacja & Batch"])
 def api_pipeline_cancel() -> Dict[str, Any]:
-    """Zgłasza anulowanie aktywnego przebiegu `/api/pipeline/run`."""
+    """Przerywa trwające obliczenia: etapy, `/api/pipeline/run`, szkic z sił i kontrolę gotowej bryły (gotowe naprężenia i ugięcia zostają)."""
+    with CHECK_LOCK:                                                 # first the mark, then the event: a check that starts just now sees one of them
+        if CHECK_PROGRESS.get("state") == "waiting":
+            CHECK_DROPPED.add(CHECK_PROGRESS["id"])
+    STATE["ai_dropped_at"] = time.monotonic()
     PIPELINE_CANCEL_EVENT.set()
+    with ROUNDS_LOCK:
+        if ROUNDS_NOW.get("state") == "running":
+            ROUNDS_CANCEL.set()
+    SKETCH_CANCEL_EVENT.set()
     with PIPELINE_JOB_LOCK:
         active_id = PIPELINE_ACTIVE_JOB_ID
-    _record_activity("⛔ Zgłoszono anulowanie przebiegu pipeline/run", state="cancelled", source="pipeline")
+    _record_activity("⛔ Zgłoszono przerwanie obliczeń", state="cancelled", source="pipeline", message_en="⛔ Cancellation requested")
     return {"status": "cancel_requested", "job_id": active_id}
 
 
@@ -3361,6 +6047,9 @@ def api_pipeline_run(req: PipelineRunRequest) -> Any:
         PIPELINE_CANCEL_EVENT.clear()
         with PIPELINE_JOB_LOCK:
             PIPELINE_ACTIVE_JOB_ID = job_id
+        back = _former_body_back()
+        back.__enter__()
+        stopped: Optional[BaseException] = None
         try:
             ai_warn: Optional[str] = None
             if req.spec is not None:
@@ -3398,6 +6087,10 @@ def api_pipeline_run(req: PipelineRunRequest) -> Any:
             _check_pipeline_cancel()
             if req.patch is not None:
                 base_spec = _apply_spec_patch_dict(base_spec.model_dump(), req.patch)
+            if req.preset_id is not None and req.spec is None:
+                _settle_check(base_spec, own_choice=True)
+            elif req.spec is not None or req.patch is not None or (req.prompt or "").strip():
+                _settle_check(base_spec, by_ai=True)
 
             if req.target_size_mm is not None or req.uniform_scale is not None:
                 base_spec = rescale_spec_geometry(
@@ -3427,7 +6120,8 @@ def api_pipeline_run(req: PipelineRunRequest) -> Any:
 
             _check_pipeline_cancel()
             stage = max(1, min(4, int(req.stop_at_stage)))
-            _run_stage1_layout(base_spec, provider_label=resolved_label, ai_warning=ai_warn, force_reset=reset_needed)
+            _run_stage1_layout(base_spec, provider_label=resolved_label, ai_warning=ai_warn, force_reset=reset_needed,
+                               same_project=bool(req.refine or req.patch is not None and req.spec is None and req.preset_id is None) or (not (req.prompt or "").strip() and req.preset_id is None and _named_alike(base_spec)))
             _check_pipeline_cancel()
             if stage >= 2:
                 with STATE_LOCK:
@@ -3437,13 +6131,15 @@ def api_pipeline_run(req: PipelineRunRequest) -> Any:
                         or STATE.get("cached_fem") is None
                     )
                 if need_fem:
-                    _run_stage2_fem()
+                    with _doing("forces", "Liczę, którędy idą siły", "Finding the way of the forces"):
+                        _run_stage2_fem()
                 _check_pipeline_cancel()
             if stage >= 3:
                 with STATE_LOCK:
                     need_mesh_s3, _ = _mesh_needs_rebuild_locked()
                 if need_mesh_s3 or bool(req.force_rebuild):
-                    _run_stage3_mesh()
+                    with _doing("form", "Wzdłuż sił narasta bryła", "The body grows along the forces"):
+                        _run_stage3_mesh()
                 _check_pipeline_cancel()
             if stage >= 4:
                 _run_stage4_print_prep(
@@ -3452,6 +6148,11 @@ def api_pipeline_run(req: PipelineRunRequest) -> Any:
                     split_style=req.split_style,
                     seam_clearance_mm=req.seam_clearance_mm,
                     stress_guided=req.stress_guided,
+                    split_mode=req.split_mode,
+                    mix_styles=req.mix_styles,
+                    allow_substitute=req.allow_substitute,
+                    seam_look=req.seam_look,
+                    bone_core=req.bone_core.model_dump(exclude_none=True) if req.bone_core else None,
                 )
                 _check_pipeline_cancel()
 
@@ -3490,6 +6191,7 @@ def api_pipeline_run(req: PipelineRunRequest) -> Any:
                 "stage_timings": state["stage_timings"],
                 "validation": val,
                 "result_flag": res_flag,
+                "notices": state["notices"],
                 "solver_meta": state["solver_meta"],
                 "print_report": state["print_report"],
                 "bed_fit": state["bed_fit"],
@@ -3515,10 +6217,15 @@ def api_pipeline_run(req: PipelineRunRequest) -> Any:
             if req.include_full_state:
                 out["state"] = state
             return out
-        except PipelineCancelledError:
+        except PipelineCancelledError as exc:
+            stopped = exc
             _record_activity("⛔ Przerwano przebieg pipeline/run", state="cancelled", source="pipeline")
             return JSONResponse(status_code=499, content={"status": "cancelled", "job_id": job_id})
         finally:
+            try:
+                back.__exit__(type(stopped) if stopped else None, stopped, None)
+            except PipelineCancelledError:                           # said by the answer
+                pass
             with PIPELINE_JOB_LOCK:
                 if PIPELINE_ACTIVE_JOB_ID == job_id:
                     PIPELINE_ACTIVE_JOB_ID = None
@@ -3605,6 +6312,7 @@ class AssistantChatRequest(BaseModel):
     current_diagnostics: Dict[str, Any] = Field(default_factory=dict)
     viewport_snapshot_base64: Optional[str] = None
     user_preferences: Dict[str, Any] = Field(default_factory=dict)
+    description: str = Field(default="", max_length=8000, description="The main description on the screen: what the question about forces is about")
 
 
 class AssistantCommandRequest(BaseModel):
@@ -3616,6 +6324,8 @@ class AssistantCommandRequest(BaseModel):
     current_diagnostics: Dict[str, Any] = Field(default_factory=dict)
     viewport_snapshot_base64: Optional[str] = None
     allow_llm_fallback: bool = True
+    description: str = Field(default="", max_length=8000, description="The main description on the screen: what the question about forces is about")
+    forces: Optional[Dict[str, Any]] = Field(default=None, description="The list of forces on the \"AI decisions\" card, with the changes of the user")
 
 
 _COPILOT_SNAPSHOT_MAX_BYTES = int(2.5 * 1024 * 1024)
@@ -3679,12 +6389,25 @@ def api_assistant_providers() -> Dict[str, Any]:
     return list_assistant_providers(ai_router)
 
 
+def _assistant_forces(text: str, description: str, provider: str, model: Optional[str], lang: str, shown: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """"Which forces?" asked in MorfoPilot: the list of the "AI decisions" card, the same one when it is already there for this description."""
+    with STATE_LOCK:
+        seen = {**shown, "items": [q.model_dump(mode="json") for q in clean_forces(shown.get("items"))]} if shown else (STATE.get("last_auto_plan") or {}).get("forces") or {}
+        spec = STATE["current_spec"]
+        about = description.strip() or (f"{spec.project_name}. {spec.description or ''}".strip() if STATE.get("version_history") else "") or text
+    planned = seen if seen.get("items") and seen.get("prompt") == about else plan_forces(about, ai_router, provider, model)
+    return {"ok": True, "pending": False, "params": {}, "dropped": [], "questions": [], "ready": bool(planned["items"]), "design_prompt": "", "used": f"forces:{planned.get('by', 'card')}", "warning": None, "actions": [],
+            "instant_local": False, **forces_answer(planned, lang)}
+
+
 @app.post("/api/ai/assistant/chat", tags=["AI & Media"])
 def api_assistant_chat(req: AssistantChatRequest) -> Dict[str, Any]:
     prov = (req.provider or "claude_cli").strip()
     if prov not in _ALLOWED_ASSISTANT_PROVIDERS:
         raise HTTPException(status_code=400, detail=f"Nieznany dostawca asystenta: {prov}")
     norm_lang = "en" if str(req.lang).lower().startswith("en") else "pl"
+    if req.messages[-1].role == "user" and asks_for_forces(req.messages[-1].content):
+        return _assistant_forces(req.messages[-1].content, req.description, prov, req.model, norm_lang)
     msgs = [{"role": m.role, "content": m.content} for m in req.messages]
 
     if prov == "grok_bridge":
@@ -3740,6 +6463,8 @@ def api_assistant_command(req: AssistantCommandRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"Nieznany dostawca asystenta: {prov}")
     norm_lang = "en" if str(req.lang).lower().startswith("en") else "pl"
     text = req.text.strip()
+    if asks_for_forces(text):
+        return _assistant_forces(text, req.description, prov if req.allow_llm_fallback else "heuristic_assistant", req.model, norm_lang, req.forces)
 
     local = parse_local_studio_command(
         text,
@@ -3811,7 +6536,7 @@ def api_assistant_poll(request_id: str, lang: str = "pl") -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def _build_ai_settings_payload() -> Dict[str, Any]:
+def _build_ai_settings_payload(fresh: bool = False) -> Dict[str, Any]:
     """Build sanitized snapshot of subscription CLIs, bridges, and masked .env API keys."""
     ai_router.refresh_binaries()
     status = ai_router.get_status()
@@ -3864,11 +6589,13 @@ def _build_ai_settings_payload() -> Dict[str, Any]:
     subscription_engines = []
     for pid, title, login_cmd, hint_pl, hint_en in sub_defs:
         p = by_id.get(pid) or {}
+        if pid == "grok_bridge" and not p:
+            continue
         ready = bool(p.get("available"))
         raw_badge = str(p.get("execution_badge") or ("Aktywne" if ready else "Niedostępne"))
         badge_pl, badge_en = badges_pl.get(raw_badge, raw_badge), badges_en.get(raw_badge, "Ready" if ready else "Unavailable")
         if pid == "antigravity_mcp":  # the inbox always works; "ready" here means that an agent really got through
-            ready = bool(p.get("direct_cli_available") or mcp["connected"])
+            ready = bool(mcp["connected"])
             badge_pl, badge_en = ("Połączono", "Connected") if ready else ("Czeka na połączenie", "Waiting for connection")
         subscription_engines.append({
             "id": pid,
@@ -3877,6 +6604,8 @@ def _build_ai_settings_payload() -> Dict[str, Any]:
             "badge": badge_pl,
             "badge_en": badge_en,
             "binary": p.get("binary") or "",
+            "signed_in": ai_router.signed_in(pid, fresh) if ready and pid in ("claude_cli", "codex_cli") and not is_public_demo_enabled() else None,
+            "installed": bool(ai_router.agy_bin if pid == "antigravity_mcp" else ai_router.ollama_bin if pid == "ollama_local" else p.get("binary")),
             "login_cmd": "" if ready else login_cmd,
             "action": "connect_agent" if pid == "antigravity_mcp" else "",
             "optional_hidden": pid == "grok_bridge" and not ready,
@@ -3910,9 +6639,9 @@ def _build_ai_settings_payload() -> Dict[str, Any]:
 
 
 @app.get("/api/ai/settings", tags=["AI & Media"])
-def api_get_ai_settings() -> Dict[str, Any]:
-    """Return status of subscription CLIs, file bridges, masked API keys, and REST API endpoints."""
-    payload = _build_ai_settings_payload()
+def api_get_ai_settings(fresh: bool = False) -> Dict[str, Any]:
+    """Return status of subscription CLIs, file bridges, API keys (only whether they are there), and REST API endpoints. `fresh`: ask the programs anew whether they are signed in."""
+    payload = _build_ai_settings_payload(fresh)
     if is_public_demo_enabled():
         return sanitize_public_payload({**payload, "public_demo": True, "byok_supported": True})
     return payload
@@ -3987,6 +6716,49 @@ def api_save_ai_settings(payload: Dict[str, Any] = Body(default_factory=dict)) -
     return res
 
 
+# Lists of models: the only questions to these services that cost nothing and still need a good key. The key goes in a header, never in the address.
+_KEY_CHECKS: Dict[str, Tuple[str, Callable[[str], Dict[str, str]]]] = {
+    "ANTHROPIC_API_KEY": ("https://api.anthropic.com/v1/models", lambda k: {"x-api-key": k, "anthropic-version": "2023-06-01"}),
+    "OPENAI_API_KEY": ("https://api.openai.com/v1/models", lambda k: {"Authorization": f"Bearer {k}"}),
+    "GEMINI_API_KEY": ("https://generativelanguage.googleapis.com/v1beta/models", lambda k: {"x-goog-api-key": k}),
+    "XAI_API_KEY": ("https://api.x.ai/v1/models", lambda k: {"Authorization": f"Bearer {k}"}),
+}
+
+
+def _key_reason(name: str, key: str) -> str:
+    """"good", "refused" or "unreachable". Nothing about the key is logged: an error of the network could carry it."""
+    url, headers = _KEY_CHECKS[name]
+    try:
+        code = httpx.get(url, headers=headers(key), timeout=20.0).status_code
+    except Exception as exc:
+        logger.warning("A key for %s was not checked: %s", name, type(exc).__name__)
+        return "unreachable"
+    if code in (200, 402, 429):                                      # known, though out of money or asked too often
+        return "good"
+    return "refused" if code in (400, 401, 403) else "unreachable"
+
+
+@app.post("/api/ai/connect_key", tags=["AI & Media"])
+def api_connect_key(payload: Any = Body(default=None)) -> Dict[str, Any]:
+    """Checks a key with its service and keeps it only when it is good. `{name, value, unchecked}`; `unchecked`: keep it although the service could not be reached. The answer never contains the key."""
+    data = payload if isinstance(payload, dict) else {}
+    name, key = data.get("name"), data.get("value")
+    if name not in _KEY_CHECKS:
+        raise HTTPException(status_code=400, detail={"pl": "Nie znam takiej usługi.", "en": "This service is not known."})
+    key = key.strip() if isinstance(key, str) else ""
+    if not re.fullmatch(r"[\x21-\x7e]{8,500}", key):
+        return {"ok": False, "reason": "not_a_key"}
+    reason = _key_reason(name, key)
+    if reason == "refused" or (reason == "unreachable" and data.get("unchecked") is not True):
+        return {"ok": False, "reason": reason}
+    try:
+        save_env_keys({name: key}, REPO_ROOT)
+    except OSError as exc:
+        logger.warning("A key for %s was not saved: %s", name, type(exc).__name__)
+        raise HTTPException(status_code=500, detail={"pl": "Klucz jest dobry, ale nie udało się go zapisać na dysku.", "en": "The key is good, but it could not be saved on the disk."}) from None
+    return {"ok": True, "reason": reason, "settings": _build_ai_settings_payload()}
+
+
 def _coerce_preview_bool(val: Any, field_name: str) -> bool:
     if isinstance(val, bool):
         return val
@@ -4014,6 +6786,7 @@ _PREVIEW_ALLOWED_BODY_KEYS = frozenset(
         "show_axes",
         "show_title",
         "annotate_engineering_grid",
+        "lang",
     }
 )
 
@@ -4033,7 +6806,9 @@ async def api_preview_render(
     show_axes: bool = True,
     show_title: bool = False,
     annotate_engineering_grid: bool = False,
+    lang: str = "pl",
 ) -> Dict[str, Any]:
+    """`lang`: words on the four-view sheet, "pl" or "en"."""
     unknown_keys: List[str] = []
     if request.method == "POST":
         raw_bytes = await request.body()
@@ -4050,6 +6825,8 @@ async def api_preview_render(
                     include_zones = _coerce_preview_bool(body_data["include_zones"], "include_zones")
                 if "view" in body_data and body_data["view"] is not None:
                     view = str(body_data["view"])
+                if body_data.get("lang") is not None:
+                    lang = str(body_data["lang"])
                 if "width" in body_data and body_data["width"] is not None:
                     width = int(body_data["width"])
                 if "height" in body_data and body_data["height"] is not None:
@@ -4100,6 +6877,7 @@ async def api_preview_render(
             show_axes=show_axes,
             show_title=show_title,
             annotate_engineering_grid=bool(annotate_engineering_grid),
+            lang=lang,
         )
         with STATE_LOCK:
             STATE["state_version"] += 1
@@ -4199,6 +6977,7 @@ def _enforce_active_inbox_preferences(
                 "construction_modes_mix",
                 "spatial_freedom",
                 "bionic_flair",
+                "material_purpose",
                 "target_safety_factor",
             ])
         locked = {k: prefs[k] for k in lock_keys if k in prefs}
@@ -4215,10 +6994,21 @@ def _enforce_active_inbox_preferences(
 
 @app.post("/api/ai/patch_spec", tags=["Specyfikacja & Presety"])
 def api_patch_spec(req: PatchSpecRequest) -> Dict[str, Any]:
-    with STATE_LOCK:
-        cur_dict = STATE["current_spec"].model_dump()
-    new_spec = _apply_spec_patch_dict(cur_dict, req.patch)
-    new_spec = _enforce_active_inbox_preferences(new_spec, is_patch=True, provider_label=req.provider_label)
+    return _patch_spec(req)
+
+
+def _patch_spec(req: PatchSpecRequest, by_user: bool = False) -> Dict[str, Any]:
+    """`by_user`: the user pressed the button at a notice; then also the foundation, which an AI may not assume, goes in."""
+    start = _project_now()
+    said = (req.patch.get("loads") or {}).get("founded") if by_user else None
+
+    def make(project: BionicSpec) -> BionicSpec:
+        out = _settle_check(_enforce_active_inbox_preferences(_apply_spec_patch_dict(project.model_dump(), req.patch), is_patch=True, provider_label=req.provider_label), by_ai=True)
+        if said is not None:
+            out.loads.founded = bool(said)
+        return out
+
+    new_spec = make(start["spec"])
     stage = max(1, min(4, int(req.stop_at_stage)))
     src = _source_from_provider_label(req.provider_label)
     _record_activity(
@@ -4228,7 +7018,7 @@ def api_patch_spec(req: PatchSpecRequest) -> Dict[str, Any]:
         message_en=f"🔧 {req.provider_label}: patching model (Stage {stage})...",
     )
     try:
-        res = _run_to_stage(new_spec, target_stage=stage, provider_label=req.provider_label, force_reset=False)
+        res = _on_newest(make, lambda project: _run_to_stage(project, target_stage=stage, provider_label=req.provider_label, force_reset=False, same_project=True), start)
         _record_activity(
             f"✅ Zaktualizowano model '{new_spec.project_name}' (Etap {stage})",
             state="ready",
@@ -4244,6 +7034,70 @@ def api_patch_spec(req: PatchSpecRequest) -> Dict[str, Any]:
             message_en=f"❌ Model patch error: {exc}",
         )
         raise
+
+
+class NoticeFixRequest(BaseModel):
+    code: str = Field(description="Code of a notice that carries a `fix`")
+    state_version: Optional[int] = Field(default=None, description="Version of the state in which the notice was read; a newer state gives HTTP 409")
+    skip: bool = Field(default=False, description="Take the other way out (`skip` instead of `fix`), when the notice has one: leave the force out")
+    value: Optional[float] = Field(default=None, description="Your number instead of the proposed one, when the fix has `ask` (e.g. the push from the side in newtons)")
+
+
+@app.post("/api/notices/fix", tags=["Specyfikacja & Presety"])
+def api_notice_fix(req: NoticeFixRequest) -> Dict[str, Any]:
+    """Wykonuje poprawkę, którą program podpowiada przy uwadze (`fix.patch`), i buduje bryłę od nowa."""
+    with PIPELINE_LOCK:
+        return _notice_fix_locked(req)
+
+
+def _notice_fix_locked(req: NoticeFixRequest) -> Dict[str, Any]:
+    with STATE_LOCK:
+        if req.state_version is not None and req.state_version != STATE["state_version"]:
+            raise HTTPException(status_code=409, detail={"pl": "Projekt zmienił się w międzyczasie. Przeczytaj uwagi jeszcze raz.", "en": "The project has changed meanwhile. Read the notices again."})
+        found = next((n for n in _active_notices(STATE.get("last_validation"), STATE.get("solver_meta") or {}) if n.get("code") == req.code and isinstance(n.get("skip" if req.skip else "fix"), dict)), None)
+    if found is None:
+        raise HTTPException(status_code=404, detail={"pl": "Ta uwaga nie ma gotowej poprawki albo już jej nie ma.", "en": "This notice has no ready correction, or it is gone."})
+    from biotopo.engine.load_habits import answered
+
+    if req.skip:
+        found = {**found, "fix": found["skip"]}
+    try:
+        patch = answered(found["fix"], req.value)
+    except ValueError as exc:
+        pl, en = str(exc).split(" / ")
+        raise HTTPException(status_code=422, detail={"pl": pl, "en": en}) from exc
+    ask = found["fix"].get("ask") or {}
+    if ask.get("key") == "push_n":                                       # the list of forces shows the push that is now computed
+        with STATE_LOCK:
+            forces = list(STATE["current_spec"].loads.forces)
+        push = ask["value"] if req.value is None else req.value
+        patch = {**patch, "loads": {**patch["loads"], "forces": with_side_push(forces, push, push != ask["value"])}}
+    asked = PatchSpecRequest(patch=patch, provider_label=found["fix"]["pl"], stop_at_stage=3)
+    if "founded" not in (patch.get("loads") or {}):
+        return api_patch_spec(asked)
+    return _say_founded(bool(patch["loads"]["founded"])) or _patch_spec(asked, by_user=True)
+
+
+def _say_founded(yes: bool) -> Optional[Dict[str, Any]]:
+    """The user says how the building stands: its body stays the very same, only the check runs again (caller holds PIPELINE_LOCK). None: there is no body yet.
+    A body built anew would start from another point and come out with other numbers."""
+    with STATE_LOCK:
+        need, _path = _mesh_needs_rebuild_locked()
+        before, mesh, meta = STATE["current_spec"], STATE.get("latest_mesh"), STATE.get("solver_meta")
+        if need or not _final_check_wanted(before):
+            return None
+        spec = before.model_copy(deep=True)
+        spec.loads.founded = yes
+        STATE["current_spec"], STATE["solver_meta"] = spec, dict(meta or {})
+        STATE["state_version"] += 1
+    try:
+        _rounds_check(spec, mesh)
+    except BaseException:                                            # stopped or failed: the word goes back together with the former check
+        with STATE_LOCK:
+            STATE["current_spec"], STATE["solver_meta"] = before, meta
+            STATE["state_version"] += 1
+        raise
+    return _state_response()
 
 
 def _dispatch_inbox_task_internal(
@@ -4284,7 +7138,7 @@ def _dispatch_inbox_task_internal(
         design_preferences=design_preferences,
         target_assistant=target_assistant,
     )
-    with STATE_LOCK:
+    with PIPELINE_LOCK, STATE_LOCK:                                  # not in the middle of a build that would put the former project back
         if isinstance(design_preferences, dict) and design_preferences:
             STATE["current_spec"] = apply_design_preferences(
                 STATE["current_spec"],
@@ -4528,7 +7382,8 @@ def _build_exchange_bundle(
         stage_status = dict(STATE.get("stage_status") or {})
         stage_timings = dict(STATE.get("stage_timings") or {})
         last_provider = STATE.get("last_provider")
-        solver_meta = dict(STATE.get("solver_meta") or {})
+        solver_meta = check_choice.told(STATE.get("solver_meta") or {}, STATE.get("latest_mesh") is not None)
+        remarks = _active_notices(None, solver_meta)
         print_report = dict(STATE.get("print_report") or {})
         bed_fit = dict(STATE["bed_fit"]) if isinstance(STATE.get("bed_fit"), dict) else None
         split_report = dict(STATE["split_report"]) if isinstance(STATE.get("split_report"), dict) else None
@@ -4584,6 +7439,7 @@ def _build_exchange_bundle(
             "split_report": split_report,
         },
         "validation": val,
+        "notices": collect_notices(val, {"notices": remarks}),
         "preview": preview_payload,
         "downloads": {
             "stl": "/api/download/stl",
@@ -4686,6 +7542,7 @@ def api_ai_exchange_import(req: AIExchangeImportRequest) -> Dict[str, Any]:
     assistant = (req.assistant_name or "external_ai").strip() or "external_ai"
     applied_mode: str
     candidate: BionicSpec
+    start, patch_used = _project_now(), req.patch
 
     if req.spec is not None:
         raw_spec = req.spec.get("spec") if isinstance(req.spec.get("spec"), dict) and "bounding_box_mm" not in req.spec else req.spec
@@ -4695,9 +7552,7 @@ def api_ai_exchange_import(req: AIExchangeImportRequest) -> Dict[str, Any]:
             raise HTTPException(status_code=400, detail=f"Niepoprawny obiekt BionicSpec: {exc}") from exc
         applied_mode = "spec"
     elif req.patch is not None:
-        with STATE_LOCK:
-            cur_dict = STATE["current_spec"].model_dump()
-        candidate = _apply_spec_patch_dict(cur_dict, req.patch)
+        candidate = _apply_spec_patch_dict(start["spec"].model_dump(), req.patch)
         applied_mode = "patch"
     elif req.raw_text is not None and req.raw_text.strip():
         extracted = _extract_exchange_payload(req.raw_text)
@@ -4711,9 +7566,8 @@ def api_ai_exchange_import(req: AIExchangeImportRequest) -> Dict[str, Any]:
             applied_mode = "spec"
         else:
             patch_dict = extracted.get("patch") if isinstance(extracted.get("patch"), dict) else extracted
-            with STATE_LOCK:
-                cur_dict = STATE["current_spec"].model_dump()
-            candidate = _apply_spec_patch_dict(cur_dict, patch_dict)
+            candidate = _apply_spec_patch_dict(start["spec"].model_dump(), patch_dict)
+            patch_used = patch_dict
             applied_mode = "patch"
     else:
         raise HTTPException(status_code=400, detail="Podaj co najmniej jedno z pól: `spec`, `patch` lub `raw_text`.")
@@ -4724,6 +7578,7 @@ def api_ai_exchange_import(req: AIExchangeImportRequest) -> Dict[str, Any]:
             is_patch=(applied_mode == "patch"),
             provider_label=assistant,
         )
+        _settle_check(candidate, by_ai=True)
     val = validate_bionic_spec(candidate)
     val["formatted"] = format_validation_feedback(val)
     if req.validate_only:
@@ -4756,13 +7611,11 @@ def api_ai_exchange_import(req: AIExchangeImportRequest) -> Dict[str, Any]:
         source=src,
     )
     try:
-        _run_to_stage(
-            candidate,
-            target_stage=stage,
-            provider_label=provider_label,
-            ai_warning=ai_warn,
-            force_reset=(applied_mode == "spec"),
-        )
+        if applied_mode == "patch":
+            again = lambda project: _settle_check(_enforce_active_inbox_preferences(_apply_spec_patch_dict(project.model_dump(), patch_used), is_patch=True, provider_label=assistant), by_ai=True)  # noqa: E731
+            _on_newest(again, lambda project: _run_to_stage(project, target_stage=stage, provider_label=provider_label, ai_warning=ai_warn, force_reset=False, same_project=True), start)
+        else:
+            _run_to_stage(candidate, target_stage=stage, provider_label=provider_label, ai_warning=ai_warn, force_reset=True)
     except Exception as exc:
         _record_activity(f"❌ {assistant}: błąd importu ({exc})", state="error", source=src)
         raise
@@ -4857,6 +7710,7 @@ def api_critique_current_model(req: CritiqueRequest) -> Dict[str, Any]:
             cur_sm = dict(STATE.get("solver_meta") or {})
             cur_pr = dict(STATE.get("print_report") or {})
             cur_bf = dict(STATE.get("bed_fit") or {})
+            volume = abs(float(getattr(STATE.get("latest_mesh"), "volume", 0.0) or 0.0))
         res = run_single_critic_evaluation(
             router=ai_router,
             user_prompt=req.prompt,
@@ -4870,6 +7724,7 @@ def api_critique_current_model(req: CritiqueRequest) -> Dict[str, Any]:
             critic_model=req.critic_model,
             effort=req.effort,
             design_preferences=req.design_preferences,
+            volume_mm3=volume,
         )
         score = res.get("score_0_10")
         score_txt = f" ({score}/10)" if score is not None else ""
@@ -4897,7 +7752,7 @@ def _apply_iter_result_to_state(
     meta_copy = dict(solver_meta or {})
     with PIPELINE_LOCK:
         with STATE_LOCK:
-            STATE["current_spec"] = spec
+            STATE["current_spec"] = _settle_check(spec, by_ai=True)      # the user may have switched the check while the loop was running
             STATE["last_provider"] = provider_label
             STATE["ai_warning"] = warning_msg
             STATE["ai_fallback"] = bool(provider_label and "-> Syntezator" in str(provider_label))
@@ -4955,6 +7810,22 @@ def _apply_iter_result_to_state(
             STATE["state_version"] += 1
 
 
+def _move_results(folder: Path, meta: Dict[str, Any]) -> None:
+    """The files of a finished loop become those of the project: only now, when it is sure that the loop has the last word (caller holds PIPELINE_LOCK)."""
+    if not folder.is_dir():
+        return
+    for f in folder.iterdir():
+        if f.is_file():
+            shutil.copy2(f, OUTPUT_DIR / f.name)
+
+    def moved(v: Any) -> Any:
+        if isinstance(v, str) and v.startswith(str(folder)):
+            return str(OUTPUT_DIR) + v[len(str(folder)):]
+        return {k: moved(q) for k, q in v.items()} if type(v) is dict else [moved(q) for q in v] if type(v) is list else v
+
+    meta.update({k: moved(v) for k, v in meta.items()})
+
+
 def _prune_ai_jobs_locked(max_keep: int = 50) -> None:
     if len(AI_JOBS) <= max_keep:
         return
@@ -4977,6 +7848,24 @@ def _is_job_cancelled(job_id: str) -> bool:
     with JOBS_LOCK:
         job = AI_JOBS.get(job_id)
         return bool(job and job.get("cancel_requested"))
+
+
+def _own_words(wish: str) -> str:
+    """What the user wanted from the first word on, for a loop that goes on with a finished design: without it the AI gets "develop this form" and a list of curves."""
+    with STATE_LOCK:
+        rows, at = {v.get("version_id"): v for v in STATE.get("version_history") or []}, STATE.get("current_version_id")
+    said: List[str] = []
+    while at in rows and len(said) < 12:
+        v = rows.pop(at)
+        if v.get("kind") != "branch" and str(v.get("prompt") or "").strip():
+            said.append(str(v["prompt"]).strip())
+        at = v.get("parent_version_id")
+    if not said:
+        return wish
+    first, later = said[-1], said[-2::-1]
+    if guess_lang(first) == "en":
+        return f"THE IDEA OF THE USER FROM THE BEGINNING: “{first}”." + (f" Then the user asked: {'; '.join(later)}." if later else "") + f" NOW: {wish}"
+    return f"POMYSŁ UŻYTKOWNIKA OD POCZĄTKU: „{first}”." + (f" Potem prosił: {'; '.join(later)}." if later else "") + f" TERAZ: {wish}"
 
 
 @app.post("/api/ai/start_job", tags=["AI & Media"])
@@ -5041,8 +7930,9 @@ def api_start_ai_job(req: StartAIJobRequest) -> Dict[str, Any]:
         )
         return snap
 
-    with STATE_LOCK:
-        init_spec = STATE["current_spec"].model_copy(deep=True) if req.refine else None
+    start = _project_now()
+    init_spec = start["spec"] if req.refine else None
+    last_mark = {"mark": start["mark"]}                              # the project as the loop left it; anything else on the screen is the work of the user
     job_obj: Dict[str, Any] = {
         "job_id": job_id,
         "status": "running",
@@ -5057,11 +7947,25 @@ def api_start_ai_job(req: StartAIJobRequest) -> Dict[str, Any]:
         "steer_queue": [],
         "error": None,
         "warnings": [],
+        "kept_yours": False,
     }
+    final_dir = OUTPUT_DIR / f"_loop_{job_id}"
+
+    def _yours() -> bool:
+        """Has the user changed the project since the loop last touched it? From then on the loop only keeps its rounds."""
+        if not job_obj["kept_yours"] and _project_now()["mark"] != last_mark["mark"]:
+            with JOBS_LOCK:
+                job_obj["kept_yours"] = True
+            _record_activity("✋ Zmieniłeś projekt w trakcie, więc została Twoja wersja. Rundy czekają na liście.", state="running", source=norm_prov, message_en="✋ You changed the project meanwhile, so your version stayed. The rounds wait in the list.")
+        return bool(job_obj["kept_yours"])
+
     with JOBS_LOCK:
         AI_JOBS[job_id] = job_obj
         _prune_ai_jobs_locked()
         initial_snap = _snapshot_job(job_obj)
+    with STATE_LOCK:
+        named = STATE["current_spec"].project_name if req.refine else ""
+    begin_rounds(job_id, {"prompt": req.prompt, "project_name": named, "max_iterations": job_obj["max_iterations"], "provider": norm_prov, "model_name": req.model_name})
 
     def _worker() -> None:
         try:
@@ -5077,20 +7981,26 @@ def api_start_ai_job(req: StartAIJobRequest) -> Dict[str, Any]:
                 _record_activity(f"🤖 {norm_prov}: {step_txt}", state="running", source=norm_prov)
 
             def on_iter_done(rec, best_spec, best_mesh, best_sm, best_pr, best_bf, best_fem_tuple=None) -> None:
+                _yours()                                             # before the round is told to the screen
                 with JOBS_LOCK:
                     if job_obj.get("cancel_requested"):
                         raise DesignCancelledError("Anulowano przez użytkownika")
                     job_obj["history"].append(rec)
                     job_obj["latest_preview_url"] = rec.get("preview_url")
-                    job_obj["best_iteration"] = rec.get("iteration")
+                    best_no = rec.get("best_so_far_iteration") or rec.get("iteration")
+                    job_obj["best_iteration"] = best_no
                     try:
                         job_obj["best_so_far_spec"] = best_spec.model_dump()
                     except Exception:
                         pass
                     hist_copy = list(job_obj["history"])
+                note_rounds(job_id, history=hist_copy, best_iteration=best_no, kept_yours=job_obj["kept_yours"])       # before the next round: the program may not live to see its end
+                shown = next((h for h in hist_copy if h.get("iteration") == best_no), rec)       # the body on the screen is the best one, so its number and picture too
                 with PIPELINE_LOCK:
                     if _is_job_cancelled(job_id):
                         raise DesignCancelledError("Anulowano przez użytkownika")
+                    if _yours():
+                        return
                     _apply_iter_result_to_state(
                         spec=best_spec,
                         mesh=best_mesh,
@@ -5098,13 +8008,14 @@ def api_start_ai_job(req: StartAIJobRequest) -> Dict[str, Any]:
                         print_report=best_pr,
                         bed_fit=best_bf,
                         fem_tuple=best_fem_tuple,
-                        provider_label=f"{norm_prov}:{req.model_name or 'default'} (iter {rec['iteration']}/{job_obj['max_iterations']})",
-                        preview_path=rec.get("preview_path"),
-                        preview_url=rec.get("preview_url"),
+                        provider_label=f"{norm_prov}:{req.model_name or 'default'} (iter {shown['iteration']}/{job_obj['max_iterations']})",
+                        preview_path=shown.get("preview_path"),
+                        preview_url=shown.get("preview_url"),
                         history=hist_copy,
                         warning_msg=None,
                         copy_stl_from_tmp=True,
                     )
+                    last_mark["mark"] = _project_now()["mark"]
 
             def _is_job_paused() -> bool:
                 with JOBS_LOCK:
@@ -5124,7 +8035,7 @@ def api_start_ai_job(req: StartAIJobRequest) -> Dict[str, Any]:
 
             res = run_iterative_design(
                 router=ai_router,
-                user_prompt=req.prompt,
+                user_prompt=_own_words(req.prompt) if req.refine else req.prompt,
                 output_dir=OUTPUT_DIR,
                 job_id=job_id,
                 provider=norm_prov,
@@ -5137,35 +8048,49 @@ def api_start_ai_job(req: StartAIJobRequest) -> Dict[str, Any]:
                 reference_image_paths=ref_paths,
                 critic_provider=req.critic_provider,
                 critic_model=req.critic_model,
+                critic_effort=req.critic_effort,
                 architect_provider=req.architect_provider,
                 architect_model=req.architect_model,
                 stop_at_stage=req.stop_at_stage,
                 design_preferences=req.design_preferences,
                 on_progress=on_prog,
                 on_iteration_complete=on_iter_done,
+                on_iteration_body=lambda rec, made: keep_round(job_id, rec, made),
                 cancel_check=lambda: _is_job_cancelled(job_id),
                 pause_check=_is_job_paused,
                 steer_consumer=_consume_steer_note,
                 output_lock=PIPELINE_LOCK,
+                settle_spec=lambda s: _settle_check(s, by_ai=True),
+                check_later=lambda s: int(req.stop_at_stage) >= 3 and _final_check_wanted(s),
+                final_dir=final_dir,
+                still_wanted=lambda: not _yours(),
             )
             warn_str = " | ".join(res.get("warnings") or []) or None
             with PIPELINE_LOCK:
                 if _is_job_cancelled(job_id):
                     raise DesignCancelledError("Anulowano przez użytkownika")
-                _apply_iter_result_to_state(
-                    spec=res["best_spec"],
-                    mesh=res["mesh"],
-                    solver_meta=res["solver_meta"],
-                    print_report=res["print_report"],
-                    bed_fit=res["bed_fit"],
-                    fem_tuple=res.get("fem_tuple"),
-                    provider_label=res["provider_summary"],
-                    preview_path=res.get("final_preview_path"),
-                    preview_url=res.get("final_preview_url"),
-                    history=res["history"],
-                    warning_msg=warn_str,
-                    copy_stl_from_tmp=False,
-                )
+                if not _yours():
+                    _move_results(final_dir, res["solver_meta"])
+                    _apply_iter_result_to_state(
+                        spec=res["best_spec"],
+                        mesh=res["mesh"],
+                        solver_meta=res["solver_meta"],
+                        print_report=res["print_report"],
+                        bed_fit=res["bed_fit"],
+                        fem_tuple=res.get("fem_tuple"),
+                        provider_label=res["provider_summary"],
+                        preview_path=res.get("final_preview_path"),
+                        preview_url=res.get("final_preview_url"),
+                        history=res["history"],
+                        warning_msg=warn_str,
+                        copy_stl_from_tmp=False,
+                    )
+                    if int(req.stop_at_stage) >= 3 and res["mesh"] is not None and STATE.get("latest_mesh") is res["mesh"] and _final_check_wanted(res["best_spec"]):
+                        with JOBS_LOCK:
+                            job_obj["step"] = "Sprawdzam wytrzymałość gotowej bryły..."
+                        _check_built_body(res["best_spec"], res["mesh"])      # the same check as for every other body: the loop judged coarser ones, without buckling
+                    if (req.design_preferences or {}).get("own_settings"):
+                        say_settings(req.design_preferences["own_settings"])
             with JOBS_LOCK:
                 if job_obj.get("cancel_requested"):
                     job_obj["status"] = "cancelled"
@@ -5177,7 +8102,8 @@ def api_start_ai_job(req: StartAIJobRequest) -> Dict[str, Any]:
                     job_obj["warnings"] = res.get("warnings") or []
                     job_obj["step"] = f"Zakończono (wybrano iterację #{res['best_iteration']}/{len(res['history'])})"
                     job_obj["status"] = "completed"
-                    _record_activity(f"✅ {norm_prov}: {job_obj['step']}", state="ready", source=norm_prov)
+                done = job_obj["status"] == "completed"
+            _record_activity(f"✅ {norm_prov}: {job_obj['step']}" if done else f"⛔ {norm_prov}: anulowano przez użytkownika", state="ready" if done else "cancelled", source=norm_prov)      # never under JOBS_LOCK: the state asks for the jobs, so both would wait for ever
         except DesignCancelledError:
             with JOBS_LOCK:
                 job_obj["status"] = "cancelled"
@@ -5188,14 +8114,24 @@ def api_start_ai_job(req: StartAIJobRequest) -> Dict[str, Any]:
                 if job_obj.get("cancel_requested"):
                     job_obj["status"] = "cancelled"
                     job_obj["step"] = "Anulowano przez użytkownika"
-                    _record_activity(f"⛔ {norm_prov}: anulowano przez użytkownika", state="cancelled", source=norm_prov)
                 else:
                     job_obj["status"] = "failed"
                     job_obj["error"] = str(exc)
                     job_obj["step"] = f"Błąd pętli AI: {exc}"
-                    _record_activity(f"❌ {norm_prov}: błąd pętli AI — {exc}", state="error", source=norm_prov)
+                gone = job_obj["status"] == "cancelled"
+            _record_activity(f"⛔ {norm_prov}: anulowano przez użytkownika" if gone else f"❌ {norm_prov}: błąd pętli AI — {exc}", state="cancelled" if gone else "error", source=norm_prov)
 
-    t = threading.Thread(target=_worker, name=f"biotopo-{job_id}", daemon=True)
+    def _run() -> None:
+        try:
+            _worker()
+        finally:
+            shutil.rmtree(final_dir, ignore_errors=True)
+            with JOBS_LOCK:
+                end = {k: job_obj.get(k) for k in ("status", "best_iteration", "error", "kept_yours")}
+                end["history"] = list(job_obj["history"])
+            note_rounds(job_id, **end)
+
+    t = threading.Thread(target=_run, name=f"biotopo-{job_id}", daemon=True)
     t.start()
     return initial_snap
 
@@ -5291,8 +8227,9 @@ def api_restore_best_ai_job(job_id: str) -> Dict[str, Any]:
     if not isinstance(best_raw, dict):
         raise HTTPException(status_code=404, detail="Brak zapisanej iteracji Best-So-Far dla tego zadania.")
     spec = BionicSpec.model_validate(best_raw)
-    with STATE_LOCK:
-        STATE["current_spec"] = spec
+    with PIPELINE_LOCK, STATE_LOCK:
+        _settle_check(spec, by_ai=True)
+        _invalidate_for_spec(spec)
         STATE["state_version"] += 1
         sv = STATE["state_version"]
     return {"ok": True, "job_id": job_id, "best_iteration": best_iter, "state_version": sv, "spec": spec.model_dump()}
@@ -5344,12 +8281,29 @@ def _list_saved_projects() -> List[Dict[str, Any]]:
     return items
 
 
+def _clean_split(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Settings of a split from a project file: only known fields with sensible values, the rest is left out."""
+    out: Dict[str, Any] = {}
+    for k, v in raw.items():
+        if k not in PrintPrepRequest.model_fields or k in ("spec", "skeleton"):
+            continue
+        try:
+            got = getattr(PrintPrepRequest.model_validate({k: v}), k)
+        except ValidationError:
+            continue
+        out[k] = [q.model_dump(exclude_none=True) if isinstance(q, BaseModel) else q for q in got] if isinstance(got, list) else got.model_dump(exclude_none=True) if isinstance(got, BaseModel) else got
+        if k == "bone_core" and got is None:
+            del out[k]
+    return out
+
+
 class SaveProjectRequest(BaseModel):
     name: Optional[str] = None
     spec: Optional[Dict[str, Any]] = None
     project_id: Optional[str] = None
     overwrite: bool = False
     thumbnail_data_url: Optional[str] = None
+    split: Optional[Dict[str, Any]] = Field(default=None, description="Ustawienia podziału z pliku projektu, gdy podziału jeszcze nie policzono")
 
 
 @app.get("/api/printer_profiles", tags=["Druk 3D & Profile"])
@@ -5480,6 +8434,7 @@ def api_save_project(req: Optional[SaveProjectRequest] = Body(default=None)) -> 
             "active_stage": int(STATE.get("active_stage", 4)),
             "provider_label": STATE.get("last_provider", "saved"),
             "spec": spec_dump,
+            **({"split": {k: v for k, v in kept.items() if k != "project"}} if (kept := _split_settings(spec_obj) or (_clean_split(req.split) if req and req.split else None)) else {}),
             "solver_meta": {
                 "faces": STATE.get("solver_meta", {}).get("faces", 0),
                 "structural_label": STATE.get("solver_meta", {}).get("structural_label", ""),
@@ -5526,18 +8481,29 @@ def api_open_project(project_id: str) -> Dict[str, Any]:
         spec = BionicSpec.model_validate(data["spec"])
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Uszkodzony lub niepoprawny plik projektu: {exc}") from exc
-    target_stage = max(1, min(4, int(data.get("active_stage") or 4)))
-    res = _run_to_stage(
-        spec,
-        target_stage=target_stage,
-        provider_label=f"Projekt: {data.get('name', spec.project_name)}",
-        force_reset=True,
-    )
-    with STATE_LOCK:
-        STATE["active_project_id"] = str(data.get("id") or project_id)
-        STATE["active_project_name"] = str(data.get("name") or spec.project_name)
+    stage = data.get("active_stage")
+    target_stage = max(1, min(4, stage if isinstance(stage, int) else 4))
+    spec = _settle_check(spec, own_choice=True)
+    with PIPELINE_LOCK, _former_body_back():
+        _need_body(spec)                                             # refused here: nothing has changed, the former project keeps its name
+        with STATE_LOCK:                                             # until it is open: a failure on the way must not leave this design under the name of the former project, where a save would overwrite it
+            STATE["active_project_id"] = STATE["active_project_name"] = None
+        res = _run_to_stage(spec, target_stage=target_stage, provider_label=f"Projekt: {data.get('name', spec.project_name)}", force_reset=True)
+        with STATE_LOCK:
+            _forget_versions()
+            STATE["active_project_id"] = str(data.get("id") or project_id)
+            STATE["active_project_name"] = str(data.get("name") or spec.project_name)
+            kept = data.get("split")
+            STATE["split_settings"] = {**_clean_split(kept), "project": spec.project_name, "shape": _shape_key(spec)} if isinstance(kept, dict) else None
+            verdict = (STATE.get("solver_meta") or {}).get("verdict") or {}
+    name = str(data.get("name") or spec.project_name)                # the headline speaks about the project on the screen, not about the last one
+    _record_activity(f"📂 Otwarto projekt „{name}”. " + (verdict.get("pl") or "Gotowej bryły jeszcze nie sprawdzono."), state="ready", source="ui",
+                     message_en=f"📂 Opened the project “{name}”. " + (verdict.get("en") or "The finished body has not been checked yet."))
+    res.update({k: v for k, v in _state_response().items() if k in ("activity_log", "activity_version", "active_operation", "state_version")})
     res["active_project_id"] = STATE["active_project_id"]
     res["active_project_name"] = STATE["active_project_name"]
+    with STATE_LOCK:
+        res["split_settings"] = _split_settings(spec)
     return res
 
 
@@ -5559,8 +8525,13 @@ def api_delete_project(project_id: str) -> Dict[str, Any]:
 
 @app.get("/api/project/export_bundle", tags=["Projekty"])
 def api_export_project_bundle() -> StreamingResponse:
+    """Paczka projektu: `.biotop.json`, pliki STL i reszta. Bryła z pliku jedzie w środku (`bodies/`), więc paczkę otworzy inny komputer: POST /api/project/import_bundle."""
+    from biotopo.engine.external_body import save_body
+    from biotopo.engine.project_package import add_bodies
+
     with STATE_LOCK:
         spec_obj: BionicSpec = STATE["current_spec"].model_copy(deep=True)
+        shown_body = STATE.get("latest_mesh") if spec_obj.external_body is not None and STATE.get("external_body_id") == spec_obj.external_body.body_id else None
         safe_stem = _safe_download_stem(spec_obj.project_name)
         safe_cad = re.sub(r"[^A-Za-z0-9_.-]+", "_", spec_obj.project_name).strip("_") or "Bionic_Part"
         solver_meta = dict(STATE.get("solver_meta") or {})
@@ -5578,52 +8549,107 @@ def api_export_project_bundle() -> StreamingResponse:
             "print_report": STATE.get("print_report", {}),
             "bed_fit": STATE.get("bed_fit"),
         }
+        old = STATE["stage_status"].get("mesh") == "stale"                   # the files on the disk are of the project before the change
+        if old:
+            summary.update(solver_meta={}, print_report={}, bed_fit=None, body="stale")
         spec_json = json.dumps(spec_obj.model_dump(), ensure_ascii=False, indent=2)
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(f"{safe_stem}.biotop.json", spec_json)
+        if spec_obj.external_body is not None:                       # the project itself has only the fingerprint of the body
+            if shown_body is not None:
+                save_body(shown_body, _bodies_dir())
+            if add_bodies(zf, spec_obj.external_body, _bodies_dir()):
+                zf.writestr("BRAK_BRYLY_NO_BODY.txt", "W tej paczce nie ma bryły z pliku, bo program nie ma już jej zapisu. Na innym komputerze trzeba ją wczytać jeszcze raz.\n"
+                                                      "This package has no body from a file, because the program does not have it stored any more. It has to be imported again on another computer.\n")
         zf.writestr("summary.json", json.dumps(summary, ensure_ascii=False, indent=2, default=str))
-        stl_path = Path(stl_raw) if stl_raw else (OUTPUT_DIR / "latest_bionic.stl")
-        if stl_path.is_file():
-            zf.write(stl_path, arcname=f"{safe_stem}.stl")
-        obj_path = Path(obj_raw) if obj_raw else (OUTPUT_DIR / "latest_bionic.obj")
-        if obj_path.is_file():
-            zf.write(obj_path, arcname=f"{safe_stem}.obj")
-        ply_path = OUTPUT_DIR / "latest_stress.ply"
-        if ply_path.is_file():
-            zf.write(ply_path, arcname=f"{safe_stem}_stress.ply")
-        if preview_raw and Path(preview_raw).is_file():
-            zf.write(Path(preview_raw), arcname=f"{safe_stem}_multiview.png")
-        fw_zip = OUTPUT_DIR / "formwork_mold.zip"
-        if _has_formwork_zip(spec_obj) and fw_zip.is_file():
-            zf.write(fw_zip, arcname=f"{safe_stem}_formwork_mold.zip")
-        mm_zip = OUTPUT_DIR / "modular_mold_bundle.zip"
-        if _is_modular_mold_active(spec_obj) and mm_zip.is_file():
-            zf.write(mm_zip, arcname=f"{safe_stem}_modular_mold_bundle.zip")
-        if split_report:
-            sz_raw = split_report.get("zip_path")
-            sz_path = Path(sz_raw) if sz_raw else (OUTPUT_DIR / "latest_split_parts.zip")
-            if sz_path.is_file():
-                zf.write(sz_path, arcname=f"{safe_stem}_split_parts.zip")
-        fcstd_raw = cad_files.get("fcstd_path")
-        fcstd_path = Path(fcstd_raw) if fcstd_raw else (OUTPUT_DIR / f"{safe_cad}.FCStd")
-        if fcstd_path.is_file():
-            zf.write(fcstd_path, arcname=f"{safe_stem}.FCStd")
-        step_raw = cad_files.get("step_path")
-        step_path = Path(step_raw) if step_raw else (OUTPUT_DIR / f"{safe_cad}_interfaces.step")
-        if step_path.is_file():
-            zf.write(step_path, arcname=f"{safe_stem}_interfaces.step")
-        blend_raw = blender_files.get("blend_path")
-        blend_path = Path(blend_raw) if blend_raw else (OUTPUT_DIR / f"{safe_cad}.blend")
-        if blend_path.is_file():
-            zf.write(blend_path, arcname=f"{safe_stem}.blend")
+        if old:
+            zf.writestr("BRYLA_DO_ZBUDOWANIA_BUILD_AGAIN.txt", "Projekt zmienił się po zbudowaniu bryły, więc starej bryły tu nie ma. Otwórz projekt i zbuduj go od nowa.\n"
+                                                               "The project has changed since the body was built, so the old body is not here. Open the project and build it again.\n")
+        else:
+            stl_path = Path(stl_raw) if stl_raw else (OUTPUT_DIR / "latest_bionic.stl")
+            if stl_path.is_file():
+                zf.write(stl_path, arcname=f"{safe_stem}.stl")
+            obj_path = Path(obj_raw) if obj_raw else (OUTPUT_DIR / "latest_bionic.obj")
+            if obj_path.is_file():
+                zf.write(obj_path, arcname=f"{safe_stem}.obj")
+            ply_path = _stress_ply_file()
+            if ply_path.is_file():
+                zf.write(ply_path, arcname=f"{safe_stem}_stress.ply")
+            if preview_raw and Path(preview_raw).is_file():
+                zf.write(Path(preview_raw), arcname=f"{safe_stem}_multiview.png")
+            fw_zip = OUTPUT_DIR / "formwork_mold.zip"
+            if _has_formwork_zip(spec_obj) and fw_zip.is_file():
+                zf.write(fw_zip, arcname=f"{safe_stem}_formwork_mold.zip")
+            mm_zip = OUTPUT_DIR / "modular_mold_bundle.zip"
+            if _is_modular_mold_active(spec_obj) and mm_zip.is_file():
+                zf.write(mm_zip, arcname=f"{safe_stem}_modular_mold_bundle.zip")
+            if split_report:
+                sz_raw = split_report.get("zip_path")
+                sz_path = Path(sz_raw) if sz_raw else (OUTPUT_DIR / "latest_split_parts.zip")
+                if sz_path.is_file():
+                    zf.write(sz_path, arcname=f"{safe_stem}_split_parts.zip")
+            fcstd_raw = cad_files.get("fcstd_path")
+            fcstd_path = Path(fcstd_raw) if fcstd_raw else (OUTPUT_DIR / f"{safe_cad}.FCStd")
+            if fcstd_path.is_file():
+                zf.write(fcstd_path, arcname=f"{safe_stem}.FCStd")
+            step_raw = cad_files.get("step_path")
+            step_path = Path(step_raw) if step_raw else (OUTPUT_DIR / f"{safe_cad}_interfaces.step")
+            if step_path.is_file():
+                zf.write(step_path, arcname=f"{safe_stem}_interfaces.step")
+            blend_raw = blender_files.get("blend_path")
+            blend_path = Path(blend_raw) if blend_raw else (OUTPUT_DIR / f"{safe_cad}.blend")
+            if blend_path.is_file():
+                zf.write(blend_path, arcname=f"{safe_stem}.blend")
     buf.seek(0)
     return StreamingResponse(
         buf,
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{safe_stem}.biotop.zip"'},
     )
+
+
+@app.post("/api/project/import_bundle", tags=["Projekty"])
+def api_import_project_bundle(file: UploadFile = File(..., description="Paczka .biotop.zip")) -> Dict[str, Any]:
+    """Otwiera paczkę `.biotop.zip` z `GET /api/project/export_bundle`, także z bryłą z pliku. Gdy się nie uda, obecny projekt zostaje bez zmian.
+
+    Odcisk bryły musi się zgadzać, a jej szczelność i kawałki program sprawdza od nowa.
+    """
+    from biotopo.engine.external_body import BodyError, save_body
+    from biotopo.engine.project_package import MAX_PACKAGE_BYTES, read_package, record_of
+
+    name = Path(str(file.filename or "paczka.biotop.zip")).name
+    size = file.file.seek(0, os.SEEK_END)
+    file.file.seek(0)
+    if size > MAX_PACKAGE_BYTES:
+        raise HTTPException(status_code=413, detail={"pl": f"Paczka jest za duża (ponad {MAX_PACKAGE_BYTES // 1048576} MB). Obecny projekt został bez zmian.", "en": f"The package is too large (over {MAX_PACKAGE_BYTES // 1048576} MB). The present project has not changed."})
+    with PIPELINE_LOCK:
+        try:
+            spec, stage, bodies = read_package(file.file, _bodies_dir())
+            records = {}
+            if spec.external_body is not None and spec.external_body.body_id in bodies:
+                records[spec.external_body.body_id] = record_of(bodies[spec.external_body.body_id], spec.external_body)
+        except BodyError as exc:
+            raise HTTPException(status_code=422, detail={"pl": exc.pl, "en": exc.en}) from exc
+        except MemoryError as exc:
+            raise HTTPException(status_code=413, detail={"pl": "Za mało pamięci na bryłę z tej paczki. Obecny projekt został bez zmian.", "en": "Not enough memory for the body in this package. The present project has not changed."}) from exc
+        for mesh in bodies.values():
+            save_body(mesh, _bodies_dir())
+        for ident, facts in records.items():
+            path = _bodies_dir() / f"{ident}.info.json"
+            if not path.is_file():                                   # imported here before: its own record knows more
+                path.write_text(json.dumps(facts, ensure_ascii=False), encoding="utf-8")
+        if spec.external_body is not None:
+            _prune_bodies(keep=spec.external_body.body_id)
+        with STATE_LOCK:                                             # before the build: see api_open_project
+            STATE["active_project_id"] = STATE["active_project_name"] = None
+        res = _run_to_stage(_settle_check(spec, own_choice=True), target_stage=stage, provider_label=f"Plik: {name[:80]}", force_reset=True)
+        with STATE_LOCK:
+            _forget_versions()
+    _record_activity(f"📂 Otwarto paczkę projektu „{spec.project_name}”", state="ready", source="ui", message_en=f"📂 Opened the project package “{spec.project_name}”")
+    res.update({k: v for k, v in _state_response().items() if k in ("activity_log", "activity_version", "active_operation", "state_version", "active_project_id", "active_project_name")})
+    return res
 
 
 def _default_variant_strategies(base_spec: BionicSpec) -> List[Dict[str, Any]]:
@@ -5965,7 +8991,7 @@ def api_variants_select(req: VariantSelectRequest) -> Dict[str, Any]:
     if spec_dict is None:
         raise HTTPException(status_code=404, detail=f"Nie znaleziono wariantu {req.variant_id} w paczce {req.batch_id}")
 
-    chosen = BionicSpec.model_validate(spec_dict)
+    chosen = _settle_check(BionicSpec.model_validate(spec_dict), by_ai=True)
     if req.run_hd:
         chosen.bionic.mesh_quality = req.target_quality
         chosen.bionic.exact_cad_booleans = True
@@ -5975,6 +9001,7 @@ def api_variants_select(req: VariantSelectRequest) -> Dict[str, Any]:
         target_stage=4 if req.run_hd else 1,
         provider_label=f"Galeria Wariantów ({clean_vid})",
         force_reset=True,
+        same_project=True,
     )
 
 
@@ -6005,12 +9032,19 @@ def api_import_subscription_json(req: ImportJsonRequest) -> Dict[str, Any]:
             status_code=400,
             detail=f"Nie udało się odczytać poprawnego JSON BionicSpec: {parse_err or 'brak obiektu JSON'}",
         )
+    _need_body(spec)
     with STATE_LOCK:
         prev_vid = STATE.get("current_version_id")
         prev_spec = STATE["current_spec"].model_copy(deep=True) if (req.as_refinement and prev_vid) else None
         prev_meta = dict(STATE.get("solver_meta") or {}) if (req.as_refinement and prev_vid) else None
 
     spec = _enforce_active_inbox_preferences(spec, is_patch=bool(req.as_refinement), provider_label=req.provider_label)
+    if req.own_settings:
+        spec = hold(spec, req.own_settings)
+        if req.stop_at_stage >= 3 and not req.as_refinement:
+            spec = to_own_size(spec, req.own_settings, time.monotonic())
+        spec.design_choices = chosen_keys(flat(req.own_settings), overrides=True)
+    _settle_check(spec, by_ai=not req.from_file, own_choice=req.from_file)
     val = validate_bionic_spec(spec)
     val["formatted"] = format_validation_feedback(val)
     invalid_spec = not bool(val.get("ok", True))
@@ -6032,23 +9066,26 @@ def api_import_subscription_json(req: ImportJsonRequest) -> Dict[str, Any]:
         source=src,
     )
     try:
-        _run_to_stage(
-            spec,
-            target_stage=stage,
-            provider_label=req.provider_label,
-            ai_warning=ai_warn,
-            force_reset=not req.as_refinement,
-        )
-        with STATE_LOCK:
-            final_spec = STATE["current_spec"].model_copy(deep=True)
-        ver_entry = _record_version_snapshot(
-            kind="webchat_refine" if req.as_refinement else "webchat_generate",
-            prompt=(req.prompt_note or spec.description or spec.project_name).strip(),
-            spec=final_spec,
-            parent_version_id=prev_vid if req.as_refinement else None,
-            prev_spec=prev_spec,
-            prev_meta=prev_meta,
-        )
+        with PIPELINE_LOCK:
+            _run_to_stage(
+                spec,
+                target_stage=stage,
+                provider_label=req.provider_label,
+                ai_warning=ai_warn,
+                force_reset=not req.as_refinement,
+            )
+            if req.own_settings:
+                say_settings(req.own_settings)
+            with STATE_LOCK:
+                final_spec = STATE["current_spec"].model_copy(deep=True)
+            ver_entry = _record_version_snapshot(
+                kind="webchat_refine" if req.as_refinement else "webchat_generate",
+                prompt=(req.prompt_note or spec.description or spec.project_name).strip(),
+                spec=final_spec,
+                parent_version_id=prev_vid if req.as_refinement else None,
+                prev_spec=prev_spec,
+                prev_meta=prev_meta,
+            )
         _record_activity(
             f"✅ Zastosowano model '{spec.project_name}' ({req.provider_label}, Etap {stage})",
             state="ready",
@@ -6123,6 +9160,8 @@ def _ensure_cached_fem_data() -> Tuple[BionicSpec, Any, Tuple[int, int, int], An
             spec: BionicSpec = STATE["current_spec"].model_copy(deep=True)
             cached = STATE.get("cached_fem")
             cache_key = _fem_cache_key(spec)
+        if spec.external_body is not None:
+            raise HTTPException(status_code=409, detail="Wczytana bryła nie ma pól z optymalizacji. Linie sił pojawią się po kontroli gotowej bryły. / A body from a file has no optimiser fields. Force lines appear after the finished-body check.")
         if cached is None or cached.get("key") != cache_key:
             _run_stage2_fem(spec)
             with STATE_LOCK:
@@ -6137,7 +9176,12 @@ def _ensure_cached_fem_data() -> Tuple[BionicSpec, Any, Tuple[int, int, int], An
 
 
 def _compute_wolff_lines_payload() -> Dict[str, Any]:
-    """Compute Wolff principal stress streamlines from cached (or freshly solved) Stage 2 FEM."""
+    """Force lines: from the finished-body check of the shown body when there is one, else from the Stage 2 optimiser field."""
+    with STATE_LOCK:
+        lines, here = STATE.get("check_lines"), STATE.get("latest_mesh")
+    if isinstance(lines, dict) and here is not None and lines.get("mesh_id") == id(here):
+        res = trace_wolff_streamlines(lines["solid"], lines["dirs"], lines["sigmas"], lines["bounds_mm"], max_lines=64)
+        return {**res, "dims": list(lines["solid"].shape), "bounds_mm": [list(b) for b in lines["bounds_mm"]], "source": "final_check", "case": lines["case"]}
     spec, fem_res, dims, bounds_mm = _ensure_cached_fem_data()
     pdirs = getattr(fem_res, "principal_dirs", None)
     psigmas = getattr(fem_res, "principal_sigmas", None)
@@ -6242,6 +9286,11 @@ class ShellFormfindRequest(BaseModel):
     q_uniform: float = 0.0
     soil: Optional[Dict[str, float]] = None
     model_scale: float = Field(default=50.0, ge=1.0, le=500.0)
+    apply_to_state: bool = Field(default=False, description="Make the found form the current project: the shell with a rim, arches along openings, supports and loads (whole and halves)")
+    project_name: str = "Powloka_Z_Rownowagi"
+    material_id: str = "reinforced_concrete"
+    live_kpa: float = Field(default=1.0, ge=0.0, le=50.0, description="Snow or another load on the surface for the check [kPa]")
+    stop_at_stage: int = Field(default=1, ge=1, le=4)
 
 
 class BesoFenestrationRequest(BaseModel):
@@ -6371,7 +9420,7 @@ def _handle_plate_stress_map(
                 _run_to_stage(spec, target_stage=target_stage, force_reset=False)
             else:
                 with STATE_LOCK:
-                    STATE["current_spec"] = spec
+                    _invalidate_for_spec(spec)
                     STATE["state_version"] += 1
 
         with STATE_LOCK:
@@ -6662,10 +9711,21 @@ def api_architectural_shell_formfind(req: ShellFormfindRequest) -> Dict[str, Any
         )
     except (ValueError, KeyError, TypeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {
+    resp: Dict[str, Any] = {
         "summary": form.summary(),
         "primitive": form.primitive(model_scale=req.model_scale),
+        "applied_to_state": bool(req.apply_to_state),
     }
+    if req.apply_to_state:
+        try:
+            spec = shell_spec(form, req.project_name, req.material_id, req.model_scale, req.live_kpa)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _run_to_stage(spec, target_stage=req.stop_at_stage, provider_label="shell_formfinding:equilibrium", force_reset=True)
+        resp["spec"] = spec.model_dump()
+        with STATE_LOCK:
+            resp["state_version"], resp["active_stage"] = STATE["state_version"], STATE["active_stage"]
+    return resp
 
 
 @app.post("/api/fenestration/beso", tags=["Morfogeneza & Pola"])
@@ -6760,7 +9820,7 @@ def api_specimen_report() -> HTMLResponse:
     """Render a standalone bilingual Living Specimen Report (Karta Okazu) HTML page."""
     with STATE_LOCK:
         spec: BionicSpec = STATE["current_spec"].model_copy(deep=True)
-        sm = dict(STATE.get("solver_meta") or {})
+        sm = check_choice.told(STATE.get("solver_meta") or {}, STATE.get("latest_mesh") is not None)
         pr = dict(STATE.get("print_report") or {})
         state_ver = int(STATE.get("state_version") or 0)
         preview_raw = STATE.get("preview_render_path")
@@ -6985,6 +10045,10 @@ def api_download_skeleton_json() -> FileResponse:
         solver_meta = dict(STATE.get("solver_meta") or {})
         safe_stem = _safe_download_stem(spec.project_name) if spec is not None else "biotopo"
 
+        old = STATE["stage_status"].get("mesh") == "stale"
+
+    if spec is not None and mesh is not None and old:
+        raise HTTPException(status_code=409, detail="Projekt zmienił się po zbudowaniu bryły. Zbuduj ją od nowa (Etap 3). / The project has changed since the body was built. Build it again (Stage 3).")
     if spec is None or mesh is None:
         raise HTTPException(
             status_code=404,
@@ -7114,7 +10178,8 @@ def api_download_3mf() -> FileResponse:
             safe_stem = _safe_download_stem(spec.project_name)
             mesh = STATE.get("latest_mesh")
             preview_raw = STATE.get("preview_render_path")
-        if mesh is None:
+            old = STATE["stage_status"].get("mesh") == "stale"               # the body of the project before the change
+        if mesh is None or old:
             with STATE_LOCK:
                 need_mesh, _ = _mesh_needs_rebuild_locked()
             if need_mesh:
@@ -7243,8 +10308,13 @@ def api_download(fmt: str, step_mode: Optional[str] = None) -> FileResponse:
             if not obj_path.is_file():
                 raise HTTPException(status_code=404, detail="Plik OBJ nie został jeszcze wygenerowany.")
             return FileResponse(obj_path, filename=f"{safe_stem}.obj")
+        if fmt == "ply" and spec.external_body is not None:
+            ply_path = OUTPUT_DIR / "latest_checked_stress.ply"
+            if not STATE.get("stress_ply_url") or not ply_path.is_file():
+                raise HTTPException(status_code=409, detail="Mapa naprężeń powstanie po kontroli tej bryły. / The stress map appears after this body is checked.")
+            return FileResponse(ply_path, filename=f"{safe_stem}_stress.ply")
         if fmt == "ply":
-            ply_path = OUTPUT_DIR / "latest_stress.ply"
+            ply_path = _stress_ply_file()
             if not ply_path.is_file():
                 _run_stage3_mesh()
             if not ply_path.is_file():
@@ -7303,6 +10373,44 @@ def api_download(fmt: str, step_mode: Optional[str] = None) -> FileResponse:
     raise HTTPException(status_code=400, detail="Nieznany format pliku")
 
 
+KEEP_PROJECT = "True: when the AI does not answer, stop with HTTP 503 and leave the project as it is, instead of building a template of the program"
+
+
+def _why_silent(why: Any) -> Dict[str, str]:
+    """The reason in one plain sentence; only what the error itself says, never a guess."""
+    said = str(why or "")
+    cause = said.rpartition("Szczegóły:")[2].lower()
+    if "przekroczony czas" in cause or "przekroczono limit czasu" in cause or "timed out" in cause:
+        return {"pl": "Nie zdążyło odpowiedzieć w wyznaczonym czasie.", "en": "It did not answer in the time it had."}
+    if re.search(r"usage limit|rate limit|limit reached|hit your limit|quota|\b429\b", cause):
+        return {"pl": "Skończył się limit tego AI.", "en": "The limit of this AI is used up."}
+    if re.search(r"\b401\b|\b403\b|not logged in|/login|unauthorized|authentication", cause):
+        return {"pl": "To AI nie jest zalogowane na tym komputerze.", "en": "This AI is not signed in on this computer."}
+    if "nie dała się wczytać" in said:
+        return {"pl": "Odpowiedź przyszła, ale nie dało się z niej zbudować bryły.", "en": "An answer came, but no body could be built from it."}
+    if "pusta odpowiedź" in said:
+        return {"pl": "Odpowiedź była pusta.", "en": "The answer was empty."}
+    return {"pl": "Program nie zna przyczyny. Szczegóły są w jego dzienniku.", "en": "The program does not know the reason. The details are in its log."}
+
+
+def _ai_silent(provider: str, why: Any, *, model: Optional[str] = None, effort: Optional[str] = None, began: Optional[float] = None) -> HTTPException:
+    name = str(next((p.get("name") for p in ai_router.get_status()["providers"] if p.get("id") == ai_router._normalize_provider(provider)), provider)).split(" (")[0]
+    pl, en = f"„{name}” nie dało projektu. Nic się nie zmieniło.", f"“{name}” gave no design. Nothing has changed."
+    logger.warning("AI gave no design: provider=%s model=%s effort=%s after %.0f s: %s", provider, model or "-", effort or "-", time.monotonic() - began if began else 0.0, str(why or "no reason given")[:600].replace("\n", " "))
+    _record_activity(f"⛔ {pl}", state="error", source="ai", message_en=f"⛔ {en}")
+    with STATE_LOCK:
+        STATE["generation_stages"] = _default_generation_stages()
+    return HTTPException(status_code=503, detail={"code": "ai_silent", "pl": pl, "en": en, "why": _why_silent(why), "details": str(why or "")})
+
+
+def _unless_dropped(since: float) -> None:
+    """An answer of the AI that came after the user had stopped the work must not replace the project."""
+    if _dropped(since):
+        with STATE_LOCK:
+            STATE["generation_stages"] = _default_generation_stages()
+        raise HTTPException(status_code=409, detail={"code": "cancelled", "pl": "Przerwane. Projekt został bez zmian.", "en": "Stopped. The project stays as it was."})
+
+
 class AutoPlanRequest(BaseModel):
     prompt: str
     provider: str = "heuristic_bionic"
@@ -7323,6 +10431,13 @@ class AutoGenerateRequest(BaseModel):
     stop_at_stage: int = 4
     mesh_quality: Optional[str] = None
     lang: str = "pl"
+    own_settings: bool = Field(default=False, description="`manual_overrides` are all the settings on the user's screen: they win with the AI, also after its answer; what could not stay comes back in `changed_settings`")
+    priorities: List[str] = Field(default_factory=list, description=f"Goals ticked by the user, none by default: {', '.join(PRIORITIES)}")
+    keep_project: bool = Field(default=False, description=KEEP_PROJECT)
+    alive: bool = Field(default=False, description="Ribs, windows, freedom beyond the outline, two scales and soft roots follow the imagination (biotopo/alive.py); those in `manual_overrides` stay")
+    real_size: bool = Field(default=False, description="A size in `manual_overrides` is that of the real thing: when the design is a 1:50 model of a building, the model gets a fiftieth of it")
+    sketch_id: Optional[str] = Field(default=None, description="Draw the form on this force sketch (POST /api/sketch): its supports, surfaces, loads and free places stay, its limbs are the skeleton")
+    sketch_variant: int = Field(default=1, ge=1, le=4)
 
 
 class RefineModelRequest(BaseModel):
@@ -7336,6 +10451,9 @@ class RefineModelRequest(BaseModel):
     stop_at_stage: int = 4
     mesh_quality: Optional[str] = None
     lang: str = "pl"
+    own_settings: bool = Field(default=False, description="`manual_overrides` are all the settings on the user's screen: they win with the AI, also after its answer; what could not stay comes back in `changed_settings`")
+    priorities: Optional[List[str]] = Field(default=None, description="Goals ticked by the user; left out = those saved in the project")
+    keep_project: bool = Field(default=False, description=KEEP_PROJECT)
 
 
 class SaveRecipeRequest(BaseModel):
@@ -7384,13 +10502,15 @@ def _record_version_snapshot(
     parent_version_id: Optional[str] = None,
     prev_spec: Optional[BionicSpec] = None,
     prev_meta: Optional[Dict[str, Any]] = None,
+    aside: bool = False,
 ) -> Dict[str, Any]:
+    """`aside`: a proposal that was not built, because the project had been changed meanwhile; it can be chosen like every version."""
     with STATE_LOCK:
         hist: List[Dict[str, Any]] = list(STATE.get("version_history") or [])
         next_num = len(hist) + 1
         vid = f"v{next_num}"
-        cur_meta = dict(STATE.get("solver_meta") or {})
-        cur_rep = dict(STATE.get("print_report") or {})
+        cur_meta = {} if aside else check_choice.told(STATE.get("solver_meta") or {}, STATE.get("latest_mesh") is not None)
+        cur_rep = {} if aside else dict(STATE.get("print_report") or {})
         diff = (
             compute_spec_diff(prev_spec, spec, old_meta=prev_meta, new_meta=cur_meta)
             if prev_spec is not None
@@ -7409,6 +10529,9 @@ def _record_version_snapshot(
         }
         hist.append(entry)
         STATE["version_history"] = hist
+        if aside:
+            entry["aside"] = True
+            return entry
         STATE["current_version_id"] = vid
         if auto_plan is not None:
             STATE["last_auto_plan"] = auto_plan
@@ -7425,6 +10548,7 @@ def _find_version_locked(version_id: str) -> Optional[Dict[str, Any]]:
 @app.post("/api/ai/auto_plan", tags=["AI & Media"])
 def api_ai_auto_plan(req: AutoPlanRequest) -> Dict[str, Any]:
     """Analyze the main prompt and return all auto-selected parameters + nature strategy autofusion weights."""
+    began = time.monotonic()
     with STATE_LOCK:
         cur_spec = STATE["current_spec"] if req.refine else None
     plan, used_provider, warning = analyze_prompt_auto_plan(
@@ -7437,6 +10561,7 @@ def api_ai_auto_plan(req: AutoPlanRequest) -> Dict[str, Any]:
         refine=req.refine,
         lang=req.lang,
     )
+    _unless_dropped(began)
     with STATE_LOCK:
         STATE["last_auto_plan"] = plan
     return {
@@ -7449,16 +10574,41 @@ def api_ai_auto_plan(req: AutoPlanRequest) -> Dict[str, Any]:
     }
 
 
+def _forces_of(req: AutoGenerateRequest) -> Optional[Dict[str, Any]]:
+    """The list of forces the user saw and may have changed; None when there is none or it belongs to another description."""
+    from biotopo.plan_forces import set_by_hand
+
+    plan = req.auto_plan or {}
+    given = plan.get("forces")
+    if not isinstance(given, dict) or not isinstance(given.get("items"), list) or str(given.get("prompt") or plan.get("prompt") or req.prompt).strip() != req.prompt.strip():
+        return None
+    return {**given, "items": [q.model_dump(mode="json") for q in set_by_hand(clean_forces(given["items"]), req.manual_overrides)]}
+
+
 @app.post("/api/ai/auto_generate", tags=["AI & Media"])
 def api_ai_auto_generate(req: AutoGenerateRequest) -> Dict[str, Any]:
     """Prompt-First 1-click generation: analyze word -> autofuse strategies -> compute params -> build 3D geometry -> record vN."""
+    start = _project_now()
+    brief, sketch_picture = "", []
+    if req.sketch_id:
+        from biotopo.engine.force_sketch import SketchTask
+        from biotopo.plan_forces import from_task
+
+        folder = _sketch_dir(req.sketch_id)
+        sketch = api_sketch_get(req.sketch_id)
+        variant = min(req.sketch_variant, len(sketch["variants"]))
+        brief, sketch_picture = _sketch_brief(sketch, variant, folder), [str(p) for p in (folder / "szkic.png",) if p.is_file()]
+        if not (req.auto_plan or {}).get("forces"):                  # the forces are those of the sketch: nobody has to guess them again
+            items = [q.model_dump(mode="json") for q in from_task(SketchTask.model_validate(sketch["task"]), req.prompt)]
+            req.auto_plan = {"params": {"bionic_flair": float((req.manual_overrides or {}).get("bionic_flair", 0.55))}, "prompt": req.prompt, "forces": {"items": items, "prompt": req.prompt, "by": "sketch", "say": None}}
     with STATE_LOCK:
         STATE["generation_stages"] = _default_generation_stages(active_idx=0)
         prev_vid = STATE.get("current_version_id")
         prev_spec = STATE["current_spec"].model_copy(deep=True) if prev_vid else None
         prev_meta = dict(STATE.get("solver_meta") or {}) if prev_vid else None
 
-    if req.auto_plan and isinstance(req.auto_plan, dict):
+    forces = _forces_of(req)
+    if req.auto_plan and req.auto_plan.get("params"):
         from biotopo.ai.auto_director import sanitize_auto_plan
 
         plan = sanitize_auto_plan(
@@ -7469,6 +10619,7 @@ def api_ai_auto_generate(req: AutoGenerateRequest) -> Dict[str, Any]:
         )
         used_provider = req.provider or "heuristic_bionic"
         warn = "; ".join(plan.get("sanity_warnings") or []) or None
+        plan["forces"] = forces or plan_forces(req.prompt, ai_router, req.provider, req.model_name, req.manual_overrides)
     else:
         plan, used_provider, warn = analyze_prompt_auto_plan(
             req.prompt,
@@ -7478,6 +10629,7 @@ def api_ai_auto_generate(req: AutoGenerateRequest) -> Dict[str, Any]:
             manual_overrides=req.manual_overrides,
             lang=req.lang,
         )
+        plan["forces"] = forces or plan["forces"]
 
     with STATE_LOCK:
         STATE["generation_stages"] = _default_generation_stages(active_idx=2, completed_up_to=1)
@@ -7486,18 +10638,38 @@ def api_ai_auto_generate(req: AutoGenerateRequest) -> Dict[str, Any]:
     prefs = dict(plan.get("design_preferences") or {})
     if req.mesh_quality in ("draft", "standard", "high", "ultra"):
         prefs["mesh_quality"] = req.mesh_quality
+    prefs["priorities"] = clean_priorities(req.priorities)
+    if ai_router._normalize_provider(req.provider) not in ("heuristic_bionic", "antigravity_mcp"):
+        prefs = {**only_chosen(prefs, req.manual_overrides), **({"mesh_quality": prefs["mesh_quality"]} if req.mesh_quality in ("draft", "standard", "high", "ultra") else {})}       # guesses of the program must not lock the form the AI designs
+    if req.own_settings:
+        mine = flat(req.manual_overrides)
+        prefs = {**mine, "priorities": prefs["priorities"], "apply_material": "material" in mine, "apply_dimensions": "bounding_box_mm" in mine, "own_settings": mine}
+    prefs["forces"] = wanted_forces(plan["forces"])
 
     ref_paths = _resolve_refs_http(req.reference_ids)
-    spec, gen_provider, gen_warn = ai_router.generate_spec(
-        req.prompt,
-        provider=req.provider,
-        model_name=req.model_name,
-        effort=req.effort,
-        refine=False,
-        image_paths=ref_paths,
-        design_preferences=prefs,
-    )
-    spec = apply_design_preferences(spec, prefs)
+    began = time.monotonic()
+    with _doing("ai", "AI projektuje formę do tych sił", "The AI designs a form for these forces"):
+        spec, gen_provider, gen_warn = ai_router.generate_spec(
+            req.prompt + brief,
+            provider=req.provider,
+            model_name=req.model_name,
+            effort=req.effort,
+            refine=False,
+            image_paths=[*ref_paths, *sketch_picture],
+            design_preferences=prefs,
+        )
+    _unless_dropped(began)
+    if req.keep_project and "-> Syntezator" in str(gen_provider):
+        raise _ai_silent(req.provider, gen_warn, model=req.model_name, effort=req.effort, began=began)
+    if req.real_size:
+        spec, req.manual_overrides = size_of_model(spec, req.manual_overrides)
+        mine = flat(req.manual_overrides)
+        prefs.update({**({"own_settings": mine} if req.own_settings else {}), **({"bounding_box_mm": mine["bounding_box_mm"]} if "bounding_box_mm" in mine and "bounding_box_mm" in prefs else {})})
+    spec = _settle_check(apply_design_preferences(spec, prefs), by_ai=True)
+    if req.alive:
+        spec = follow_flair(spec, flat(req.manual_overrides))
+    spec.design_choices = chosen_keys(flat(req.manual_overrides), overrides=True)
+    alone = left_alone(prefs)
     val_res = validate_bionic_spec(spec)
     val_warn = "; ".join(val_res.get("errors") or []) if not val_res.get("ok", True) else None
 
@@ -7507,32 +10679,46 @@ def api_ai_auto_generate(req: AutoGenerateRequest) -> Dict[str, Any]:
         STATE["ai_last_history"] = []
 
     target = max(1, min(4, int(req.stop_at_stage)))
-    _run_to_stage(spec, target_stage=target, provider_label=gen_provider or used_provider, ai_warning=final_warn, force_reset=True)
+    with PIPELINE_LOCK:
+        _my_turn(began, _unless_dropped)
+        _unless_changed(start, kind="auto_generate", prompt=req.prompt, spec=spec)
+        if req.own_settings and target >= 3:
+            spec = to_own_size(spec, req.manual_overrides, began)
+        _run_to_stage(spec, target_stage=target, provider_label=gen_provider or used_provider, ai_warning=final_warn, force_reset=True, fit_to=None if alone else req.prompt, light=req.prompt)
+        if alone:
+            _say_left_alone()
+        lost = say_settings(req.manual_overrides)["changed_settings"] if req.own_settings else []
 
-    with STATE_LOCK:
-        STATE["generation_stages"] = _default_generation_stages(completed_up_to=3)
-        STATE["last_auto_plan"] = plan
-        final_spec = STATE["current_spec"].model_copy(deep=True)
+        with STATE_LOCK:
+            STATE["generation_stages"] = _default_generation_stages(completed_up_to=3)
+            final_spec = STATE["current_spec"].model_copy(deep=True)
+            if ai_router._normalize_provider(req.provider) not in ("heuristic_bionic", "antigravity_mcp"):
+                from biotopo.ai.auto_director import plan_as_built
 
-    ver_entry = _record_version_snapshot(
-        kind="auto_generate",
-        prompt=req.prompt,
-        spec=final_spec,
-        auto_plan=plan,
-        parent_version_id=None,
-        prev_spec=prev_spec,
-        prev_meta=prev_meta,
-    )
+                plan = plan_as_built(plan, final_spec)
+            STATE["last_auto_plan"] = plan
+
+        ver_entry = _record_version_snapshot(
+            kind="auto_generate",
+            prompt=req.prompt,
+            spec=final_spec,
+            auto_plan=plan,
+            parent_version_id=None,
+            prev_spec=prev_spec,
+            prev_meta=prev_meta,
+        )
     resp = _state_response()
     resp["version_entry"] = ver_entry
     resp["auto_plan"] = plan
     resp["strategy_catalog"] = STRATEGY_CATALOG
+    resp["changed_settings"] = lost
     return resp
 
 
 @app.post("/api/ai/refine_model", tags=["AI & Media"])
 def api_ai_refine_model(req: RefineModelRequest) -> Dict[str, Any]:
     """Apply a targeted refinement prompt preserving current model, params & strategy context, and record v(N+1) + diff."""
+    start = _project_now()
     with STATE_LOCK:
         base_ver = _find_version_locked(req.base_version_id) if req.base_version_id else None
         if base_ver is not None:
@@ -7566,16 +10752,21 @@ def api_ai_refine_model(req: RefineModelRequest) -> Dict[str, Any]:
             parent_vid = "v1"
         STATE["generation_stages"] = _default_generation_stages(active_idx=1, completed_up_to=0)
 
-    ref_res = apply_targeted_refinement(
-        base_spec,
-        req.refine_prompt,
-        router=ai_router,
-        provider=req.provider,
-        model_name=req.model_name,
-        manual_overrides=req.manual_overrides,
-        lang=req.lang,
-        return_details=True,
-    )
+    if req.priorities is not None:
+        base_spec.design_priorities = clean_priorities(req.priorities)
+    began = time.monotonic()
+    with _doing("ai", "AI wprowadza poprawkę", "The AI works on the change"):
+        ref_res = apply_targeted_refinement(
+            base_spec,
+            req.refine_prompt,
+            router=ai_router,
+            provider=req.provider,
+            model_name=req.model_name,
+            manual_overrides=None if req.own_settings else req.manual_overrides,
+            lang=req.lang,
+            return_details=True,
+            effort=req.effort,
+        )
     if isinstance(ref_res, dict):
         refined_spec = ref_res["spec"]
         used_provider = ref_res["provider"]
@@ -7592,6 +10783,11 @@ def api_ai_refine_model(req: RefineModelRequest) -> Dict[str, Any]:
         raw_overrides = dict(req.manual_overrides or {})
         applied_manual_overrides = {str(k): v for k, v in raw_overrides.items() if k in _DIRECT_AUTO_KEYS and v is not None}
         ignored_manual_overrides = [str(k) for k, v in raw_overrides.items() if k not in _DIRECT_AUTO_KEYS or v is None]
+
+    _unless_dropped(began)
+    nobody = "-> Syntezator" in str(used_provider) or ai_router._normalize_provider(used_provider) == "heuristic_bionic"
+    if req.keep_project and nobody and ai_router._normalize_provider(req.provider) != "heuristic_bionic":
+        raise _ai_silent(req.provider, warn, model=req.model_name, effort=req.effort, began=began)
 
     if ignored_manual_overrides:
         ign_msg = (
@@ -7615,26 +10811,35 @@ def api_ai_refine_model(req: RefineModelRequest) -> Dict[str, Any]:
 
     if req.mesh_quality in ("draft", "standard", "high", "ultra"):
         refined_spec.bionic.mesh_quality = req.mesh_quality  # type: ignore[assignment]
+    if req.own_settings:
+        refined_spec = hold(refined_spec, req.manual_overrides, req.lang)
+        refined_spec.design_choices = chosen_keys(flat(req.manual_overrides), overrides=True)
+    _settle_check(refined_spec, by_ai=True)
 
     with STATE_LOCK:
         STATE["generation_stages"] = _default_generation_stages(active_idx=3, completed_up_to=2)
 
     target = max(1, min(4, int(req.stop_at_stage)))
-    _run_to_stage(refined_spec, target_stage=target, provider_label=used_provider, ai_warning=warn, force_reset=False)
+    with PIPELINE_LOCK:
+        _my_turn(began, _unless_dropped)
+        _unless_changed(start, kind="refinement", prompt=req.refine_prompt, spec=refined_spec, parent_version_id=parent_vid, prev_spec=base_spec, prev_meta=old_meta)
+        _run_to_stage(refined_spec, target_stage=target, provider_label=used_provider, ai_warning=warn, force_reset=False, same_project=True)
+        if req.own_settings:
+            say_settings(req.manual_overrides)
 
-    with STATE_LOCK:
-        STATE["generation_stages"] = _default_generation_stages(completed_up_to=3)
-        final_spec = STATE["current_spec"].model_copy(deep=True)
+        with STATE_LOCK:
+            STATE["generation_stages"] = _default_generation_stages(completed_up_to=3)
+            final_spec = STATE["current_spec"].model_copy(deep=True)
 
-    ver_entry = _record_version_snapshot(
-        kind="refinement",
-        prompt=req.refine_prompt,
-        spec=final_spec,
-        auto_plan=None,
-        parent_version_id=parent_vid,
-        prev_spec=base_spec,
-        prev_meta=old_meta,
-    )
+        ver_entry = _record_version_snapshot(
+            kind="refinement",
+            prompt=req.refine_prompt,
+            spec=final_spec,
+            auto_plan=None,
+            parent_version_id=parent_vid,
+            prev_spec=base_spec,
+            prev_meta=old_meta,
+        )
     resp = _state_response()
     resp["version_entry"] = ver_entry
     resp["diff"] = ver_entry.get("diff_from_parent")
@@ -7661,11 +10866,17 @@ def api_select_version(version_id: str, stop_at_stage: int = 4) -> Dict[str, Any
         target_ver = _find_version_locked(version_id)
         if target_ver is None:
             raise HTTPException(status_code=404, detail=f"Nieznana wersja: {version_id}")
-        spec = BionicSpec.model_validate(target_ver["spec"])
-        STATE["current_version_id"] = version_id
-        STATE["last_auto_plan"] = target_ver.get("auto_plan")
+        spec = _settle_check(BionicSpec.model_validate(target_ver["spec"]))
+        _need_body(spec)
+    start, asked = _project_now(), time.monotonic()
     stage = max(1, min(4, int(stop_at_stage)))
-    _run_to_stage(spec, target_stage=stage, provider_label=f"version:{version_id}", force_reset=False)
+    with PIPELINE_LOCK:
+        _my_turn(asked)
+        _same_project(start)                                         # v1, v2… of another project are not of this one
+        _run_to_stage(spec, target_stage=stage, provider_label=f"version:{version_id}", force_reset=False, same_project=True)
+        with STATE_LOCK:                                             # after it is built: a stopped one leaves the former version marked
+            STATE["current_version_id"] = version_id
+            STATE["last_auto_plan"] = target_ver.get("auto_plan")
     return _state_response()
 
 
@@ -7675,21 +10886,25 @@ def api_branch_version(version_id: str, stop_at_stage: int = 4) -> Dict[str, Any
         src_ver = _find_version_locked(version_id)
         if src_ver is None:
             raise HTTPException(status_code=404, detail=f"Nieznana wersja: {version_id}")
-        src_spec = BionicSpec.model_validate(src_ver["spec"])
+        src_spec = _settle_check(BionicSpec.model_validate(src_ver["spec"]))
         src_meta = dict(src_ver.get("metrics") or {})
+    start, asked = _project_now(), time.monotonic()
     stage = max(1, min(4, int(stop_at_stage)))
-    _run_to_stage(src_spec, target_stage=stage, provider_label=f"branch:{version_id}", force_reset=False)
-    with STATE_LOCK:
-        final_spec = STATE["current_spec"].model_copy(deep=True)
-    entry = _record_version_snapshot(
-        kind="branch",
-        prompt=f"Rozgałęzienie z {version_id}: {src_ver.get('prompt', '')}",
-        spec=final_spec,
-        auto_plan=src_ver.get("auto_plan"),
-        parent_version_id=version_id,
-        prev_spec=src_spec,
-        prev_meta=src_meta,
-    )
+    with PIPELINE_LOCK:
+        _my_turn(asked)
+        _same_project(start)
+        _run_to_stage(src_spec, target_stage=stage, provider_label=f"branch:{version_id}", force_reset=False, same_project=True)
+        with STATE_LOCK:
+            final_spec = STATE["current_spec"].model_copy(deep=True)
+        entry = _record_version_snapshot(
+            kind="branch",
+            prompt=f"Rozgałęzienie z {version_id}: {src_ver.get('prompt', '')}",
+            spec=final_spec,
+            auto_plan=src_ver.get("auto_plan"),
+            parent_version_id=version_id,
+            prev_spec=src_spec,
+            prev_meta=src_meta,
+        )
     resp = _state_response()
     resp["version_entry"] = entry
     return resp
@@ -7771,6 +10986,8 @@ def api_chat_image_prompt(req: ChatImagePromptRequest) -> Dict[str, Any]:
     with STATE_LOCK:
         cur_spec = STATE["current_spec"].model_copy(deep=True) if req.include_current_spec else None
         auto_plan = STATE.get("last_auto_plan")
+        if auto_plan and str(auto_plan.get("prompt") or req.prompt).strip() != req.prompt.strip() and not req.include_current_spec:
+            auto_plan = None                                                  # the plan of another thing knows nothing about this one
         preview_url = STATE.get("preview_render_url")
     payload = build_chat_image_prompt(
         req.prompt,

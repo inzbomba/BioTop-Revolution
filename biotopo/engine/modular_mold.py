@@ -35,6 +35,7 @@ import manifold3d as mf
 import numpy as np
 import trimesh
 
+from biotopo.both_words import Both, en_of, english_name
 from biotopo.engine.precision import manifold_to_trimesh, trimesh_to_manifold
 from biotopo.formwork_materials import (
     SHELL_HDT_C,
@@ -69,6 +70,7 @@ ROLES = (ROLE_COLLAR, ROLE_PLUG, ROLE_SECTOR, ROLE_REFERENCE)
 BUNDLE_NAME = "modular_mold_bundle.zip"
 SEQUENCE_NAME = "demolding_sequence.json"
 INSTRUCTION_NAME = "instrukcja_formy_modulowej.txt"
+INSTRUCTION_NAME_EN = "multi_part_mould_instructions.txt"
 COLLAR_STL = "mold_collar_keystone.stl"
 REFERENCE_STL = "cast_part_reference.stl"
 SCHEMA_ID = "biotopo.demolding_sequence/v1"
@@ -783,13 +785,16 @@ def _thermal_advice(print_material: str, exotherm_c: float) -> Dict[str, Any]:
     """
     cur = str(print_material).lower()
     ok = [m for m in FDM_MOLD_MATERIALS if m != cur and float(SHELL_HDT_C.get(m, 0.0)) + 5.0 >= float(exotherm_c)]
+    process_en = "pour in thin layers (small portions) with breaks for cooling, cool the mould, or use a filling with a lower exotherm"
     process = "zalewaj cienkimi warstwami (małymi porcjami) z przerwami na ostygnięcie, chłodź formę albo użyj zalewu o niższej egzotermii"
     if ok:
         names = "/".join(_MAT_LABEL.get(m, m.upper()) for m in ok)
         text = f"drukuj formę z {names} (HDT ≥ egzotermia − 5 °C) albo {process}."
+        text_en = f"print the mould in {names} (HDT ≥ exotherm − 5 °C) or {process_en}."
     else:
         text = f"żaden filament FDM nie wytrzyma tej temperatury — {process}."
-    return {"suggest_materials": ok, "text": text}
+        text_en = f"no FDM filament stands this temperature: {process_en}."
+    return {"suggest_materials": ok, "text": text, "text_en": text_en}
 
 
 def _fill_family(fill_id: str) -> str:
@@ -1041,8 +1046,8 @@ class ModularMoldPlan:
         return [p for p in self.pieces if p.role != ROLE_REFERENCE]
 
 
-def _warn(warnings: List[Dict[str, Any]], code: str, message_pl: str, piece_id: Optional[str] = None, **extra: Any) -> None:
-    w: Dict[str, Any] = {"code": code, "message_pl": message_pl}
+def _warn(warnings: List[Dict[str, Any]], code: str, message_pl: str, message_en: str, piece_id: Optional[str] = None, **extra: Any) -> None:
+    w: Dict[str, Any] = {"code": code, "message_pl": message_pl, "message_en": message_en}
     if piece_id is not None:
         w["piece_id"] = piece_id
     w.update(extra)
@@ -1670,9 +1675,10 @@ def plan_modular_mold(
             warnings,
             "DRAFT_CLAMPED",
             f"Pochylenie {float(opts.draft_deg_requested):.1f}° poza zakresem 0..{DRAFT_MAX_DEG:.0f}° — użyto {draft:.1f}°.",
+            f"The slope of {float(opts.draft_deg_requested):.1f}° is outside 0..{DRAFT_MAX_DEG:.0f}°, so {draft:.1f}° was used.",
         )
     if opts.envelope != "drum":
-        _warn(warnings, "ENVELOPE_V2", f"Obwiednia '{opts.envelope}' jest planowana w v2 — użyto bębna.")
+        _warn(warnings, "ENVELOPE_V2", f"Obwiednia '{opts.envelope}' jest planowana w v2 — użyto bębna.", f"The outer shape “{opts.envelope}” is planned for v2, so the drum was used.")
 
     # 2. collar physics + seats
     if opts.target_pieces_requested is not None and opts.target_pieces is not None and int(opts.target_pieces_requested) != int(opts.target_pieces):
@@ -1680,6 +1686,7 @@ def plan_modular_mold(
             warnings,
             "K_CLAMPED",
             f"Liczba sektorów {opts.target_pieces_requested} poza zakresem {K_MIN}..{K_MAX} — użyto {opts.target_pieces}.",
+            f"The number of sectors {opts.target_pieces_requested} is outside {K_MIN}..{K_MAX}, so {opts.target_pieces} was used.",
         )
     K_guess = int(opts.target_pieces or 4)
     design = collar_design(
@@ -1702,6 +1709,8 @@ def plan_modular_mold(
             "THERMAL",
             f"Egzotermia zalewu {design['exotherm_c']:.0f} °C przekracza HDT materiału formy "
             f"{print_material.upper()} ({design['shell_hdt_c']:.0f} °C) — {adv['text']}",
+            f"The exotherm of the filling, {design['exotherm_c']:.0f} °C, is above the HDT of the mould material "
+            f"{print_material.upper()} ({design['shell_hdt_c']:.0f} °C): {adv['text_en']}",
             suggest_materials=adv["suggest_materials"],
         )
     if design["n_bands_needed"] > 6:
@@ -1709,16 +1718,17 @@ def plan_modular_mold(
             warnings,
             "DEFLECTION",
             f"Ugięcie sektora wymaga {design['n_bands_needed']} pasów obejmy (max 6) — zwiększ grubość ścianki formy (mold_wall_mm).",
+            f"The bending of a sector needs {design['n_bands_needed']} bands of the collar (at most 6): make the wall of the mould thicker (mold_wall_mm).",
         )
     if not design["self_locking"]:
-        _warn(warnings, "COLLAR_NOT_SELF_LOCKING", "Stożek obejmy większy niż kąt tarcia — obejma nie będzie samohamowna.")
+        _warn(warnings, "COLLAR_NOT_SELF_LOCKING", "Stożek obejmy większy niż kąt tarcia — obejma nie będzie samohamowna.", "The taper of the collar is larger than the friction angle: the collar will not lock by itself.")
     collar_geo: Optional[Dict[str, Any]] = None
     envelope = drum
     if opts.collar:
         collar_geo = _layout_collar(design, R0, z0, z1, segs)
         envelope = mf.Manifold.batch_boolean([drum] + collar_geo["seats"], mf.OpType.Add)
     else:
-        _warn(warnings, "COLLAR_DISABLED", "Obejma wyłączona — formę trzeba spiąć opaskami/taśmą (kontrakt D9 zakłada obejmę).")
+        _warn(warnings, "COLLAR_DISABLED", "Obejma wyłączona — formę trzeba spiąć opaskami/taśmą (kontrakt D9 zakłada obejmę).", "The collar is off: the mould has to be held together with bands or tape (it was designed for a collar).")
 
     body = envelope - part_loc
     if not _ok(body):
@@ -1740,7 +1750,7 @@ def plan_modular_mold(
     if _ok(cand):
         body = cand
     else:
-        _warn(warnings, "PORTS_FAILED", "Wycięcie wlewu/odpowietrzników nie powiodło się — forma bez portów.")
+        _warn(warnings, "PORTS_FAILED", "Wycięcie wlewu/odpowietrzników nie powiodło się — forma bez portów.", "Cutting the pouring hole and the vents failed: the mould has no ports.")
     body_vol = float(body.volume())
 
     # 4. core plugs (prisms of through-holes)
@@ -1753,7 +1763,7 @@ def plan_modular_mold(
         found = find_core_plug_prisms(part_loc, [np.array([1.0, 0, 0]), np.array([0, 1.0, 0]), np.array([0, 0, 1.0])], span, float(min_d), int(opts.max_plugs))
         for f in found:
             if f["skipped"]:
-                _warn(warnings, "PLUG_SKIPPED", f"Otwór przelotowy Ø{f['diameter_mm']:.1f} mm bez wkładki (kolizja pryzmatu z odlewem albo limit wkładek).")
+                _warn(warnings, "PLUG_SKIPPED", f"Otwór przelotowy Ø{f['diameter_mm']:.1f} mm bez wkładki (kolizja pryzmatu z odlewem albo limit wkładek).", f"The through hole Ø{f['diameter_mm']:.1f} mm has no core plug (the plug would hit the casting, or there are too many plugs).")
             else:
                 plug_prisms.append(f)
 
@@ -1979,9 +1989,9 @@ def plan_modular_mold(
         p.stl_filename = f"mold_piece_{i + 1:02d}.stl"
         if p.__dict__.get("_split_component"):
             if p.__dict__.get("_small"):
-                _warn(warnings, "SMALL_PIECE", "Mały odłamek formy z kontaktem z odlewem — wydrukuj ostrożnie.", p.piece_id)
+                _warn(warnings, "SMALL_PIECE", "Mały odłamek formy z kontaktem z odlewem — wydrukuj ostrożnie.", "A small piece of the mould touches the casting: print it with care.", p.piece_id)
             else:
-                _warn(warnings, "SPLIT_PIECE", "Sektor rozpadł się na kilka brył — każda ma ten sam kierunek wyjmowania.", p.piece_id)
+                _warn(warnings, "SPLIT_PIECE", "Sektor rozpadł się na kilka brył — każda ma ten sam kierunek wyjmowania.", "The sector fell apart into several bodies: each comes off in the same direction.", p.piece_id)
 
     analysis = {
         "K": K,
@@ -2220,7 +2230,7 @@ def add_locks_and_tongues(plan: ModularMoldPlan, fill_material: str, use_pins: b
             dE = F @ E.local_pull
             if float(dE[2]) < 0.26:
                 skipped += 1
-                _warn(plan.warnings, "LOCKS_SKIPPED", f"Styk {E.piece_id}/{L.piece_id} zbyt skośny względem kierunku wyjmowania — bez zamków.", E.piece_id)
+                _warn(plan.warnings, "LOCKS_SKIPPED", f"Styk {E.piece_id}/{L.piece_id} zbyt skośny względem kierunku wyjmowania — bez zamków.", f"The joint {E.piece_id}/{L.piece_id} is too slanted to the direction of removal: no locks there.", E.piece_id)
                 continue
             tz = float(dE[2])
             partp = part.transform(to_p)
@@ -2289,11 +2299,11 @@ def add_locks_and_tongues(plan: ModularMoldPlan, fill_material: str, use_pins: b
                     pin_face = face - strip.offset(d_tg + wall_min, mf.JoinType.Round)
                     tongue_done = True
                     if extra > 0.0:
-                        pair_shift_note.append(f"pióro odsunięte o {extra:.1f} mm od odlewu")
+                        pair_shift_note.append(Both(f"pióro odsunięte o {extra:.1f} mm od odlewu", f"tongue moved {extra:.1f} mm away from the casting"))
                     break
                 if tongue_thin and not tongue_done:
                     wall_rejected += 1
-                    pair_wall_note.append("pióro pominięte")
+                    pair_wall_note.append(Both("pióro pominięte", "tongue left out"))
             if use_pins:
                 r_s = r_pin + d_lock
                 region = pin_face.offset(-(r_s + wall_min), mf.JoinType.Round)
@@ -2343,7 +2353,7 @@ def add_locks_and_tongues(plan: ModularMoldPlan, fill_material: str, use_pins: b
                             if wl < wall_min - LOCK_WALL_TOL_MM:
                                 wall_rejected += 1
                                 if "czop pominięty" not in pair_wall_note:
-                                    pair_wall_note.append("czop pominięty")
+                                    pair_wall_note.append(Both("czop pominięty", "pin left out"))
                                 continue
                             add_L.append(pin)
                             cut_E.append(sock)
@@ -2359,6 +2369,8 @@ def add_locks_and_tongues(plan: ModularMoldPlan, fill_material: str, use_pins: b
                     "LOCK_TONGUE_SHIFTED",
                     f"Zamki {E.piece_id}/{L.piece_id}: " + ", ".join(pair_shift_note)
                     + f" (ścianka ≥ {wall_min:.1f} mm) — zamek zachowany, informacja.",
+                    f"Locks {E.piece_id}/{L.piece_id}: " + ", ".join(map(en_of, pair_shift_note))
+                    + f" (wall ≥ {wall_min:.1f} mm); the lock stays, for information.",
                     E.piece_id,
                     severity="info",
                 )
@@ -2368,6 +2380,8 @@ def add_locks_and_tongues(plan: ModularMoldPlan, fill_material: str, use_pins: b
                     "LOCK_WALL",
                     f"Zamki {E.piece_id}/{L.piece_id}: ścianka między gniazdem a wnęką byłaby < {wall_min:.1f} mm — "
                     + ", ".join(pair_wall_note) + ".",
+                    f"Locks {E.piece_id}/{L.piece_id}: the wall between the socket and the cavity would be < {wall_min:.1f} mm: "
+                    + ", ".join(map(en_of, pair_wall_note)) + ".",
                     E.piece_id,
                 )
             if not add_L:
@@ -2385,7 +2399,7 @@ def add_locks_and_tongues(plan: ModularMoldPlan, fill_material: str, use_pins: b
                 placed_pairs += 1
             else:
                 skipped += 1
-                _warn(plan.warnings, "LOCKS_SKIPPED", f"Zamki {E.piece_id}/{L.piece_id} cofnięte (nieszczelna bryła po dodaniu).", E.piece_id)
+                _warn(plan.warnings, "LOCKS_SKIPPED", f"Zamki {E.piece_id}/{L.piece_id} cofnięte (nieszczelna bryła po dodaniu).", f"The locks {E.piece_id}/{L.piece_id} were taken back (the body was not watertight with them).", E.piece_id)
     plan.analysis["lock_pairs"] = placed_pairs
     plan.analysis["lock_pairs_skipped"] = skipped
     plan.analysis["lock_wall_min_mm"] = round(min(walls), 4) if walls else None
@@ -2440,6 +2454,7 @@ def _finalize_plan(plan: ModularMoldPlan, fill_material: str, print_material: st
                 warnings,
                 "UNDERCUT",
                 f"{p.piece_id}: podcięcie {p.max_undercut_deg:.1f}° na {p.undercut_area_mm2:.0f} mm² — kawałek się zakleszczy.",
+                f"{p.piece_id}: an undercut of {p.max_undercut_deg:.1f}° on {p.undercut_area_mm2:.0f} mm²: the piece will jam.",
                 p.piece_id,
                 max_undercut_deg=p.max_undercut_deg,
             )
@@ -2448,6 +2463,7 @@ def _finalize_plan(plan: ModularMoldPlan, fill_material: str, print_material: st
                 warnings,
                 "ZERO_DRAFT",
                 f"{p.piece_id}: minimalne pochylenie {p.min_draft_deg:.1f}° < {plan.draft_deg:.1f}° — użyj separatora/wosku.",
+                f"{p.piece_id}: the smallest draft is {p.min_draft_deg:.1f}° < {plan.draft_deg:.1f}°: use a release agent or wax.",
                 p.piece_id,
             )
         p.__dict__["_blocked_by"] = []
@@ -2458,6 +2474,7 @@ def _finalize_plan(plan: ModularMoldPlan, fill_material: str, print_material: st
                 warnings,
                 "SWEEP_COLLISION",
                 f"{p.piece_id}: kolizja z odlewem przy wysuwaniu ({p.collision_mm3:.1f} mm³).",
+                f"{p.piece_id}: hits the casting when it is pulled out ({p.collision_mm3:.1f} mm³).",
                 p.piece_id,
                 blocked_by=[ROLE_REFERENCE],
             )
@@ -2479,6 +2496,7 @@ def _finalize_plan(plan: ModularMoldPlan, fill_material: str, print_material: st
                 warnings,
                 "NON_WATERTIGHT",
                 f"{p.piece_id}: bryła nieszczelna mimo naprawy — pominięta w ZIP i w demolding_sequence.json; forma niekompletna.",
+                f"{p.piece_id}: not watertight even after repair: left out of the ZIP and of demolding_sequence.json; the mould is incomplete.",
                 p.piece_id,
             )
 
@@ -2491,13 +2509,15 @@ def _finalize_plan(plan: ModularMoldPlan, fill_material: str, print_material: st
         cells = cell_index(col, D, w)
         bad = [int(k) for k in set(cells.tolist()) if float(D[int(k)][2]) < 0.999]
         if bad:
-            bad_ports.append("wlew" if pi == 0 else f"odpowietrznik {pi}")
+            bad_ports.append(Both("wlew", "pouring hole") if pi == 0 else Both(f"odpowietrznik {pi}", f"vent {pi}"))
     if bad_ports:
         _warn(
             warnings,
             "PORT_SECTOR",
             "Porty przez sektor wyjmowany ukośnie (" + ", ".join(bad_ports) + ") — przed rozformowaniem "
             "obetnij nadlew równo z odlewem i wyciśnij czop z otworu.",
+            "Ports go through a sector that is pulled out at an angle (" + ", ".join(map(en_of, bad_ports)) + "): before taking the mould off "
+            "cut the sprue flush with the casting and push the plug out of the hole.",
             ports=bad_ports,
         )
 
@@ -2506,7 +2526,7 @@ def _finalize_plan(plan: ModularMoldPlan, fill_material: str, print_material: st
         fits, _l = _piece_fits_bed(p.local, bed)
         p.fits_bed = bool(fits)
         if not fits:
-            _warn(warnings, "OVER_BED", f"{p.piece_id}: nie mieści się na stole {bed}.", p.piece_id)
+            _warn(warnings, "OVER_BED", f"{p.piece_id}: nie mieści się na stole {bed}.", f"{p.piece_id}: does not fit the bed {bed}.", p.piece_id)
 
     # collar piece
     out: List[MoldPiece] = []
@@ -2532,7 +2552,7 @@ def _finalize_plan(plan: ModularMoldPlan, fill_material: str, print_material: st
         )
         cp.watertight = _watertight(cage)
         if not fits:
-            _warn(warnings, "OVER_BED", "Obejma nie mieści się na stole — wydrukuj pasy osobno albo użyj taśmy/opasek (v2: pierścień dzielony).", cp.piece_id)
+            _warn(warnings, "OVER_BED", "Obejma nie mieści się na stole — wydrukuj pasy osobno albo użyj taśmy/opasek (v2: pierścień dzielony).", "The collar does not fit the bed: print the bands separately or use tape or straps (v2: a split ring).", cp.piece_id)
         out.append(cp)
         design = plan.collar["design"]
         fit = collar_fit_report(design, collar_geo)  # P4: numbers of the bands really placed
@@ -2564,12 +2584,15 @@ def _finalize_plan(plan: ModularMoldPlan, fill_material: str, print_material: st
                 "DEFLECTION",
                 f"Po dopasowaniu do bębna rozstaw pasów {fit['band_spacing_mm']:.0f} mm > {design['L_max_mm']:.0f} mm "
                 f"(ugięcie {fit['deflection_mm']:.3f} mm) — zwiększ grubość ścianki formy albo dołóż opaskę.",
+                f"Fitted to the drum, the bands are {fit['band_spacing_mm']:.0f} mm apart > {design['L_max_mm']:.0f} mm "
+                f"(bending {fit['deflection_mm']:.3f} mm): make the wall of the mould thicker or add a strap.",
             )
         if not fit["stress_ok"]:
             _warn(
                 warnings,
                 "COLLAR_STRESS",
                 f"Naprężenie w pasie obejmy {fit['sigma_mpa']:.1f} MPa > {design['sigma_allow_mpa']:.0f} MPa po dopasowaniu do bębna — grubsza obejma albo mocniejszy materiał.",
+                f"The stress in a band of the collar is {fit['sigma_mpa']:.1f} MPa > {design['sigma_allow_mpa']:.0f} MPa once fitted to the drum: a thicker collar or a stronger material.",
             )
     else:
         plan.collar = {"design": plan.collar.get("design"), "bands": [], "n_bands": 0}
@@ -2588,6 +2611,7 @@ def _finalize_plan(plan: ModularMoldPlan, fill_material: str, print_material: st
                 warnings,
                 "SWEEP_COLLISION",
                 f"{p.piece_id}: przy wysuwaniu zahacza o " + ", ".join(r["blocked_by"]) + f" ({float(r['collision_mm3']):.1f} mm³) — kolejność albo zamki do poprawy.",
+                f"{p.piece_id}: catches on " + ", ".join(r["blocked_by"]) + f" when it is pulled out ({float(r['collision_mm3']):.1f} mm³): the order or the locks need a correction.",
                 p.piece_id,
                 blocked_by=list(r["blocked_by"]),
             )
@@ -2828,12 +2852,69 @@ def build_instruction_text(plan: ModularMoldPlan, *, project_name: str, fill_mat
     return "\n".join(L) + "\n"
 
 
+def _direction_en(v: Optional[np.ndarray]) -> str:
+    said = _direction_pl(v)
+    for pl, en in (("w górę", "up"), ("w dół", "down"), ("odchylone o", "tilted by"), ("wektor", "vector")):
+        said = said.replace(pl, en)
+    return said
+
+
+def build_instruction_text_en(plan: ModularMoldPlan, *, project_name: str, fill_material: str, reinforcement: str, reinforcement_pct: float, print_material: str, cure_hours: Optional[float] = None) -> str:
+    """The same instruction as `build_instruction_text`, line by line, in English."""
+    fill, reinf = get_fill_material(fill_material), get_reinforcement(reinforcement)
+    hyd, col = plan.hydrostatics, plan.collar
+    steps = sorted([p for p in plan.pieces if p.demold_step is not None], key=lambda p: int(p.demold_step))
+    cure = float(cure_hours if cure_hours is not None else getattr(fill, "cure_hours", 24.0))
+    roles = {ROLE_COLLAR: "wedge collar (tapered bands + strips)", ROLE_PLUG: "core plug (through hole)", ROLE_SECTOR: "mould sector", ROLE_REFERENCE: "the finished casting (to look at, do not print)"}
+    count = {role: sum(1 for p in plan.pieces if p.role == role) for role in roles}
+    L: List[str] = [f"BioTop Studio — Instructions for the self-locking multi-part mould ({project_name})", "=" * 72]
+    L.append(f"Filling: {english_name(fill.name)}")
+    L.append(f"Reinforcement: {english_name(reinf.name)} ({float(reinforcement_pct):.1f}% by vol.)")
+    L.append(f"Volume of the casting cavity: {plan.part_volume_mm3 / 1000.0:.1f} ml")
+    L.append(f"Sectors: {count[ROLE_SECTOR]}, core plugs: {count[ROLE_PLUG]}, collar: {'yes' if count[ROLE_COLLAR] else 'no'}")
+    L += ["", "1. FILES"]
+    L += [f"   - {p.stl_filename}: {roles[p.role]}" for p in plan.pieces]
+    L += [f"   ! MISSING {om['stl_filename']}: not watertight even after repair; the mould is incomplete, calculate it again with another number of sectors." for om in plan.analysis.get("omitted_pieces", [])]
+    L += ["", "2. PRINTING", f"   Material of the mould: {print_material.upper()}. Print the bands of the collar flat (axis of the drum upright), 100% perimeters in the bands."]
+    if any(w["code"] == "THERMAL" for w in plan.warnings):
+        L.append(f"   HEAT WARNING: the exotherm of the filling is above what the mould material stands: {_thermal_advice(print_material, float(getattr(fill, 'exotherm_c', 20.0)))['text_en']}")
+    L += ["", "3. PUTTING IT TOGETHER (the reverse of taking it apart)"]
+    for p in reversed(steps):
+        if p.role == ROLE_COLLAR:
+            L.append(f"   - {p.stl_filename}: slide the collar on from the top along the pouring axis and press it home (taper {col.get('taper_deg', 0):.0f}°, self-locking).")
+        else:
+            extra = f", {p.locks} tapered pin{'' if p.locks == 1 else 's'}" if p.locks else ""
+            extra += ", tongue-and-groove ridge" if p.tongues else ""
+            L.append(f"   - {p.stl_filename}: push it against its neighbours{extra}.")
+    L.append("   Cover the faces of the cavity with a release agent (wax/PVA). The joints of the sectors can be sealed with a thin layer of petroleum jelly.")
+    if count[ROLE_PLUG]:
+        L.append("   Cover the core plugs with release agent with special care (2 layers): their draft is 0°, and the casting shrinks ONTO the core.")
+    if any(p.__dict__.get("_bed_split") for p in plan.pieces):
+        L.append("   The halves of a sector divided to fit the bed have no locks between them: glue them or clamp them before putting the mould together.")
+    L += ["", "4. COLLAR"]
+    if col.get("n_bands"):
+        L.append(f"   Bands: {col.get('n_bands')}, spacing {col.get('band_spacing_mm', 0):.0f} mm (allowed ≤ {col.get('band_spacing_max_mm', 0):.0f} mm, bending {col.get('deflection_mm', 0):.3f} mm), total hoop tension {col.get('hoop_tension_n', 0):.0f} N, stress in a band {col.get('sigma_mpa', 0):.2f} MPa.")
+        L.append(f"   Force to press it on ≈ {col.get('insert_factor', 0):.2f}× the radial force, to take it off ≈ {col.get('remove_factor', 0):.2f}×. Do not leave the mould in the sun or in the heat (PLA/PETG creep).")
+    else:
+        L.append("   The collar is off: hold the mould together with straps or tape.")
+    L += ["", "5. POURING"]
+    L.append(f"   Height of the column ≈ {hyd.get('head_mm') or 0:.0f} mm, highest pressure ≈ {hyd.get('p_max_kpa') or 0:.2f} kPa (ρ·g·h·f_vibr + expansion pressure). Uplift on the lid ≈ {hyd.get('uplift_n') or 0:.0f} N; the top band of the collar holds the lid.")
+    L.append("   Pour slowly through the funnel until the material shows in the vents.")
+    L += ["", "6. SETTING", f"   At least {cure:.0f} h before taking the mould off. Cut the sprues of the pouring hole and of the vents flush with the mould."]
+    L += ["", "7. TAKING IT APART (step by step)"]
+    L += [f"   Step {p.demold_step}: {p.stl_filename} — pull it {_direction_en(p.pull_vector)} by about {p.pull_distance_mm:.0f} mm" + ("" if p.demoldable else " [WARNING: it may jam]") for p in steps]
+    L += ["", "8. WARNINGS"]
+    L += [f"   [{w['code']}] {w['message_en']}" for w in plan.warnings] or ["   None."]
+    return "\n".join(L) + "\n"
+
+
 def export_modular_mold_bundle(
     plan: ModularMoldPlan,
     part_mesh: trimesh.Trimesh,
     output_dir: Path,
     instruction_text: str,
     sequence: Dict[str, Any],
+    instruction_text_en: Optional[str] = None,
 ) -> Tuple[Path, bool]:
     """Write STL pieces + JSON + TXT into output_dir/modular_mold_parts and zip them.
 
@@ -2844,7 +2925,7 @@ def export_modular_mold_bundle(
     parts_dir = output_dir / "modular_mold_parts"
     parts_dir.mkdir(parents=True, exist_ok=True)
     # stale outputs of an earlier run (other K -> other file names); only our own files
-    for pat in ("mold_piece_*.stl", COLLAR_STL, REFERENCE_STL, SEQUENCE_NAME, INSTRUCTION_NAME):
+    for pat in ("mold_piece_*.stl", COLLAR_STL, REFERENCE_STL, SEQUENCE_NAME, INSTRUCTION_NAME, INSTRUCTION_NAME_EN):
         for old in parts_dir.glob(pat):
             try:
                 old.unlink()
@@ -2867,6 +2948,10 @@ def export_modular_mold_bundle(
     txt_path = parts_dir / INSTRUCTION_NAME
     txt_path.write_text(instruction_text, encoding="utf-8")
     files += [(seq_path, SEQUENCE_NAME), (txt_path, INSTRUCTION_NAME)]
+    if instruction_text_en:
+        en_path = parts_dir / INSTRUCTION_NAME_EN
+        en_path.write_text(instruction_text_en, encoding="utf-8")
+        files.append((en_path, INSTRUCTION_NAME_EN))
     zip_path = output_dir / BUNDLE_NAME
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for path, arc in files:
@@ -2937,7 +3022,7 @@ def build_modular_mold(
         "brep_warnings": [],
     }
     if adj_note:
-        stats["brep_warnings"].append(str(adj_note))
+        stats["brep_warnings"].append(adj_note)
 
     pour_axis = str(_get(fw, "pour_axis", "+z"))
     pour_pt, vents = _ports_from_sdf(exact_sdf, xs, ys, zs, pour_axis, int(_get(fw, "num_vents", 2)))
@@ -2959,19 +3044,19 @@ def build_modular_mold(
             add_pour_funnel=bool(_get(fw, "add_pour_funnel", True)),
         )
     except Exception as exc:  # geometry failure -> legacy-style fallback
-        stats["brep_warnings"].append(f"Forma modułowa nie powiodła się: {exc} — zwrócono model referencyjny.")
+        stats["brep_warnings"].append(Both(f"Forma modułowa nie powiodła się: {exc} — zwrócono model referencyjny.",
+                                           f"The multi-part mould failed: {exc}. The reference model was returned."))
         return part_mesh, stats
 
     seq = demolding_sequence_dict(plan, fill_material=str(_get(fw, "fill_material", "epoxy_resin")))
-    txt = build_instruction_text(
-        plan,
+    about = dict(
         project_name=str(getattr(spec, "project_name", "BioTop")),
         fill_material=str(_get(fw, "fill_material", "epoxy_resin")),
         reinforcement=str(_get(fw, "reinforcement", "none")),
         reinforcement_pct=float(_get(fw, "reinforcement_pct", 0.0)),
         print_material=str(getattr(spec, "print_material", "petg")),
     )
-    zip_path, complete = export_modular_mold_bundle(plan, part_mesh, Path(output_dir), txt, seq)
+    zip_path, complete = export_modular_mold_bundle(plan, part_mesh, Path(output_dir), build_instruction_text(plan, **about), seq, build_instruction_text_en(plan, **about))
 
     mold = plan.mold_pieces
     base = compute_demolding_undercut_report(part_mesh, pour_axis)
@@ -2995,6 +3080,15 @@ def build_modular_mold(
                     f"forma modułowa niekompletna (pominięto {len(plan.analysis.get('omitted_pieces', []))} niewodoszczelnych elementów) — sprawdź ostrzeżenia"
                     if not complete
                     else f"forma modułowa z podcięciami ({uc_cm2:.1f} cm²) — sprawdź ostrzeżenia"
+                )
+            ),
+            "verdict_en": (
+                f"the multi-part mould comes off ({len(mold)} pieces)"
+                if removable
+                else (
+                    f"the multi-part mould is incomplete (left out: {len(plan.analysis.get('omitted_pieces', []))} pieces that are not watertight): see the warnings"
+                    if not complete
+                    else f"the multi-part mould has undercuts ({uc_cm2:.1f} cm²): see the warnings"
                 )
             ),
         }
@@ -3021,7 +3115,7 @@ def build_modular_mold(
             },
         }
     )
-    stats["brep_warnings"].extend(w["message_pl"] for w in plan.warnings)
+    stats["brep_warnings"].extend(Both(w["message_pl"], w["message_en"]) for w in plan.warnings)
 
     # exploded preview: pieces along their pull vectors, collar lifted along the pour axis
     R0 = float(plan.drum["R0_mm"])

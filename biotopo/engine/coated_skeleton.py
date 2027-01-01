@@ -2383,6 +2383,7 @@ def coating_fem_report(setup: Dict[str, Any], fem, us: Sequence[np.ndarray], nam
         "surface_points_per_element_face": round(setup["surface_points"] * float(fem.h) ** 2
                                                  / max(setup["coated_area_mm2"], 1e-12), 3),
         "coating_mass_g": round(setup["coating_mass_g"], 4), "embed_depth": setup["cfg"]["embed_depth"],
+        "exact": {"sf_coating": min(99.0, allow / max(worst["p999"], 1e-9)), "wrinkling_sf": None if wrow is None else min(99.0, wrow["wr"])},
         "sf_coating": round(min(99.0, allow / max(worst["p999"], 1e-9)), 3),
         "sf_coating_max": round(min(99.0, allow / max(vrow["vmax"], 1e-9)), 3),
         "vm_coat_p999_mpa": round(worst["p999"], 3), "vm_coat_max_mpa": round(vrow["vmax"], 3),

@@ -18,6 +18,9 @@ def pytest_configure(config: pytest.Config) -> None:
     if _EARLY_TMP_WS is None:
         _EARLY_TMP_WS = tempfile.TemporaryDirectory(prefix="biotopo_pytest_early_")
         os.environ["BIOTOPO_WORKSPACE_DIR"] = _EARLY_TMP_WS.name
+    # Hundreds of tests build a form from words; without this each would also run the check of the finished body.
+    # tests/test_v16_check_choice.py removes it and tests the real default.
+    os.environ.setdefault("BIOTOPO_FINAL_CHECK", "off")
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
@@ -58,11 +61,14 @@ def reset_studio_between_modules(isolated_biotopo_workspace: Path) -> Iterator[N
 
 @pytest.fixture(autouse=True)
 def reset_global_cancel_event() -> Iterator[None]:
-    """Ensure global PIPELINE_CANCEL_EVENT never leaks across tests."""
+    """Ensure the global cancel events never leak across tests."""
     import biotopo.web.app as app_mod
 
-    app_mod.PIPELINE_CANCEL_EVENT.clear()
+    events = [getattr(app_mod, n) for n in ("PIPELINE_CANCEL_EVENT", "SKETCH_CANCEL_EVENT") if hasattr(app_mod, n)]
+    for e in events:
+        e.clear()
     try:
         yield
     finally:
-        app_mod.PIPELINE_CANCEL_EVENT.clear()
+        for e in events:
+            e.clear()

@@ -187,6 +187,25 @@ def generate_calibration_coupons_mesh(
     return mesh, coupon_report
 
 
+GAP_WRITTEN_BY_ITSELF = 0.20      # mm: 1.5.1 saved this number whenever nobody had measured the gap
+
+
+def measured_seam_gap(record: Dict[str, Any]) -> Tuple[Optional[float], bool]:
+    """(gap somebody measured, or None; is there a 0.20 of unknown origin). New records say `seam_clearance_measured`; in an old one 0.20 may have been written by the program itself."""
+    raw = record.get("calibrated_seam_clearance_mm")
+    if raw is None:
+        return None, bool(record.get("seam_clearance_unconfirmed"))
+    if record.get("seam_clearance_measured") is True or abs(float(raw) - GAP_WRITTEN_BY_ITSELF) > 1e-6:
+        return float(raw), False
+    return None, True
+
+
+def honest_calibration(record: Dict[str, Any]) -> Dict[str, Any]:
+    """A saved calibration as it may be shown and used: without a gap nobody is known to have measured. The file stays as it is."""
+    gap, doubtful = measured_seam_gap(record)
+    return {**record, "calibrated_seam_clearance_mm": gap, "seam_clearance_unconfirmed": True} if doubtful else dict(record)
+
+
 def compute_reality_calibration(
     measurements: Dict[str, Any],
     nominal_wall_mm: float,
@@ -216,7 +235,7 @@ def compute_reality_calibration(
     if raw_clr is not None:
         seam_clr = float(np.clip(float(raw_clr), 0.05, 0.80))
     else:
-        seam_clr = 0.20
+        seam_clr = None                                                   # not measured: the splitter keeps its own choice
 
     # 3. XY shrinkage compensation [%]
     raw_span = m.get("measured_span_mm", m.get("actual_span_mm", m.get("span_mm")))
@@ -255,7 +274,8 @@ def compute_reality_calibration(
 
     result: Dict[str, Any] = {
         "calibrated_wall_offset_mm": round(wall_offset, 4),
-        "calibrated_seam_clearance_mm": round(seam_clr, 3),
+        "calibrated_seam_clearance_mm": None if seam_clr is None else round(seam_clr, 3),
+        **({} if seam_clr is None else {"seam_clearance_measured": True}),
         "xy_shrinkage_comp_pct": round(xy_comp_pct, 4),
         "measured_strength_factor": round(strength_factor, 3),
         "nominal_wall_mm": round(nom_wall, 3),
@@ -305,7 +325,7 @@ def resolve_active_reality_calibration(
     wall_off = float(np.clip(float(rc.get("calibrated_wall_offset_mm", 0.0) or 0.0), -1.5, 1.5))
     xy_comp = float(np.clip(float(rc.get("xy_shrinkage_comp_pct", 0.0) or 0.0), -3.0, 3.0))
     strength = float(np.clip(float(rc.get("measured_strength_factor", 1.0) or 1.0), 0.25, 2.0))
-    raw_seam = rc.get("calibrated_seam_clearance_mm")
+    raw_seam, unconfirmed = measured_seam_gap(rc)
     seam_clr = float(np.clip(float(raw_seam), 0.0, 1.5)) if raw_seam is not None else None
     raw_oh = rc.get("overhang_limit_deg")
     oh_deg = float(np.clip(float(raw_oh), 15.0, 85.0)) if raw_oh is not None else None
@@ -321,6 +341,7 @@ def resolve_active_reality_calibration(
         "active": bool(is_active),
         "calibrated_wall_offset_mm": round(wall_off, 4),
         "calibrated_seam_clearance_mm": round(seam_clr, 3) if seam_clr is not None else None,
+        **({"seam_clearance_unconfirmed": True} if unconfirmed else {}),
         "xy_shrinkage_comp_pct": round(xy_comp, 4),
         "measured_strength_factor": round(strength, 3),
         "overhang_limit_deg": round(oh_deg, 1) if oh_deg is not None else None,

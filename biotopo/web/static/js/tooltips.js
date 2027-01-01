@@ -5,6 +5,8 @@
  * - Migrates native [title] attributes to avoid duplicate browser popups.
  */
 
+import { toEnglish } from './labels.js';
+
 const STORAGE_KEY = 'biotop_tooltips';
 
 export const TOOLTIP_CATALOG = [
@@ -476,8 +478,8 @@ export const TOOLTIP_CATALOG = [
     selector: '#optMethod',
     title: ['Prawo optymalizacji MES', 'FEM Optimization Law'],
     desc: [
-      'Wybiera algorytm doboru materiału: Auto-Supreme, SIMP, SKO (wzrost drzew), przebudowę kości lub miks strefowy.',
-      'Chooses material distribution law: Auto-Supreme, SIMP, SKO tree growth, bone remodeling, or zonal mix.',
+      'Wybiera algorytm doboru materiału: Auto-Supreme, SIMP, SKO (jak przebudowa kości), przebudowę kości, miks strefowy albo formę z sił (jedna lita część, każda siła osobno).',
+      'Chooses material distribution law: Auto-Supreme, SIMP, SKO (as bone remodels), bone remodeling, zonal mix, or the form from forces (one solid part, every force on its own).',
     ],
   },
   {
@@ -683,11 +685,11 @@ export const TOOLTIP_CATALOG = [
     ],
   },
   {
-    selector: '#splitStyleSelect, #inpSeamClearance, #chkStressGuided, #chkDowelPins',
+    selector: '#splitModeSelect, #splitStyleSelect, #chkSeamGapAuto, #inpSeamClearance, #chkStressGuided, #chkDowelPins',
     title: ['Podział na części pod stół drukarki', 'Bed Split & Joinery'],
     desc: [
-      'Dzieli zbyt duży model na segmenty mieszczące się na stole z zamkami (jaskółczy ogon, kołki) i omijaniem stref wysokich naprężeń.',
-      'Splits oversized models to fit your print bed with puzzle/dowel joints routed away from peak stress zones.',
+      'Dzieli za duży model na części mieszczące się na stole. Każda gałąź ma własne cięcie i własne łączenie, z dala od rozgałęzień i największych naprężeń.',
+      'Splits a model larger than the bed into parts that fit. Every branch gets its own cut and its own joint, away from forks and stress peaks.',
     ],
   },
   {
@@ -1097,7 +1099,7 @@ function findTooltipMatch(target) {
         anchor: titled,
         entry: {
           title: null,
-          desc: [raw.trim(), raw.trim()],
+          desc: [raw.trim(), toEnglish(raw.trim())],
         },
       };
     }

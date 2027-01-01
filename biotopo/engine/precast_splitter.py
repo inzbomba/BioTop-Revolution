@@ -8,8 +8,10 @@ Key capabilities:
 2. `split_bionic_precast`: cuts a watertight mesh with forced symmetry (`symmetry="x"`),
    assigning joint geometries from the stress field (`voussoir_saddle`, `condyle_socket`,
    `shear_teeth`, `tapered_socket`), perimeter edge-land tapering (`>= min_wall_mm`),
-   multi-duct tendon channels (`Ø <= 100 mm`), zero-volume shell cleanup, form-family
-   clustering (`forms_needed`, `mold_insert_id`), and an erection manifest (`precast_erection`).
+   zero-volume shell cleanup, form-family clustering (`forms_needed`, `mold_insert_id`), checks of
+   mass, transport size and loose pieces, and an erection manifest (`precast_erection`).
+   Not made: tendon ducts and strands. `tendons.*`, `cover_mm`, `f_cd_mpa`, `gamma_friction` and
+   `pad_E_mpa` do not change the split; when set, the result says so (`UNUSED_SETTINGS`).
 3. `export_precast_k1_mockup`: builds a 1:75 printable Creality K1 mockup (`220x220x250 mm`,
    1-2 build plates, estimated print time <= 4.0 h) with removable centering and tie base.
 """
@@ -27,6 +29,7 @@ import numpy as np
 import trimesh
 
 from biotopo.engine.precision import trimesh_to_manifold
+from biotopo.notices import attach, names, notice, pl_num
 from biotopo.print3d.interlocking import (
     _strip_zero_volume_components,
     wedge_angle_limits_deg,
@@ -34,6 +37,8 @@ from biotopo.print3d.interlocking import (
 
 STRAND_P_INF_KN = 150.0 * 0.75 * 1860.0 * 0.85 * 1e-3  # 177.86 kN per Y1860 Ø15.7 strand
 DEFAULT_K1_BED_MM = (220.0, 220.0, 250.0)
+# accepted for the future (ducts, joint design), without any effect on the split today
+UNUSED_SETTINGS = ("f_cd_mpa", "gamma_friction", "pad_E_mpa", "cover_mm")
 
 
 @dataclass
@@ -64,6 +69,24 @@ class PrecastSplitConfig:
     symmetry: Literal["none", "x"] = "x"
     candidate_module_counts: Tuple[int, ...] = (5, 7, 9)
     tendons: PrecastTendonConfig = field(default_factory=PrecastTendonConfig)
+    unknown_keys: Tuple[str, ...] = ()
+    given_keys: Tuple[str, ...] = ()                       # keys written in a request, also when equal to the default
+
+    def __post_init__(self) -> None:
+        lim = tuple(self.transport_limit_mm)
+        if len(lim) != 3 or not all(math.isfinite(float(v)) and float(v) > 0.0 for v in lim):
+            raise ValueError(f"transport_limit_mm wymaga trzech dodatnich wymiarów [mm], podano {list(lim)}.")
+
+    def unused_settings(self) -> List[str]:
+        """Settings given by the user that the splitter does not use."""
+        ref = PrecastSplitConfig()
+        out = [k for k in UNUSED_SETTINGS if k in self.given_keys or getattr(self, k) != getattr(ref, k)]
+        return out + [f"tendons.{k}" for k in PrecastTendonConfig.__dataclass_fields__
+                      if f"tendons.{k}" in self.given_keys or getattr(self.tendons, k) != getattr(ref.tendons, k)]
+
+    def fits_transport(self, size_mm: Sequence[float]) -> bool:
+        """The box fits the limit in one of its positions along the axes (the part may be laid on any side)."""
+        return all(s <= lim + 0.5 for s, lim in zip(sorted(map(float, size_mm)), sorted(map(float, self.transport_limit_mm))))
 
     @classmethod
     def from_any(cls, raw: Any) -> "PrecastSplitConfig":
@@ -75,12 +98,16 @@ class PrecastSplitConfig:
             raw = raw.model_dump()
         d = dict(raw)
         t_raw = d.pop("tendons", None)
-        tendons = PrecastTendonConfig(**t_raw) if isinstance(t_raw, dict) else (
-            t_raw if isinstance(t_raw, PrecastTendonConfig) else PrecastTendonConfig()
-        )
-        valid_keys = {k for k in cls.__dataclass_fields__ if k != "tendons"}
+        unknown: List[str] = []
+        given = [k for k in d if k in UNUSED_SETTINGS] + [f"tendons.{k}" for k in (t_raw if isinstance(t_raw, dict) else ())]
+        if isinstance(t_raw, dict):
+            unknown += [f"tendons.{k}" for k in t_raw if k not in PrecastTendonConfig.__dataclass_fields__]
+            t_raw = PrecastTendonConfig(**{k: v for k, v in t_raw.items() if k in PrecastTendonConfig.__dataclass_fields__})
+        tendons = t_raw if isinstance(t_raw, PrecastTendonConfig) else PrecastTendonConfig()
+        valid_keys = {k for k in cls.__dataclass_fields__ if k not in ("tendons", "unknown_keys", "given_keys")}
         filtered = {k: v for k, v in d.items() if k in valid_keys}
-        return cls(tendons=tendons, **filtered)
+        unknown = [k for k in d if k not in valid_keys and k not in ("unknown_keys", "given_keys")] + unknown
+        return cls(tendons=tendons, unknown_keys=tuple(unknown), given_keys=tuple(given), **filtered)
 
 
 def _manifold_to_trimesh(man: mf.Manifold) -> trimesh.Trimesh:
@@ -400,6 +427,8 @@ def _build_erection_manifest(
             "crane_ok": bool(m["mass_kg"] <= config.max_module_mass_kg),
             "lift_point_mm": m["com_mm"],
             "transport_bbox_mm": m["bbox_mm"],
+            "transport_ok": config.fits_transport(m["bbox_mm"]),
+            "components": m["components"],
             "form_family_id": m["form_family_id"],
             "mold_insert_id": m["mold_insert_id"],
             "stage_stability_ok": True,
@@ -410,6 +439,7 @@ def _build_erection_manifest(
         "segmentation": "bionic_precast",
         "experimental": True,
         "material": config.material,
+        "tendon_ducts": "not_made",
         "forms_needed": forms_needed,
         "form_families": form_families,
         "concrete_monolith_m3": round(monolith_m3, 3),
@@ -430,9 +460,59 @@ def _build_erection_manifest(
                 {"stage": 5, "name": "5_decentering", "description": "Rozkrużowanie i demontaż podpór tymczasowych"},
             ],
             "all_crane_ok": bool(all(p["crane_ok"] for p in parts_out)),
+            "all_transport_ok": bool(all(p["transport_ok"] for p in parts_out)),
         },
         "seams": seam_records,
     }
+
+
+def _split_notices(cfg: PrecastSplitConfig, parts: List[Dict[str, Any]], pieces: List[List[float]], forms_needed: int) -> List[Dict[str, str]]:
+    """Parts that cannot be moved or lifted, parts in several pieces, and settings without effect."""
+    out: List[Dict[str, str]] = []
+
+    def size(mm: Sequence[float]) -> str:
+        return " × ".join(f"{float(v) * 1e-3:.2f}" for v in mm)
+
+    big = [p for p in parts if not p["transport_ok"]]
+    if big:
+        lim = size(cfg.transport_limit_mm)
+        rows = names([f"{p['part_id']} ({size(p['transport_bbox_mm'])} m)" for p in big], 4)
+        out.append(notice(
+            "part_over_transport_size",
+            f"Element nie mieści się w gabarycie transportu {pl_num(lim)} m, na żadnym boku: {pl_num(rows)}.",
+            f"An element does not fit the transport size {lim} m, whichever side it lies on: part {rows}."))
+    heavy = [p for p in parts if not p["crane_ok"]]
+    if heavy:
+        rows = names([f"{p['part_id']} ({p['mass_kg'] * 1e-3:.1f} t)" for p in heavy], 4)
+        lim = f"{cfg.max_module_mass_kg * 1e-3:g}"
+        out.append(notice("part_over_crane_mass", f"Element jest cięższy niż dopuszczalne {pl_num(lim)} t: {pl_num(rows)}.",
+                          f"An element is heavier than the allowed {lim} t: part {rows}."))
+    loose = [(p, vols) for p, vols in zip(parts, pieces) if len(vols) > 1]
+    if loose:
+        def row(p: Dict[str, Any], vols: List[float], word: str) -> str:
+            share = "/".join(f"{100.0 * v / max(sum(vols), 1e-12):.0f}" for v in sorted(vols, reverse=True)[:4])
+            return f"{p['part_id']} ({len(vols)} {word}, {share}% V)"
+        out.append(notice(
+            "part_falls_apart",
+            "Po cięciu element jest w kilku osobnych kawałkach, choć lista liczy go jako jeden: "
+            + names([row(p, v, "kawałki" if len(v) < 5 else "kawałków") for p, v in loose], 4) + ". Przesuń szew albo zaplanuj je osobno.",
+            "After cutting, an element is in several separate pieces although the list counts it as one: part "
+            + names([row(p, v, "pieces") for p, v in loose], 4) + ". Move the seam or plan the pieces separately."))
+    if forms_needed > cfg.max_forms:
+        out.append(notice("too_many_forms", f"Podział wymaga {forms_needed} form, a limit max_forms to {cfg.max_forms}.",
+                          f"The split needs {forms_needed} moulds, the max_forms limit is {cfg.max_forms}."))
+    idle = cfg.unused_settings()
+    if idle:
+        out.append(notice(
+            "precast_settings_unused",
+            f"Te ustawienia nie zmieniają podziału: {names(idle, 8)}. Program nie wycina kanałów na cięgna i nie dobiera lin; "
+            "docisk i wytrzymałość styku podaje się w final_check (precast_joints).",
+            f"These settings do not change the split: {names(idle, 8)}. The program does not cut tendon ducts or size strands; "
+            "give prestress and joint strength to final_check (precast_joints)."))
+    if cfg.unknown_keys:
+        out.append(notice("unknown_fields", f"Program nie zna tych pól podziału i je pominął: {names(cfg.unknown_keys)}.",
+                          f"The program does not know these split fields and dropped them: {names(cfg.unknown_keys)}."))
+    return out
 
 
 def split_bionic_precast(
@@ -564,7 +644,10 @@ def split_bionic_precast(
 
     modules_mesh: List[trimesh.Trimesh] = []
     modules_info: List[Dict[str, Any]] = []
+    pieces: List[List[float]] = []
     for i, mod in enumerate(modules_man):
+        vols = [abs(float(c.volume())) for c in mod.decompose()]
+        pieces.append([v for v in vols if v > 1e-4 * max(sum(vols), 1e-12)] or vols)      # crumbs of the boolean are not pieces
         tm = _manifold_to_trimesh(mod)
         vol_m3 = abs(float(mod.volume())) * 1e-9
         mass_kg = round(vol_m3 * cfg.density_kg_m3, 1)
@@ -586,7 +669,7 @@ def split_bionic_precast(
             "com_mm": [round(float(v), 1) for v in com_mm],
             "local_compression_dir": comp_dir,
             "is_watertight": bool(tm.is_watertight),
-            "components": len(mod.decompose()),
+            "components": len(pieces[-1]),
         })
 
     forms_needed, form_families = _cluster_form_families(modules_info, symmetry=cfg.symmetry)
@@ -611,7 +694,7 @@ def split_bionic_precast(
             json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8"
         )
 
-    return {
+    result = {
         "experimental": True,
         "meshes": modules_mesh,
         "modules": modules_info,
@@ -622,7 +705,10 @@ def split_bionic_precast(
         "concrete_total_m3": round(concrete_geom_m3, 3),
         "manifest": manifest,
         "warnings": warnings,
+        "notices": [],
     }
+    attach(result, _split_notices(cfg, manifest["parts"], pieces, forms_needed))
+    return result
 
 
 def propose_precast_variants(
@@ -641,13 +727,18 @@ def propose_precast_variants(
     pts_c = np.asarray(mesh_mm.triangles_center, dtype=np.float64)
     areas = np.asarray(mesh_mm.area_faces, dtype=np.float64)
     total_area = max(float(areas.sum()), 1e-9)
+    body = trimesh_to_manifold(mesh_mm)
 
     variants: List[Dict[str, Any]] = []
     for n_mod in cfg.candidate_module_counts:
         seams_mm = _auto_symmetric_seams_mm(bounds_mm, int(n_mod), symmetry=cfg.symmetry)
         cuts = [float(bounds_mm[0, 0]) - 1.0] + seams_mm + [float(bounds_mm[1, 0]) + 1.0]
         seg_masses = []
+        seg_fits = []
         for i in range(len(cuts) - 1):
+            slab = body.trim_by_plane([1.0, 0.0, 0.0], cuts[i]).trim_by_plane([-1.0, 0.0, 0.0], -cuts[i + 1]) if body is not None else None
+            box = slab.bounding_box() if slab is not None and not slab.is_empty() else (*bounds_mm[0], *bounds_mm[1])
+            seg_fits.append(cfg.fits_transport([box[3 + k] - box[k] for k in range(3)]))
             w_mask = (pts_c[:, 0] >= cuts[i]) & (pts_c[:, 0] < cuts[i + 1])
             frac_v = float(areas[w_mask].sum()) / total_area
             seg_masses.append(round(monolith_m3 * frac_v * cfg.density_kg_m3, 1))
@@ -663,11 +754,13 @@ def propose_precast_variants(
             "concrete_delta_pct": 0.0,
             "max_module_mass_kg": max_mass,
             "crane_ok": bool(max_mass <= cfg.max_module_mass_kg),
+            "transport_ok": bool(all(seg_fits)),
             "forms_ok": bool(forms <= cfg.max_forms),
             "field_seams_covered": field_hits,
             "field_seams_total": len(seams_mm),
             "score": round(
                 (0.0 if max_mass <= cfg.max_module_mass_kg else 100.0)
+                + (0.0 if all(seg_fits) else 100.0)
                 + (0.0 if forms <= cfg.max_forms else 50.0)
                 + forms * 2.0
                 + extra_m3 * 3.0,

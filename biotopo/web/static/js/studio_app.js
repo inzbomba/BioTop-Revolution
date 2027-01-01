@@ -2,15 +2,24 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
-import { createHistoryManager } from './history.js';
-import { createProjectManager } from './projects.js';
-import { createManufacturingController } from './manufacturing.js?v=20261214a';
-import { createMorphoLabController } from './morpho_lab.js?v=20261214a';
-import { createAiCopilotController } from './ai_copilot.js?v=20261214a';
-import { initTooltips, toggleTooltips, refreshTooltipLanguage } from './tooltips.js?v=20261214a';
-import { createRenderStudio } from './render_studio.js?v=20261214a';
-import { createPromptDirectorController } from './prompt_director.js?v=20261214a';
-import { createWowFxController } from './wow_fx.js?v=20261223a';
+import { createHistoryManager } from './history.js?v=20261231a';
+import { createProjectManager } from './projects.js?v=20261231a';
+import { createExternalBodyController } from './external_body.js';
+import { createForceSketch } from './force_sketch.js';
+import { SLIDERS, bodySpec, keepUnmoved } from './body_spec.js';
+import { aboutKg } from './plan_forces.js';
+import { verdictTone, bedLine, finalVerdict as finalBodyVerdict, loadBudget, ownMass, splitOnBed, strengthStatus, aboutDesign, factorText, massText, plainCases, stageText } from './status_texts.js';
+import { createLabelKeeper, toEnglish } from './labels.js';
+import { createSplitView, poseFor } from './split_view.js';
+import { coreOfPart, partName, stressNote, views as splitViews } from './split_logic.js';
+import { createSplitPanel } from './split_panel.js';
+import { createManufacturingController } from './manufacturing.js?v=20261231a';
+import { createMorphoLabController } from './morpho_lab.js?v=20261231a';
+import { createAiCopilotController, paramLabel } from './ai_copilot.js?v=20261231a';
+import { initTooltips, toggleTooltips, refreshTooltipLanguage } from './tooltips.js?v=20261231a';
+import { createRenderStudio } from './render_studio.js?v=20261231a';
+import { createPromptDirectorController } from './prompt_director.js?v=20261231a';
+import { createWowFxController } from './wow_fx.js?v=20261231a';
 
 let scene, camera, renderer, controls, mainMesh, femPreviewMesh;
 let interfacesGroup, bedGroup, splitGroup, clipPlane, gridHelper, renderStudio, wowFx;
@@ -21,6 +30,11 @@ const uploadedRefsMap = new Map();
 let showInterfaces = true;
 let showBedBox = false;
 let splitExplode = false;
+let splitPanel = null;          // joints, branches to cut and remembered settings (split_panel.js)
+let cameraFitted = false;       // the program put the camera there and nobody moved it since: it may be corrected when the bars change their size
+let splitView = null;           // parts, plates and steps of a divided model (split_view.js)
+let partPaint = 'parts';        // colours of the parts of a divided model: 'parts' or 'stress'
+let shownSplit = '';
 let viewMode = 'stress';  // 'stress' | 'active_mat' | 'bone' | 'wireframe'
 let activeColorHex = 0xe7dfd3;
 let activeMaterialId = '';
@@ -161,12 +175,16 @@ function _detectInitialLang() {
 }
 
 window.currentLang = _detectInitialLang();
-window.currentTheme = localStorage.getItem('biotop_theme') || 'dark';
+// the new view has three backgrounds (wazka, wodorost, rosa), this screen a dark and a light one; both remember one choice
+const _atlasMemory = () => { try { return JSON.parse(localStorage.getItem('biotop-atlas') || '{}'); } catch { return {}; } };
+window.currentTheme = { day: 'light', dusk: 'dark', night: 'dark', rosa: 'light', wazka: 'dark', wodorost: 'dark' }[_atlasMemory().theme] || localStorage.getItem('biotop_theme') || 'dark';
 
 window.applyTheme = (theme) => {
   const t = theme === 'light' ? 'light' : 'dark';
   window.currentTheme = t;
   localStorage.setItem('biotop_theme', t);
+  const atlas = _atlasMemory(), dark = ['night', 'wodorost'].includes(atlas.theme) ? 'wodorost' : 'wazka';
+  localStorage.setItem('biotop-atlas', JSON.stringify({ ...atlas, theme: t === 'light' ? 'rosa' : dark }));
   document.documentElement.setAttribute('data-theme', t);
   document.getElementById('btnThemeDark')?.classList.toggle('active', t === 'dark');
   document.getElementById('btnThemeLight')?.classList.toggle('active', t === 'light');
@@ -179,7 +197,7 @@ window.applyTheme = (theme) => {
 };
 
 const I18N_KEY_MAP = {
-  brandSub: ['Stwarzanie Organiczne — Projektowanie AI, Bionika', 'Organic Creation — AI Design, Biomimetics'],
+  brandSub: ['Widok klasyczny', 'Classic view'],
   dlStl: ['⬇️ STL', '⬇️ STL'],
   dlStep: ['⬇️ STEP (strefy montażowe)', '⬇️ STEP (mounting interfaces)'],
   dlStepBody: ['⬇️ STEP (cała bryła)', '⬇️ STEP (whole body)'],
@@ -190,7 +208,7 @@ const I18N_KEY_MAP = {
   fcPrintAxisZ: ['Oś druku Z', 'Print axis Z'],
   fcPrintAxisX: ['Oś druku X', 'Print axis X'],
   fcPrintAxisY: ['Oś druku Y', 'Print axis Y'],
-  fcBucklingOpt: ['Wyboczenie (k=3)', 'Buckling (k=3)'],
+  fcBucklingOpt: ['Dokładne liczenie wyboczenia', 'Exact buckling calculation'],
   fcFatigueNone: ['Bez zmęczenia', 'No fatigue'],
   fcFatigue1e4: ['10⁴ cykli', '10⁴ cycles'],
   fcFatigue1e5: ['10⁵ cykli', '10⁵ cycles'],
@@ -224,11 +242,7 @@ const I18N_KEY_MAP = {
   dockCinema: ['Kino', 'Cinema'],
   dockRecord: ['HD Wideo', 'HD Video'],
   dockSnapshot: ['PNG', 'PNG'],
-  welcomeBannerText: [
-    '✨ Nowe w BioTop Studio: Linie Wolffa 3D, Morfogeneza 0→100%, Tryb Kino, Nawigator Kamery i Szybkie Skróty.',
-    '✨ New in BioTop Studio: 3D Wolff Lines, 0→100% Morphogenesis, Cinema Mode, Camera Nav & 3D Shortcuts.'
-  ],
-  welcomeBannerStart: ['✨ Uruchom Przewodnik', '✨ Launch Guide'],
+  guideNew: ['nowe', 'new'],
   onboardingTitle: ['✨ Przewodnik po BioTop Studio — Co nowego', '✨ BioTop Studio Guide — What’s New'],
   onboardingIntro: [
     'Wypróbuj 4 kluczowe funkcje Stwarzarki Organicznej na żywo jednym kliknięciem — przewodnik zamknie się na chwilę, by pokazać efekt w scenie 3D.',
@@ -275,6 +289,8 @@ const I18N_KEY_MAP = {
   tabInspiration: ['💡 Idea', '💡 Idea'],
   projectsBtn: ['📁 Otwórz / Projekty', '📁 Open / Projects'],
   newProjectBtn: ['✨ Nowy', '✨ New'],
+  examplesBtn: ['🪑 Przykłady', '🪑 Examples'],
+  stopCheckBtn: ['⛔ Przerwij', '⛔ Stop'],
   saveBtn: ['💾 Zapisz', '💾 Save'],
   saveAsBtn: ['Zapisz jako', 'Save as'],
   designScopeLbl: ['Cel projektowania:', 'Design scope:'],
@@ -338,7 +354,8 @@ const I18N_KEY_MAP = {
   projectsModalTitle: ['Manager Projektów BIOTOP (.biotop.json)', 'BIOTOP Project Manager (.biotop.json)'],
   saveProjectBtn: ['💾 Zapisz obecny', '💾 Save current'],
   exportJsonBtn: ['⬇️ Eksportuj plik .biotop.json', '⬇️ Export .biotop.json'],
-  importJsonBtn: ['⬆️ Wczytaj z dysku (.json)', '⬆️ Load from disk (.json)'],
+  importBodyBtn: ['📥 Wczytaj bryłę (STL, OBJ, GLB, 3MF)', '📥 Import a body (STL, OBJ, GLB, 3MF)'],
+  importJsonBtn: ['⬆️ Wczytaj z dysku (.json, .zip)', '⬆️ Load from disk (.json, .zip)'],
   savedProjectsListLbl: ['Zapisane projekty na serwerze:', 'Saved projects on server:'],
   variantsModalTitle: ['🎨 Galeria Wariantów Konstrukcyjnych A / B / C', '🎨 Structural Variants Gallery A / B / C'],
   genVariantsBtn: ['⚡ Generuj 3 Warianty (Szybki Draft)', '⚡ Generate 3 Variants (Fast Draft)'],
@@ -391,6 +408,18 @@ const I18N_KEY_MAP = {
   calNominalWallLbl: ['Ścianka nominalna [mm]', 'Nominal wall [mm]'],
   calMeasuredSpanLbl: ['Rozpiętość zmierzona [mm]', 'Measured span [mm]'],
   calNominalSpanLbl: ['Rozpiętość nominalna [mm]', 'Nominal span [mm]'],
+  seamGapNote: ['0,10 mm w płatkach i szwie pancerza, 0,20 mm w fali i płaskim cięciu. Kalibracja drukarki ma pierwszeństwo. 0,10 pasowało w jednej próbie: PLA, szwy ok. 10 mm. Dla innej drukarki lub materiału najpierw wydrukuj małą próbę.', '0.10 mm in petals and shell sutures, 0.20 mm in waves and plain cuts. A printer calibration comes first. 0.10 fitted in one test print: PLA, seams of about 10 mm. For another printer or material print a small sample first.'],
+  boneCoreLbl: ['Środek jak w kości', 'A middle like in a bone'],
+  boneLighter: ['lżej', 'lighter'],
+  boneStronger: ['mocniej', 'stronger'],
+  boneCoreNote: ['Pusto tam, gdzie siły są małe; pełno przy łączeniach, śrubach i w cienkich szyjkach. Drukuj ze 100% wypełnienia, bo pustki są już w pliku. Małe i cienkie części zostają pełne.', 'Hollow where the forces are small; full at joints, screws and in thin necks. Print with 100% infill, because the hollows are already in the file. Small and thin parts stay full.'],
+  boneMore: ['Więcej', 'More'],
+  boneSkin: ['Skóra [mm]', 'Skin [mm]'],
+  bonePores: ['Pustego do [%]', 'Hollow up to [%]'],
+  boneMesh: ['Oczka [mm]', 'Pores [mm]'],
+  boneMoreNote: ['Puste pole: program dobiera do grubości części i dyszy. Suwaki wnętrza bryły z generatora kształtują całą bryłę przed podziałem; te działają tylko na gotowe części do druku.', 'An empty field: the program picks by the thickness of the part and the nozzle. The sliders for the inside of a generated body shape the whole body before the split; these work only on the finished parts for printing.'],
+  seamLookNote: ['Dotyczy pąka, liany i kielicha. Zaczepiają wtedy słabiej, więc sklej je. Gdzie gałąź jest za cienka, szew zostaje widoczny i program poda powód.', 'For the bud, the liana and the calyx. They hook less then, so glue them. Where a branch is too thin, the seam stays visible and the program says why.'],
+  notMeasuredPh: ['nie mierzono', 'not measured'],
   calSeamFitLbl: ['Najlepszy luz szwu [mm]', 'Best seam clearance [mm]'],
   calOverhangMaxLbl: ['Czysty nawis maks. [°]', 'Max clean overhang [°]'],
   calStrengthFactorLbl: ['Współczynnik wytrzymałości Z', 'Z strength factor'],
@@ -407,7 +436,7 @@ const I18N_KEY_MAP = {
   femEigenfreqLbl: ['Drgania własne f₁ [Hz]', 'Eigenfrequency f₁ [Hz]'],
   femBucklingLbl: ['Wyboczenie λ_crit', 'Buckling λ_crit'],
   btnBreedSelected: ['🧬 Krzyżuj 2 Wybrane', '🧬 Breed 2 Selected'],
-  copilotOpenBtn: ['🧬 MorfoPilot AI (Ctrl+K)', '🧬 MorfoPilot AI (Ctrl+K)'],
+  copilotOpenBtn: ['🧬 MorfoPilot AI', '🧬 MorfoPilot AI'],
   copilotModalTitle: ['🧬 BioTop MorfoPilot AI', '🧬 BioTop MorfoPilot AI'],
   copilotInputPlaceholder: [
     "Wpisz polecenie Studio lub pytanie, np. 'pokaż linie Wolffa i tryb kino', 'druk 3D Creality K1'...",
@@ -457,6 +486,7 @@ const I18N_KEY_MAP = {
   wcApplyReply: ['🚀 Zastosuj odpowiedź z czatu', '🚀 Apply chat reply'],
   seedsLabel: ['Ziarna inspiracji (bioniczno-matematyczne):', 'Inspiration seeds (bionic-mathematical):'],
   recipesLabel: ['Zapisane receptury / fuzje:', 'Saved recipes / fusions:'],
+  prioritiesSummary: ['Priorytety (opcjonalnie)', 'Priorities (optional)'],
   moreAiToolsSummary: [
     '🧰 Więcej narzędzi AI (Warianty, Krytyk, Pętla, Obraz, JSON)',
     '🧰 More AI Tools (Variants, Critic, Loop, Image, JSON)',
@@ -579,10 +609,12 @@ const I18N_KEY_MAP = {
   fcSolverOptMg: ['Voxel-MG', 'Voxel-MG'],
   fcSolverOptAmg: ['AMG-CG (klasyczny)', 'AMG-CG (classic)'],
   fcSolverOptDirect: ['Direct (SuperLU)', 'Direct (SuperLU)'],
+  atlasBtn: ['← Nowy widok', '← New view'],
+  atlasBtnTitle: ['Ten sam projekt w nowym, prostszym widoku', 'The same project in the new, simpler view'],
   aiModelsBtn: ['⚙️ Modele AI', '⚙️ AI Models'],
   aiModelsBtnTitle: [
-    'Konfiguruj modele AI, abonamentowe CLI/mosty (Claude, Codex, Grok Bot) i klucze API (.env)',
-    'Configure AI models, subscription CLI/bridges (Claude, Codex, Grok Bot) and API keys (.env)',
+    'Konfiguruj modele AI, abonamenty (Claude, ChatGPT) i klucze API',
+    'Configure AI models, subscriptions (Claude, ChatGPT) and API keys',
   ],
   aiModelsQuickTitle: [
     'Konfiguruj modele AI, abonamentowe CLI/mosty i klucze API',
@@ -595,7 +627,7 @@ const I18N_KEY_MAP = {
     '⚙️ AI Models, CLI Subscriptions & API Keys',
   ],
   aiRefreshBtn: ['🔄 Odśwież', '🔄 Refresh'],
-  aiRefreshTitle: ['Odśwież wykrywanie CLI i mostów', 'Refresh CLI and bridge detection'],
+  aiRefreshTitle: ['Sprawdź jeszcze raz, które AI działają', 'Check again which AIs work'],
   aiCloseBtn: ['✕ Zamknij', '✕ Close'],
   aiSaveRefreshBtn: ['💾 Zapisz do .env i odśwież silniki', '💾 Save to .env & refresh engines'],
   aiSetSubHead: ['💳 Twoje konta i modele lokalne (bez opłat za tokeny API)', '💳 Your accounts and local models (no API token fees)'],
@@ -614,7 +646,7 @@ const I18N_KEY_MAP = {
 };
 
 const I18N_TEXT_PAIRS = [
-  ['✨ Auto Tło', '✨ Auto Backdrop'],
+  ['🌌 Granatowe', '🌌 Navy blue'],
   ['🎄 Święta', '🎄 Christmas'],
   ['🌿 Ogród', '🌿 Garden'],
   ['🛋️ Pokój', '🛋️ Room'],
@@ -782,6 +814,19 @@ const I18N_TEXT_PAIRS = [
   ['Ciężar użytkowy (Masa)', 'Live load (Mass)'],
   ['Skaluj ciężar użytkowy z grawitacją (F = m·g)', 'Scale live load with gravity (F = m·g)'],
   ['Luz montażowy szwu', 'Seam mounting clearance'],
+  ['Wygląd szwów:', 'Look of the seams:'],
+  ['Widoczne: płatki widać na skórze', 'Visible: petals show on the skin'],
+  ['Schowane: płatki w środku, na zewnątrz jedna linia', 'Hidden: petals inside, one line outside'],
+  ['Wyzwalacz:', 'When to split:'],
+  ['Liczba modułów:', 'Number of modules:'],
+  ['Własne cięcie (oś):', 'Cut of your own (axis):'],
+  ['Offset cięcia (mm):', 'Position of the cut (mm):'],
+  ['Gdy przekroczy stół', 'When it outgrows the bed'],
+  ['Celowy podział modułowy', 'Into modules on purpose'],
+  ['Oś X', 'X axis'],
+  ['Oś Y', 'Y axis'],
+  ['Oś Z', 'Z axis'],
+  ['Luz w szwach dobiera program', 'The program picks the gap in the seams'],
   ['Piana PU Strukturalna (80 kg/m³)', 'Structural PU Foam (80 kg/m³)'],
   ['Piana PU zbrojona Włóknem Węglowym', 'Carbon-Fiber Reinforced PU Foam'],
   ['Piana Syntaktyczna Epoksyd-Mikrosfery', 'Syntactic Epoxy-Microsphere Foam'],
@@ -848,17 +893,11 @@ const I18N_TEXT_PAIRS = [
   ['Stół X', 'Bed X'],
   ['Stół Y', 'Bed Y'],
   ['Stół Z', 'Bed Z'],
-  ['Styl szwu podziału (Bioniczny / CAD):', 'Split seam style (Bionic / CAD):'],
-  ['🌊 Fala Bioniczna 2D (płaska na stole — zalecana)', '🌊 Bionic Wave 2D (flat on bed — recommended)'],
-  ['🧩 Organiczny Jaskółczy Ogon (zamek przesuwny)', '🧩 Organic Dovetail (sliding interlock)'],
-  ['🧬 Szew Czaszkowy 3D (Suture interlock)', '🧬 Cranial Suture 3D (Suture interlock)'],
-  ['📐 Skośny Szew Falisty (Scarf 35°)', '📐 Scarfed Wave Seam (Scarf 35°)'],
-  ['➖ Płaskie cięcie CAD (klasyczne)', '➖ Flat CAD Cut (classic)'],
   ['Luz montażowy szwu (Clearance)', 'Seam mounting clearance'],
   ['🎯 Unikaj szczytów naprężeń MES (Stress-Guided Cut)', '🎯 Avoid FEM stress peaks (Stress-Guided Cut)'],
   ['Gniazda pod kołki Ø4.2 mm przy podziale', 'Dowel pin sockets Ø4.2 mm on split'],
   ['✂️ Podziel na Części Pod Stół (Etap 4)', '✂️ Split to Fit Bed (Stage 4)'],
-  ['📦 Pobierz Paczkę Części (.ZIP)', '📦 Download Split Parts (.ZIP)'],
+  ['📦 Pobierz paczkę: części, stoły, instrukcja', '📦 Download the package: parts, plates, guide'],
   ['Masa w innych materiałach', 'Mass in other materials'],
   ['Strefy Brzegowe & Elementy', 'Boundary Zones & Elements'],
   ['Most Abonamentowy AI (SuperGrok / Antigravity / Claude Web)', 'AI Subscription Bridge (SuperGrok / Antigravity / Claude Web)'],
@@ -908,7 +947,15 @@ const I18N_TEXT_PAIRS = [
   ['⚙️ SIMP (Minimalizacja podatności / Klasyczny MES)', '⚙️ SIMP (Compliance Minimization / Classic FEM)'],
   ['🛡️ Optymalizacja wg naprężeń (Von Mises ≤ σ_dop)', '🛡️ Stress-Constrained (Von Mises ≤ σ_allow)'],
   ['🦴 Prawo Wolffa (Przebudowa kości wg energii)', '🦴 Wolff’s Law (Strain-Energy Bone Remodeling)'],
-  ['🌳 SKO Matthecka (Biologiczny wzrost drzew)', '🌳 Mattheck SKO (Biological Tree Growth)'],
+  ['🦴 SKO Matthecka (jak przebudowa kości)', '🦴 Mattheck SKO (as bone remodels)'],
+  ['🌱 Drogi sił', '🌱 Force paths'],
+  ['Zaznaczone trafiają do AI jako Twoje cele. Kształt dobiera AI, a słowa polecenia są ważniejsze.', 'Ticked ones go to the AI as your goals. The form is up to the AI, and the words of the request matter more.'],
+  ['Dużo światła', 'Plenty of light'],
+  ['Spływ wody i śniegu', 'Water and snow run off'],
+  ['Łatwe czyszczenie', 'Easy to clean'],
+  ['Prosta, gładka forma', 'Simple, smooth form'],
+  ['Mało materiału', 'Little material'],
+  ['Pokazuje, którędy siły płyną do podłoża. Pomoc przy projektowaniu, nie gotowa forma', 'Shows how the forces reach the ground. Help for designing, not a finished form'],
   ['⚡ Szkic / Szybki (380k wokseli)', '⚡ Draft / Fast (380k voxels)'],
   ['⚖️ Standardowy (1.1M wokseli)', '⚖️ Standard (1.1M voxels)'],
   ['💎 Wysoka Jakość HD (2.3M wokseli)', '💎 High Quality HD (2.3M voxels)'],
@@ -1031,12 +1078,47 @@ const I18N_TEXT_PAIRS = [
   ['Ścianka:', 'Wall:'],
   ['Luz:', 'Clearance:'],
   ['C. Podział pod Stół Drukarki (Etap 4)', 'C. Printer Bed Splitting (Stage 4)'],
-  ['Styl szwu podziału:', 'Split seam style:'],
-  ['🌊 Fala Bioniczna 2D (płaska na stole)', '🌊 Bionic Wave 2D (flat on bed)'],
-  ['🧩 Organiczny Jaskółczy Ogon', '🧩 Organic Dovetail'],
-  ['🧬 Szew Czaszkowy 3D (Suture)', '🧬 Cranial Suture 3D'],
-  ['📐 Skośny Szew Falisty (Scarf 35°)', '📐 Scarfed Wave Seam (Scarf 35°)'],
-  ['➖ Płaskie cięcie CAD', '➖ Flat CAD Cut'],
+  ['Łączenie części:', 'Joining the parts:'],
+  ['Auto: program dobiera do każdego miejsca', 'Auto: the program picks for every place'],
+  ['Wybieram sam: jedno łączenie wszędzie', 'I choose: one joint everywhere'],
+  ['Mix: kilka moich ulubionych', 'Mix: a few of my favourites'],
+  ['Jeden styl na całą bryłę (łuki, szalunki)', 'One style for the whole body (arches, formwork)'],
+  ['Rodzaj łączenia:', 'Joint:'],
+  ['Pasują prawie wszędzie, na klej', 'Fit almost anywhere, glued'],
+  ['Wyrastają z formy', 'Grow from the form'],
+  ['Pąk: wkręcany, zaczepia (od 10 mm)', 'Twisted bud: turned in, hooks (from 10 mm)'],
+  ['Liana: dwa długie skręcone płatki (od 10 mm)', 'Liana: two long twisted petals (from 10 mm)'],
+  ['Kielich: wsuwany prosto, na klej (od 5,5 mm; rura: korona)', 'Calyx: goes straight in, glued (from 5.5 mm; a tube: a crown)'],
+  ['Szew pancerza: wsuwany z boku, zaczepia (płyta od 6 mm)', 'Shell suture: slides in from the side, hooks (a plate from 6 mm)'],
+  ['Klasyczne: proste zamki z poprzednich wersji', 'Classic: plain locks of the earlier versions'],
+  ['Pąk', 'Twisted bud'],
+  ['Liana', 'Liana'],
+  ['Kielich', 'Calyx'],
+  ['Szew pancerza', 'Shell suture'],
+  ['Zgrubienie przy szwie, jak nasada kości (dodaje trochę materiału)', 'A swelling at the seam, like the end of a bone (adds a little material)'],
+  ['Do miejsc ściskanych i płyt', 'For pressed places and plates'],
+  ['Pozostałe, na klej', 'Others, glued'],
+  ['Fala bioniczna: jedna przez całe cięcie', 'Bionic wave: one through the whole cut'],
+  ['Płaskie cięcie', 'Flat cut'],
+  ['Stożkowy jaskółczy ogon (od 16 mm)', 'Tapered dovetail (from 16 mm)'],
+  ['Bagnet: wsuń i obróć (od 10 mm)', 'Bayonet: push and turn (from 10 mm)'],
+  ['Szew z zamkami (ścianka od 4 mm)', 'Locking suture (wall from 4 mm)'],
+    ['Zazębienie osteomorficzne', 'Osteomorphic interlock'],
+  ['Zaokrąglone zęby (ustawiają, nie zaczepiają)', 'Rounded teeth (line up, do not hook)'],
+  ['Fala czaszkowa 3D (ustawia, nie zaczepia)', '3D cranial wave (lines up, does not hook)'],
+  ['Skośny szew falisty', 'Slanted wavy seam'],
+  ['Kłykieć z cięgnem (tylko na całą bryłę)', 'Condyle with a tendon (whole body only)'],
+  ['Zaznacz co najmniej dwa:', 'Mark at least two:'],
+  ['Stożkowy ogon', 'Tapered dovetail'],
+  ['Bagnet', 'Bayonet'],
+  ['Szew z zamkami', 'Locking suture'],
+  ['Klin', 'Wedge'],
+  ['Osteomorficzne', 'Osteomorphic'],
+  ['Fala bioniczna', 'Bionic wave'],
+  ['Zaokrąglone zęby', 'Rounded teeth'],
+  ['Fala czaszkowa', 'Cranial wave'],
+  ['Do czego podział:', 'What the split is for:'],
+  ['🖨️ Wydruk gotowych części', '🖨️ Printing finished parts'],
   ['Gniazda pod kołki Ø4.2 mm', 'Dowel pin sockets Ø4.2 mm'],
   // Formwork report card
   ['🧪 Szalunek & Dozowanie', '🧪 Formwork & Casting'],
@@ -1110,10 +1192,33 @@ const I18N_TEXT_PAIRS = [
   ['Krzyżowanie populacji 3D z wyżarzaniem szumu i dropoutem na starcie — eksploracja nowych topologii zamiast utknięcia w pierwszym minimum.', '3D population crossover with noise annealing and initial dropout — exploring new topologies instead of getting stuck in local minima.'],
 ];
 
+/** A choice in the words of its list ("solid_shell" → "Powłoka Pełna"), so that a code never stands on the screen. */
+window.nameOfChoice = (code, listId) => {
+  const lists = listId ? [listId] : ['optMethod', 'bioPattern', 'constructionMode', 'conceptualCoreSelect'];
+  const option = lists.flatMap((id) => [...(document.getElementById(id)?.options || [])]).find((o) => o.value === code);
+  return option ? option.textContent.replace(/^[^\p{L}]+/u, '').replace(/\s*[(/].*$/, '').trim() : String(code ?? '-');
+};
+
+function nameInspirations() {
+  for (const el of document.querySelectorAll('.inspiration-badge')) {
+    el.dataset.codes ||= el.textContent;
+    el.textContent = el.dataset.codes.split(' • ').map((code) => window.nameOfChoice(code)).join(' • ');
+  }
+}
+
+// Lists from the server and the few texts without a key (labels.js). Boxes of the browser are not a part of the page, so they are translated here.
+const labelKeeper = createLabelKeeper({ isEn: () => window.currentLang === 'en' });
+const translateLabel = (text) => (window.currentLang === 'en' ? toEnglish(text) : String(text ?? ''));
+for (const box of ['alert', 'confirm']) {
+  const native = window[box].bind(window);
+  window[box] = (text) => native(translateLabel(text));
+}
+
 window.setLanguage = (lang) => {
   const l = lang === 'en' ? 'en' : 'pl';
   window.currentLang = l;
   localStorage.setItem('biotop_lang', l);
+  if (l === 'pl') labelKeeper.back();
   document.documentElement.lang = l;
   document.title = l === 'en'
     ? 'BIOTOP — Organic Creation (AI, Biomimetics & 3D FEM)'
@@ -1166,6 +1271,8 @@ window.setLanguage = (lang) => {
       }
     }
   });
+  document.querySelectorAll('optgroup').forEach(el => { if (pairMap.has(el.label)) el.label = pairMap.get(el.label); });
+  window.onSplitModeChanged?.();
 
   // Handle labels/divs/spans that contain mixed checkbox/dot/badge + text node
   document.querySelectorAll('label, label > span, .bio-mix-header > span, .legend-box > div, .legend-body > div, .sidebar-right strong').forEach(el => {
@@ -1180,6 +1287,8 @@ window.setLanguage = (lang) => {
       }
     }
   });
+
+  nameInspirations();
 
   // Refresh status pills & stepper text
   const livePill = document.getElementById('liveStatusPill');
@@ -1199,19 +1308,31 @@ window.setLanguage = (lang) => {
   }
   const provBadge = document.getElementById('providerBadge');
   if (provBadge) {
-    const pb = provBadge.innerText.trim();
-    if (pb === 'Gotowy' || pb === 'Ready') provBadge.innerText = l === 'en' ? 'Ready' : 'Gotowy';
+    if (currentState) provBadge.title = provBadge.innerText = originWords(currentState.last_provider);
   }
   if (currentState) {
     syncEngineSwitchUI(currentState.spec?.engine || document.getElementById('engineSelect')?.value || 'classic');
     renderEngineFallbackBadges(currentState.solver_meta || {});
     updateStepperUI(currentState);
+    if (currentState.materials) populateCoreFillMaterialSelect(currentState.materials, currentState.fill_materials);
     syncBedUI(currentState.spec, currentState.bed_fit, currentState.split_report, currentState.print_report);
+    splitView?.draw();
+    splitView?.show();
+    splitPanel?.draw();
+    renderAbout(currentState);
+    renderSizes(currentState.spec);
+    renderPresetCatalog(currentState);
+    renderZonesList(currentState.spec);
+    renderCoreEfficiencyUI(currentState.solver_meta);
+    _populateCopilotProviderSelect();
+    renderStrength(currentState);
+    window.updateLoadBudgetPreview?.(currentState.solver_meta);
+    syncStressLegend();
     const pr = currentState.print_report || {};
     const wtPill = document.getElementById('watertightBadge');
     if (wtPill) {
       wtPill.innerText = pr.volume_cm3
-        ? (pr.is_watertight ? 'Manifold OK' : (l === 'en' ? 'Check Mesh' : 'Sprawdź Siatkę'))
+        ? (pr.is_watertight ? (l === 'en' ? 'Closed mesh' : 'Siatka szczelna') : (l === 'en' ? 'Check Mesh' : 'Sprawdź Siatkę'))
         : (l === 'en' ? 'Pending' : 'Oczekuje');
     }
     const wallEl = document.getElementById('mWallAudit');
@@ -1303,6 +1424,13 @@ window.setLanguage = (lang) => {
     _renderCriticResultCard(lastCriticResult);
   }
   renderActivityList();
+  const newest = window.activityEntries?.[0];                              // headline, verdict and notices follow the language at once
+  if (newest) setLiveStatusPill(newest.state || 'ready', newest);
+  else if (currentState?.spec) setLiveStatusPill('ready', readyLine(currentState));
+  if (currentState) {
+    renderFinalCheck(currentState.solver_meta || {});
+    renderNotices(currentState.notices);
+  }
   if (typeof manufacturingCtrl !== 'undefined' && manufacturingCtrl && typeof manufacturingCtrl.refreshLanguage === 'function') {
     manufacturingCtrl.refreshLanguage();
   }
@@ -1322,11 +1450,14 @@ window.setLanguage = (lang) => {
   if (typeof promptDirector !== 'undefined' && promptDirector) {
     promptDirector.refreshLanguage();
   }
+  if (typeof externalBody !== 'undefined') externalBody.render();
+  if (typeof forceSketch !== 'undefined') forceSketch.render();
   if (typeof wowFx !== 'undefined' && wowFx) {
     wowFx.renderNatureAtlas();
     wowFx.applyWorldIdentity();
     wowFx.updateCompareCurtainOverlay();
   }
+  labelKeeper.fill();
 };
 
 function init3D() {
@@ -1346,6 +1477,9 @@ function init3D() {
   camera.up.set(0, 0, 1);
 
   controls = new OrbitControls(camera, renderer.domElement);
+  controls.addEventListener('start', () => { cameraFitted = false; });
+  const bars = new ResizeObserver(() => { onResize(); reframe(); });
+  for (const el of [document.querySelector('.viewport-wrap'), document.getElementById('viewportOverlayBottom'), document.querySelector('.viewport-overlay-top')]) if (el) bars.observe(el);
   controls.enableDamping = true;
   let _clickGhostMesh = null;
   function _ensureClickGhost() {
@@ -1420,6 +1554,19 @@ function init3D() {
     ], nInfo);
   });
 
+  splitPanel = createSplitPanel({
+    THREE, scene, canvas: renderer.domElement, camera: () => camera, body: () => mainMesh, isEn: () => window.currentLang === 'en', escape: escapeHtml,
+    showWhole: () => { if (splitView.mode !== 'whole') splitView.setMode('whole'); }, wholeShown: () => !splitView || splitView.mode === 'whole', busy: () => _clickOnMeshActive,
+  });
+  splitView = createSplitView({
+    THREE, scene, camera, controls, get group() { return splitGroup; }, canvas: renderer.domElement, bar: document.getElementById('splitBar'), escape: escapeHtml,
+    report: () => currentState?.split_report, isEn: () => window.currentLang === 'en', clickTaken: () => _clickOnMeshActive || splitPanel.pointing, freeArea: freeViewportArea, framed: box => syncViewportBounds(box),
+    animateCamera: (position, target, ms) => renderStudio.animateCameraTo(position, target, matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : ms),
+    canStress: () => (currentState?.split_report?.parts || []).every(p => p.stress_url), stressed: () => partPaint === 'stress',
+    onPaint: (stress) => { partPaint = stress ? 'stress' : 'parts'; loadActiveView(currentState, false); splitView.draw(); },
+    onMode: onSplitViewMode,
+  });
+
   renderStudio = createRenderStudio({
     THREE,
     renderer,
@@ -1490,6 +1637,8 @@ function init3D() {
         mainMesh.material?.dispose();
         mainMesh.material = buildMainMaterial(false);
       }
+      // the curtain needs the mesh with stress colours, also when the window shows the material
+      if (mainMesh && !splitExplode && currentState && mainMesh.userData?.url !== activeMeshFile(currentState).url) loadActiveMesh(currentState, false);
     },
   });
   wowFx.init();
@@ -1530,7 +1679,20 @@ function animate() {
   }
 }
 
+// Middle of the scene that no bar covers, in pixels, and how far it lies from the middle of the picture (right and down are positive).
+function freeViewportArea() {
+  const c = renderer.domElement.getBoundingClientRect();
+  const edge = (sel, side, fallback) => { const r = document.querySelector(sel)?.getBoundingClientRect(); return r && r.height > 0 ? r[side] : fallback; };
+  const top = Math.min(edge('.viewport-overlay-top', 'bottom', c.top), c.top + c.height * 0.4), dock = edge('.viewport-side-dock', 'left', c.right);
+  // whatever stands at the bottom covers the body: the refinement bar, the description and the legend, the bar of the split, the growth bar
+  const low = ['#refinementDockCard:not(.dock-float)', '.viewport-bottom-row', '#splitBar', '#growthTimelineBar'].map(sel => edge(`.viewport-overlay-bottom ${sel}`, 'top', c.bottom)).filter(y => y > c.top);
+  const right = dock > c.left + c.width * 0.6 ? dock : c.right, bottom = Math.max(Math.min(c.bottom, ...low) - 6, top + c.height * 0.25);
+  return { width: c.width, height: c.height, freeWidth: right - c.left, freeHeight: bottom - top, shiftX: (c.left + right) / 2 - (c.left + c.right) / 2, shiftY: (top + bottom) / 2 - (c.top + c.bottom) / 2 };
+}
+
 function getActiveBox() {
+  const own = splitView?.box();              // plates and steps know how much room they need
+  if (own) return own;
   const box = new THREE.Box3();
   const targetObj =
     (splitGroup && splitGroup.visible && splitGroup.children.length > 0) ? splitGroup :
@@ -1554,7 +1716,8 @@ function syncViewportBounds(refBox = null) {
   box.getSize(size);
 
   const maxDim = Math.max(size.x, size.y, size.z, 25);
-  camera.near = Math.max(0.25, Math.min(2.0, maxDim * 0.002));
+  // near must grow with the scene: at 2 mm the depth buffer of a 27 m bridge resolves only ~50 mm, so the inside of a 90 mm wall shows through as dots
+  camera.near = Math.max(0.25, maxDim * 0.002);
   camera.far = Math.max(12000, maxDim * 30);
   camera.updateProjectionMatrix();
   if (controls) controls.maxDistance = Math.max(6000, maxDim * 12);
@@ -1584,22 +1747,25 @@ function syncViewportBounds(refBox = null) {
   }
 }
 
-window.fitCameraToMesh = (instant = false) => {
+/** The bars around the picture have another size: the body that the program framed stays whole. The side it is seen from does not change. */
+function reframe() {
+  if (!cameraFitted || !controls || splitView?.mode !== 'whole') return;
   const box = getActiveBox();
   if (box.isEmpty()) return;
-  const center = new THREE.Vector3();
-  const size = new THREE.Vector3();
-  box.getCenter(center);
-  box.getSize(size);
+  const pose = poseFor(THREE, box, camera.position.clone().sub(controls.target), camera.fov, freeViewportArea());
+  renderStudio?.cancelCameraAnimation();
+  camera.position.copy(pose.position);
+  controls.target.copy(pose.target);
+  controls.update();
+}
 
-  const maxDim = Math.max(size.x, size.y, size.z, 25);
-  const dist = maxDim * 1.48;
+window.fitCameraToMesh = (instant = false) => {
+  if (splitView?.refit(instant ? 0 : 360)) return;      // it knows which part of the scene its bar covers
+  const box = getActiveBox();
+  if (box.isEmpty()) return;
   camera.up.set(0, 0, 1);
-  const nextPos = new THREE.Vector3(
-    center.x + dist * 0.72,
-    center.y - dist * 0.92,
-    center.z + dist * 0.65
-  );
+  const { position: nextPos, target: center } = poseFor(THREE, box, new THREE.Vector3(0.72, -0.92, 0.65), camera.fov, freeViewportArea());
+  cameraFitted = true;
   if (renderStudio && !instant) {
     renderStudio.animateCameraTo(nextPos, center, 360);
   } else {
@@ -1625,27 +1791,17 @@ window.setCameraPreset = (view, instant = false) => {
     box.getCenter(center);
     box.getSize(size);
   }
-  const maxDim = Math.max(size.x, size.y, size.z, 25);
-  const dist = maxDim * 1.55;
-
+  const sides = { top: [0, -0.002, 1], front: [0, -1, 0], side: [1, 0, 0] };      // the tiny -Y offset avoids gimbal lock when looking straight down with Z up
   camera.up.set(0, 0, 1);
-  let nextPos;
-  if (v === 'top') {
-    // Tiny -Y offset avoids gimbal lock when looking straight down along -Z with Z-up
-    nextPos = new THREE.Vector3(center.x, center.y - dist * 0.002, center.z + dist);
-  } else if (v === 'front') {
-    nextPos = new THREE.Vector3(center.x, center.y - dist, center.z);
-  } else if (v === 'side') {
-    nextPos = new THREE.Vector3(center.x + dist, center.y, center.z);
-  } else {
-    nextPos = new THREE.Vector3(center.x + dist * 0.72, center.y - dist * 0.92, center.z + dist * 0.65);
-  }
+  const around = box.isEmpty() ? new THREE.Box3().setFromCenterAndSize(center, size) : box;
+  const { position: nextPos, target } = poseFor(THREE, around, new THREE.Vector3(...(sides[v] || [0.72, -0.92, 0.65])), camera.fov, freeViewportArea());
+  cameraFitted = true;
   if (renderStudio && !instant) {
-    renderStudio.animateCameraTo(nextPos, center, 360);
+    renderStudio.animateCameraTo(nextPos, target, 360);
   } else {
     if (renderStudio) renderStudio.cancelCameraAnimation();
     camera.position.copy(nextPos);
-    controls.target.copy(center);
+    controls.target.copy(target);
     controls.update();
   }
 
@@ -1658,6 +1814,7 @@ window.setCameraPreset = (view, instant = false) => {
 
 function renderBedBox(spec, refBox = null) {
   disposeGroupChildren(bedGroup);
+  if (splitView && splitView.mode !== 'whole') return;                       // the whole model against the bed says nothing about its parts; the plates bring their own bed
   if (!spec?.bionic?.printer_bed_mm) return;
   const [bx, by, bz] = spec.bionic.printer_bed_mm;
   const box = refBox || getActiveBox();
@@ -1725,7 +1882,16 @@ function createZoneThreeMesh(z, color, isBlueprint) {
   let geom;
   const h = Math.max(z.height || 8, 2);
   const r = Math.max(z.radius || 6, 1.5);
-  if (z.shape === 'sphere') {
+  // polygon: vertices are absolute mm in the plane across `axis` ([x, y] for z, [x, z] for y, [y, z] for x)
+  const isPolygon = z.shape === 'polygon' && Array.isArray(z.polygon_xy) && z.polygon_xy.length >= 3;
+  if (isPolygon) {
+    const outline = new THREE.Shape(z.polygon_xy.map(p => new THREE.Vector2(p[0], p[1])));
+    geom = new THREE.ExtrudeGeometry(outline, { depth: h, bevelEnabled: false });
+    geom.translate(0, 0, -h * 0.5);
+    const [ex, ey, ez] = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
+    if (z.axis === 'y') geom.applyMatrix4(new THREE.Matrix4().makeBasis(ex, ez, ey.clone().negate()));
+    if (z.axis === 'x') geom.applyMatrix4(new THREE.Matrix4().makeBasis(ey, ez, ex));
+  } else if (z.shape === 'sphere') {
     geom = new THREE.SphereGeometry(r, 18, 12);
   } else if (z.shape === 'ellipsoid') {
     const ry = Math.max(z.hole_radius > 0 ? z.hole_radius : r, 1.5);
@@ -1756,6 +1922,9 @@ function createZoneThreeMesh(z, color, isBlueprint) {
   const mesh = new THREE.Mesh(geom, mat);
   if (z.shape === 'dome') {
     mesh.position.set(z.center[0], z.center[1], z.center[2] - h * 0.5);
+  } else if (isPolygon) {
+    const k = { x: 0, y: 1, z: 2 }[z.axis || 'z'];
+    mesh.position.setComponent(k, z.center[k]);
   } else {
     mesh.position.set(z.center[0], z.center[1], z.center[2]);
   }
@@ -1776,7 +1945,9 @@ function renderFunctionalZones(spec, isBlueprint = false) {
       transparent: true,
       opacity: isBlueprint ? 0.55 : 0.25,
     });
-    interfacesGroup.add(new THREE.LineSegments(edgesGeo, envMat));
+    const env = new THREE.LineSegments(edgesGeo, envMat);
+    if (Array.isArray(spec.bounding_box_center_mm)) env.position.set(...spec.bounding_box_center_mm);
+    interfacesGroup.add(env);
   }
 
   const maxDom = Math.max(...(spec.bounding_box_mm || [160, 120, 80]), 40);
@@ -1869,7 +2040,33 @@ function renderFunctionalZones(spec, isBlueprint = false) {
             pts.push(rawPts[i]);
           }
         }
-        if (pts.length >= 2) {
+        const explicitDim = (key, f, fallback) => {
+          const a = st[`${key}_start`] ?? st[`${key}_end`];
+          const b = st[`${key}_end`] ?? st[`${key}_start`];
+          return a === undefined || a === null ? fallback : a + (b - a) * f;
+        };
+        const hasSection = ['width_start', 'width_end', 'thickness_start', 'thickness_end'].some(k => st[k] !== undefined && st[k] !== null);
+        if (pts.length >= 2 && hasSection) {
+          // explicit width / thickness: draw exactly these sizes, not the radius
+          const secMat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.5 });
+          for (let i = 0; i < pts.length - 1; i++) {
+            const f = (i + 0.5) / (pts.length - 1);
+            const rad = (st.radius_start || 4) + ((st.radius_end || 3) - (st.radius_start || 4)) * f;
+            const dir = pts[i + 1].clone().sub(pts[i]);
+            const len = dir.length();
+            dir.normalize();
+            let v = new THREE.Vector3(...(st.plane_normal || [0, 0, 1]));
+            v.addScaledVector(dir, -v.dot(dir));
+            if (v.length() < 1e-3) v = new THREE.Vector3(1, 0, 0).addScaledVector(dir, -dir.x);
+            v.normalize();
+            const u = new THREE.Vector3().crossVectors(v, dir);
+            const box = new THREE.BoxGeometry(explicitDim('width', f, 2 * rad * (st.flatten_y ?? 1)), explicitDim('thickness', f, 2 * rad * (st.flatten_z ?? 1)), len);
+            const seg = new THREE.Mesh(box, secMat);
+            seg.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(u, v, dir));
+            seg.position.copy(pts[i]).add(pts[i + 1]).multiplyScalar(0.5);
+            interfacesGroup.add(seg);
+          }
+        } else if (pts.length >= 2) {
           const curve = new THREE.CatmullRomCurve3(pts);
           const avgR = Math.max(1.0, ((st.radius_start || 4) + (st.radius_end || 3)) * 0.5);
           const tubeGeo = new THREE.TubeGeometry(curve, 24, avgR, 12, false);
@@ -1890,7 +2087,7 @@ function renderFunctionalZones(spec, isBlueprint = false) {
     }
   }
 
-  interfacesGroup.visible = isBlueprint || showInterfaces;
+  interfacesGroup.visible = isBlueprint || (showInterfaces && !splitExplode);
 }
 
 function disposeMainMesh() {
@@ -1917,6 +2114,7 @@ function clearSingleMeshes() {
   meshLoadToken += 1;
   if (mainMesh) mainMesh.visible = false;
   if (femPreviewMesh) femPreviewMesh.visible = false;
+  splitView?.setMeshes([]);
   disposeGroupChildren(splitGroup);
   splitGroup.visible = false;
   window._loadedAssemblyPartsMap = null;
@@ -1973,10 +2171,17 @@ function buildMainMaterial(useStress) {
   });
 }
 
+// File of the shown mesh: the one with stress colours when this mode or a side of the split curtain needs them.
+function activeMeshFile(data) {
+  const cmp = wowFx?.getSettings?.() || {};
+  const wanted = viewMode === 'stress' || (cmp.compareEnabled && (cmp.compareLeftMode === 'stress' || cmp.compareRightMode === 'stress'));
+  return wanted && data?.stress_ply_url ? { url: data.stress_ply_url, ply: true } : { url: data?.stl_url, ply: false };
+}
+
 function loadActiveMesh(data, refitAfterLoad = false) {
   const myToken = ++meshLoadToken;
   const useStress = viewMode === 'stress' && data.stress_ply_url;
-  const url = useStress ? data.stress_ply_url : data.stl_url;
+  const { url, ply } = activeMeshFile(data);
   if (!url) {
     if (mainMesh) {
       scene.remove(mainMesh);
@@ -1987,7 +2192,7 @@ function loadActiveMesh(data, refitAfterLoad = false) {
     syncViewportBounds();
     return;
   }
-  const loader = configureLoaderAuth(useStress ? new PLYLoader() : new STLLoader());
+  const loader = configureLoaderAuth(ply ? new PLYLoader() : new STLLoader());
 
   const pr = data.print_report || {};
   const matColorStr = (pr.selected_material && pr.selected_material.color_hex) ? pr.selected_material.color_hex : '#e7dfd3';
@@ -2162,10 +2367,13 @@ function loadSplitParts(splitReport, refitAfterLoad = false) {
   const explodeOffset = Math.max(22, maxDim * 0.08);
 
   const stlLoader = configureLoaderAuth(new STLLoader());
+  const divided = splitViews(splitReport).parts > 0;                        // a split, not separate elements of an imported body
+  const loaded = [];
   let settled = 0;
   const finishPart = () => {
     settled += 1;
     if (settled === parts.length) {
+      if (divided) splitView.setMeshes(loaded);
       if (manifest && wowFx) {
         const sliderEl = document.getElementById('wowAssemblySlider');
         const lblEl = document.getElementById('lblWowAssembly');
@@ -2176,22 +2384,31 @@ function loadSplitParts(splitReport, refitAfterLoad = false) {
           if (lblEl) lblEl.textContent = '65%';
         }
         wowFx.setAssemblyProgress(pct / 100, manifest, partsMap);
+      } else {
+        // the slider shows where the parts really are: 71% x 1.4 = the full offset set below
+        const sliderEl = document.getElementById('wowAssemblySlider');
+        if (sliderEl && Number(sliderEl.value) <= 0) sliderEl.value = '71';
+        window.onWowAssemblySlider(sliderEl ? sliderEl.value : 71);
       }
       if (refitAfterLoad) fitCameraToMesh();
       else syncViewportBounds();
+      if (divided) splitView.show();                                         // numbers stand where the parts have just been put
     }
   };
   for (const p of parts) {
-    stlLoader.load(
-      p.url,
+    const stressed = (divided ? partPaint : viewMode) === 'stress' && parts.every((q) => q.stress_url);
+    (stressed ? configureLoaderAuth(new PLYLoader()) : stlLoader).load(
+      stressed ? p.stress_url : (p.in_place_url || p.url),
       (geom) => {
         if (myToken !== meshLoadToken) {
           geom.dispose();
           return;
         }
+        if (divided && geom.index) { const flat = geom.toNonIndexed(); geom.dispose(); geom = flat; }      // edges of a cut stay sharp
         if (!geom.attributes.normal) geom.computeVertexNormals();
         const mat = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(safeCssColor(p.color_hex, '#38bdf8')),
+          color: new THREE.Color(stressed ? 0xffffff : safeCssColor(p.color_hex, '#38bdf8')),
+          vertexColors: Boolean(stressed),
           roughness: 0.38,
           metalness: 0.08,
           side: THREE.DoubleSide,
@@ -2204,7 +2421,7 @@ function loadSplitParts(splitReport, refitAfterLoad = false) {
         const dir = new THREE.Vector3(pc[0] - avgCenter.x, pc[1] - avgCenter.y, pc[2] - avgCenter.z);
         if (dir.lengthSq() > 1e-4) dir.normalize();
         mesh.userData._restPos = new THREE.Vector3(0, 0, 0);
-        mesh.userData._radialOffsetVec = dir.clone().multiplyScalar(explodeOffset);
+        mesh.userData._radialOffsetVec = Array.isArray(p.explode_mm) ? new THREE.Vector3(...p.explode_mm) : dir.clone().multiplyScalar(explodeOffset);
         if (!manifest) {
           mesh.position.copy(mesh.userData._radialOffsetVec);
         }
@@ -2212,6 +2429,7 @@ function loadSplitParts(splitReport, refitAfterLoad = false) {
           if (k !== null && k !== undefined && k !== '') partsMap[k] = mesh;
         }
         partsMap.__partMeshes.push(mesh);
+        loaded.push({ id: p.index, mesh });
         splitGroup.add(mesh);
         finishPart();
       },
@@ -2225,7 +2443,24 @@ function loadSplitParts(splitReport, refitAfterLoad = false) {
   }
 }
 
+// The stress scale is on the screen only when the colours are stresses; split parts have their own colours.
+function syncStressLegend(data = currentState) {
+  const parts = data?.split_report?.parts || [];
+  const partsShown = splitExplode && parts.length > 1, divided = splitViews(data?.split_report).parts > 0;
+  const coloured = (partsShown && divided ? partPaint : viewMode) === 'stress' && (!partsShown || parts.every(p => p.stress_url));
+  const isEn = window.currentLang === 'en';
+  document.getElementById('stressLegendWrap').style.display = coloured ? 'block' : 'none';
+  document.getElementById('btnModeStress')?.classList.toggle('btn-active', viewMode === 'stress' && (coloured || !partsShown));
+  const note = document.getElementById('partColoursNote');
+  if (note) {
+    const text = partsShown && coloured && divided ? stressNote(isEn) : partsShown && !coloured ? (isEn ? 'Colours mark the parts, not stresses.' : 'Kolory oznaczają części, nie naprężenia.') : '';
+    note.style.display = text ? 'block' : 'none';
+    note.textContent = text;
+  }
+}
+
 function loadActiveView(data, refitCamera = false) {
+  syncStressLegend(data);
   const stage = data.active_stage || 4;
   const spec = data.spec;
   clearSingleMeshes();
@@ -2259,12 +2494,14 @@ function loadActiveView(data, refitCamera = false) {
 
 window.setMaterialMode = (mode) => {
   viewMode = mode;
+  partPaint = mode === 'stress' ? 'stress' : 'parts';
+  splitView?.draw();
   document.getElementById('btnModeStress').classList.toggle('btn-active', mode === 'stress');
   document.getElementById('btnModeMat').classList.toggle('btn-active', mode === 'active_mat');
   document.getElementById('btnModeBone').classList.toggle('btn-active', mode === 'bone');
   document.getElementById('btnModeWire').classList.toggle('btn-active', mode === 'wireframe');
   document.getElementById('btnModeXray')?.classList.toggle('btn-active', mode === 'xray');
-  document.getElementById('stressLegendWrap').style.display = (mode === 'stress') ? 'block' : 'none';
+  syncStressLegend();
   if (femPreviewMesh && femPreviewMesh.material) {
     femPreviewMesh.material.wireframe = (mode === 'wireframe');
     femPreviewMesh.castShadow = (mode !== 'wireframe');
@@ -2415,7 +2652,7 @@ window.toggleInterfaces = () => {
   const btn = document.getElementById('btnToggleZones');
   if (btn) btn.classList.toggle('btn-active', showInterfaces);
   if ((currentState?.active_stage || 4) === 1) interfacesGroup.visible = true;
-  else interfacesGroup.visible = showInterfaces;
+  else interfacesGroup.visible = showInterfaces && !splitExplode;
 };
 
 window.setBedBoxVisible = (visible) => {
@@ -2429,7 +2666,43 @@ window.toggleBedBox = () => {
   window.setBedBoxVisible(!showBedBox);
 };
 
+// The scene changes between the whole model and its parts; plates and steps are ways of placing the parts.
+function onSplitViewMode(mode) {
+  const parts = mode !== 'whole';
+  splitPanel?.draw();
+  if (parts !== splitExplode) {
+    splitExplode = parts;
+    if (parts) partPaint = 'parts';
+    document.getElementById('btnExplodeSplit')?.classList.toggle('btn-active', parts);
+    if (currentState) loadActiveView(currentState, true);
+  } else if (mode === 'apart') setTimeout(() => window.fitCameraToMesh(), 0);
+  if ((currentState?.active_stage || 4) !== 1) interfacesGroup.visible = showInterfaces && !splitExplode;
+  setTimeout(() => syncViewportBounds(), 0);
+}
+
+function syncSplitView(data) {
+  const rep = data?.split_report, key = splitViews(rep).parts ? rep.parts.map(p => p.url).join('|') : '';
+  if (key === shownSplit) return;
+  shownSplit = key;
+  partPaint = 'parts';
+  splitView.reset(key && splitExplode ? 'apart' : 'whole');
+}
+
+window.openSplitView = (mode) => {
+  splitView.setMode(mode);
+  document.getElementById('viewport3d')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+};
+window.pickSplitPart = (id) => {
+  if (splitView.mode === 'whole') splitView.setMode('apart');
+  splitView.pick(Number(id));                // waits for the parts when they are only being loaded
+};
+window.splitViewState = () => splitView.state();
+
 window.toggleSplitExplode = () => {
+  if (splitViews(currentState?.split_report).parts) {
+    splitView.setMode(splitView.mode === 'whole' ? 'apart' : 'whole');
+    return;
+  }
   splitExplode = !splitExplode;
   document.getElementById('btnExplodeSplit').classList.toggle('btn-active', splitExplode);
   if (currentState) loadActiveView(currentState, true);
@@ -2749,6 +3022,7 @@ window.syncBackendActivity = (data) => {
     renderActivityList();
   }
   const op = data.active_operation;
+  showCheck(op);
   if (op && op.msg) {
     setLiveStatusPill('running', op);
   } else if (!isBusyAction) {
@@ -2757,10 +3031,31 @@ window.syncBackendActivity = (data) => {
       const st = latest.state === 'running' ? 'ready' : (latest.state || 'ready');
       setLiveStatusPill(st, latest);
     } else if (data.spec?.project_name) {
-      const stg = data.active_stage || currentState?.active_stage || 1;
-      const isEn = window.currentLang === 'en';
-      setLiveStatusPill('ready', isEn ? `Ready — ${data.spec.project_name} (Stage ${stg})` : `Gotowy — ${data.spec.project_name} (Etap ${stg})`);
+      setLiveStatusPill('ready', readyLine(data));
     }
+  }
+};
+
+/** What the check of the finished body computes now, next to its button, with the way out; also when an agent or a rebuild started it. */
+function showCheck(op) {
+  const row = document.getElementById('checkLive'), on = Boolean(op && op.msg && op.source === 'fem' && op.msg.startsWith('🧪'));
+  if (!row) return;
+  row.style.display = on ? 'flex' : 'none';
+  if (on) document.getElementById('checkStep').textContent = translateActivityMessage(op).replace(/^🧪\s*(?:[„“].*?[”]:\s*)?/, '');
+  else document.getElementById('btnStopCheck').disabled = false;
+}
+
+window.stopCheck = async () => {
+  const button = document.getElementById('btnStopCheck'), isEn = window.currentLang === 'en';
+  button.disabled = true;                                   // one request is enough; what is already computed stays
+  window.checkStopped = true;
+  try {
+    const res = await apiFetch('/api/check/cancel', { method: 'POST' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  } catch (e) {
+    button.disabled = false;
+    window.checkStopped = false;
+    showAgToast(isEn ? `The check was not stopped: ${e.message}` : `Kontroli nie udało się przerwać: ${e.message}`, 'warn', 5000);
   }
 };
 
@@ -2770,8 +3065,12 @@ function showLoading(msg, subMsg = '') {
   const subEl = document.getElementById('loadingSubMsg');
   if (subEl) subEl.innerText = subMsg || '';
   document.getElementById('loadingSpinner').style.display = 'flex';
+  if (window.innerWidth <= 980) document.querySelector('.viewport-wrap')?.scrollIntoView({ block: 'start', behavior: 'smooth' });      // one column: the work and its result are far below the button
   window.logActivity(subMsg ? `${msg} (${subMsg})` : msg, 'running');
 }
+// kept in Polish in the log, like every entry of the server; translateActivityMessage gives the English
+const readyLine = (state) => `Gotowy — ${state?.spec?.project_name || 'BIOTOP'} (Etap ${state?.active_stage || currentState?.active_stage || 1})`;
+
 function hideLoading() {
   isBusyAction = false;
   window.activeFetchController = null;
@@ -2779,12 +3078,7 @@ function hideLoading() {
   const subEl = document.getElementById('loadingSubMsg');
   if (subEl) subEl.innerText = '';
   if (!window.activeJobCancelled && !lastAgTaskId && !(currentState && currentState.active_operation)) {
-    const name = currentState?.spec?.project_name || 'BIOTOP';
-    const stg = currentState?.active_stage || 1;
-    window.logActivity(
-      window.currentLang === 'en' ? `Ready — ${name} (Stage ${stg})` : `Gotowy — ${name} (Etap ${stg})`,
-      'ready'
-    );
+    window.logActivity(readyLine(currentState), 'ready');
   }
 }
 
@@ -2800,6 +3094,14 @@ window.cancelActiveProcess = async () => {
     try {
       await apiFetch(`/api/ai/job/${encodeURIComponent(jid)}/cancel`, { method: 'POST' });
     } catch (_e) {}
+  } else {
+    let ok = false;
+    try { ok = (await apiFetch('/api/pipeline/cancel', { method: 'POST' })).ok; } catch (_e) { /* said below */ }
+    if (!ok) {
+      hideLoading();
+      window.logActivity(window.currentLang === 'en' ? 'The program did not accept the cancellation: the computation may still be running.' : 'Program nie przyjął przerwania: obliczenia mogą nadal trwać.', 'error');
+      return;
+    }
   }
   hideLoading();
   const cancelMsg = window.currentLang === 'en' ? 'Process cancelled by user' : 'Proces anulowany przez użytkownika';
@@ -2817,6 +3119,46 @@ window.cancelActiveProcess = async () => {
   const rBox = document.getElementById('aiReasoningBox');
   if (rBox) rBox.innerText = window.currentLang === 'en' ? '⛔ Process cancelled by user.' : '⛔ Proces anulowany przez użytkownika.';
 };
+
+function renderSizes(spec) {
+  const box = document.getElementById('bboxInfo'), size = spec?.bounding_box_mm;
+  if (!box || !size) return;
+  const curves = (spec.strokes || []).length, scale = spec.loads?.model_scale || 1;
+  box.innerText = window.currentLang === 'en'
+    ? `Size of the model: ${size.join(' × ')} mm | Scale 1:${scale} | Organic curves: ${curves}`
+    : `Wymiary modelu: ${size.join(' × ')} mm | Skala 1:${scale} | Krzywe organiczne: ${curves}`;
+}
+
+/** The list of examples lives in "Advanced parameters": the button only leads to it, from any tab, the wizard or a folded panel. */
+window.openExamples = () => {
+  window.toggleSidebarPanel('left', false);
+  window.switchTab('tabAI');
+  const block = document.getElementById('examplesBlock'), details = document.getElementById('advancedTechParamsDetails');
+  if (!block || !details) return;
+  details.open = true;
+  if (!block.offsetParent) document.getElementById('btnToggleWizardMode')?.click();                 // the first steps of the wizard hide the advanced parameters
+  requestAnimationFrame(() => {
+    block.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    block.focus({ preventScroll: true });
+  });
+};
+
+/** The strip under the picture: name, material, mass, what it is, and what to do next. */
+function renderAbout(data) {
+  const box = document.getElementById('aiReasoningBox'), spec = data?.spec;
+  if (!box || !spec) return;
+  const isEn = window.currentLang === 'en', sm = data.solver_meta || {};
+  const mass = data.active_stage >= 3 ? ownMass(sm, data.print_report, Boolean(spec.external_body)) : null, gravity = Number(spec.loads?.gravity_g ?? 1);
+  if (!(spec.zones || []).length && !(spec.strokes || []).length && !spec.external_body) {
+    box.innerHTML = `<button type="button" class="btn btn-sm" onclick="openExamples()">${isEn ? '🪑 Examples' : '🪑 Przykłady'}</button> <strong>${isEn ? '🌱 Empty project.' : '🌱 Pusty projekt.'}</strong> ${isEn
+      ? 'Pick a ready example or describe the thing in the “Concept & AI” tab.'
+      : 'Wybierz gotowy przykład albo opisz rzecz w zakładce „Koncept & AI”.'}`;
+    return;
+  }
+  const facts = [sm.material_name || data.materials?.[spec.material]?.name || spec.material, mass && massText(mass.kg, isEn), gravity !== 1 && (isEn ? `gravity ${gravity}×` : `ciążenie ${String(gravity).replace('.', ',')}×`)].filter(Boolean).map(translateLabel);
+  box.innerHTML = `<strong>🧬 ${escapeHtml(spec.project_name)}</strong> (${escapeHtml(facts.join(', '))})<br/> ${aboutDesign(spec).map((text) => escapeHtml(translateLabel(text))).join('<br/> ')}<br/> ` +
+    `<span style="color:var(--highlight-blue);">${escapeHtml(stageText(data.active_stage || 4, spec.bionic?.design_scope === 'print_3d', isEn))}</span>`;
+}
 
 function updateMaterialSpecBar(mat) {
   if (!mat) return;
@@ -3047,7 +3389,7 @@ window.refreshActiveFemMaterialBanner = (stateOverride = null) => {
       ? ` · E_ef≈${(Number(eff.E_mpa) / 1000).toFixed(2)} GPa`
       : '';
     labelText = `🏗️ ${escapeHtml(shellName)} + ${escapeHtml(fillName)} (${isEn ? 'Formwork composite' : 'Kompozyt szalunkowy'})${escapeHtml(extraE)}`;
-    pillText = `🏗️ MES: ${shellId} + ${fillId}`;
+    pillText = `🏗️ ${shellName} + ${fillName}`;
   } else if (effMode === 'composite_skin_core') {
     const shellId = (useEffMode && eff?.shell_material_id) ? eff.shell_material_id : matId;
     const cId = (useEffMode && eff?.core_material_id) ? eff.core_material_id : coreId;
@@ -3057,15 +3399,15 @@ window.refreshActiveFemMaterialBanner = (stateOverride = null) => {
       ? ` · E_ef≈${(Number(eff.E_mpa) / 1000).toFixed(2)} GPa`
       : '';
     labelText = `🧪 ${escapeHtml(shellName)} + ${escapeHtml(coreName)}${escapeHtml(extraE)}`;
-    pillText = `🧪 MES: ${shellId} + ${cId}`;
+    pillText = `🧪 ${shellName} + ${coreName}`;
   } else if (useEffMode && eff && eff.E_mpa) {
     const effLbl = (isEn ? eff.label_en : eff.label_pl) || eff.effective_name || matId;
     labelText = `🧱 ${escapeHtml(effLbl)} · E=${(Number(eff.E_mpa) / 1000).toFixed(2)} GPa · σ_y=${eff.yield_mpa ?? '-'} MPa`;
-    pillText = `🧪 MES: ${eff.effective_id || matId}`;
+    pillText = `🧪 ${eff.effective_name || st.materials?.[eff.effective_id || matId]?.name || matId}`;
   } else {
     const matName = st.materials?.[matId]?.name || matId;
     labelText = `🧱 ${escapeHtml(matName)} (${isEn ? 'Monomaterial' : 'Monomateriał'})`;
-    pillText = `🧪 MES: ${matId}`;
+    pillText = `🧪 ${matName}`;
   }
 
   const banner = document.getElementById('activeFemMaterialBanner');
@@ -3074,7 +3416,7 @@ window.refreshActiveFemMaterialBanner = (stateOverride = null) => {
   }
   const rightPill = document.getElementById('rightFemMaterialPill');
   if (rightPill) {
-    rightPill.textContent = pillText;
+    rightPill.textContent = pillText.replace(' ', isEn ? ' Material: ' : ' Materiał: ');
   }
 };
 
@@ -3215,7 +3557,11 @@ function updateBedFitBadgesAndInfo(spec, bedFit, pr) {
   const isEn = window.currentLang === 'en';
   let txt;
   const isUnconstrained = Boolean(bedFit?.conceptual_unconstrained);
-  if (fits) {
+  const divided = splitOnBed(currentState?.split_report);
+  const settled = fits || Boolean(divided && !divided.misfits.length);
+  if (divided) {
+    txt = isEn ? `Divided: ${divided.parts} parts` : `Podzielony: ${divided.parts} cz.`;
+  } else if (fits) {
     if (hasXYRot) {
       const rotStr = rotXYZ.map(v => `${Math.round(v)}°`).join('/');
       txt = isEn ? `Fits (rot ${rotStr})` : `Mieści się (${rotStr})`;
@@ -3233,13 +3579,13 @@ function updateBedFitBadgesAndInfo(spec, bedFit, pr) {
   for (const el of [badge, mini]) {
     if (!el) continue;
     el.innerText = txt;
-    el.title = isUnconstrained && !fits
+    el.title = isUnconstrained && !settled
       ? (isEn ? 'Conceptual mode: bed size shown for information only (not enforced).' : 'Tryb Koncepcyjny: przekroczenie stołu pokazane tylko informacyjnie (bez limitu).')
       : txt;
-    el.style.background = fits
+    el.style.background = settled
       ? 'rgba(16, 185, 129, 0.18)'
       : (isUnconstrained ? 'rgba(148, 163, 184, 0.16)' : 'rgba(245, 158, 11, 0.25)');
-    el.style.color = fits
+    el.style.color = settled
       ? 'var(--ok-text)'
       : (isUnconstrained ? 'var(--muted)' : 'var(--warn-text)');
   }
@@ -3253,12 +3599,15 @@ function updateBedFitBadgesAndInfo(spec, bedFit, pr) {
   const pid = spec?.bionic?.printer_profile || 'creality_k1';
   const prof = currentState?.printer_presets?.[pid];
   const infoEl = document.getElementById('printerSpecInfo');
+  const line = bedLine(pr, currentState?.split_report, isEn);
+  const lineHtml = line ? `<div style="margin-top:3px; color:var(${line.tone === 'ok' ? '--ok-text' : '--warn-text'});">${escapeHtml(line.text)}</div>` : '';
   if (pr?.printer_compatibility && (pr?.printer_profile?.id === pid || pid === 'custom' && !pr?.printer_profile)) {
-    infoEl.innerHTML = `🖨️ ${escapeHtml(pr.printer_compatibility)}`;
+    const about = String(pr.printer_compatibility).replace(` | ${pr.bed_orientation_warning}`, '');      // the warning is a line of its own, in the language of the screen
+    infoEl.innerHTML = `🖨️ ${escapeHtml(isEn && prof ? prof.name : about)}${lineHtml}`;
   } else if (prof) {
-    infoEl.innerHTML = `<strong>${escapeHtml(prof.name)}</strong> — ${escapeHtml(prof.note)}`;
+    infoEl.innerHTML = `<strong>${escapeHtml(prof.name)}</strong> — ${escapeHtml(prof.note)}${lineHtml}`;
   } else {
-    infoEl.innerHTML = `Stół własny: ${Math.round(bed[0])}×${Math.round(bed[1])}×${Math.round(bed[2])} mm`;
+    infoEl.innerHTML = `${isEn ? 'Own bed' : 'Stół własny'}: ${Math.round(bed[0])}×${Math.round(bed[1])}×${Math.round(bed[2])} mm${lineHtml}`;
   }
 }
 
@@ -3301,31 +3650,38 @@ function syncBedUI(spec, bedFit, splitReport, pr = null) {
   if (parts.length > 1) {
     zipBtn.style.display = 'inline-flex';
     expBtn.style.display = 'inline-flex';
-    const styleLbl = splitReport?.split_style
-      ? (isEn
-        ? `Seam: ${splitReport.split_style} (clearance ${splitReport.seam_clearance_mm ?? 0.2} mm)`
-        : `Szew: ${splitReport.split_style} (luz ${splitReport.seam_clearance_mm ?? 0.2} mm)`)
-      : '';
-    const sgNote = splitReport?.stress_guided_used
-      ? (isEn ? ' • 🎯 shifted away from FEM stress peak' : ' • 🎯 przesunięto poza szczyt MES')
-      : '';
+    const own = splitReport?.seam_gaps?.text, clr = Number(splitReport?.seam_clearance_mm ?? 0.2).toFixed(2);
+    const gapPl = own?.pl || `${clr.replace('.', ',')} mm`, gapEn = own?.en || `${clr} mm`;
+    const modeLbl = { auto: ['Auto', 'Auto'], manual: ['Wybieram sam', 'I choose'], mix: ['Mix', 'Mix'], external: ['Podział spoza programu', 'Split made outside'] }[splitReport?.split_mode];
+    const styleLbl = !splitReport?.split_style ? '' : (isEn
+      ? `${modeLbl ? modeLbl[1] : splitStyleName(splitReport.split_style)}, gap ${gapEn}`
+      : `${modeLbl ? modeLbl[0] : splitStyleName(splitReport.split_style)}, luz ${gapPl}`);
+    const sgNote = !splitReport?.stress_guided_used ? '' : splitReport?.split_mode
+      ? (isEn ? ' • cuts keep away from stress peaks' : ' • cięcia z dala od szczytów naprężeń')
+      : (isEn ? ' • 🎯 shifted away from FEM stress peak' : ' • 🎯 przesunięto poza szczyt MES');
     if (styleLbl) {
       listEl.innerHTML = `<div style="font-size:0.7rem; color:var(--highlight-blue); margin-bottom:2px;">${escapeHtml(styleLbl + sgNote)}</div>`;
+    }
+    const can = splitViews(splitReport, isEn);
+    if (can.parts) {
+      listEl.innerHTML += `<div class="split-row"><button type="button" class="btn btn-sm" onclick="openSplitView('plates')"${can.plates ? '' : ' disabled'}>${isEn ? `Plates (${can.plates})` : `Stoły (${can.plates})`}</button>`
+        + `<button type="button" class="btn btn-sm" onclick="openSplitView('steps')">${isEn ? 'Put it together' : 'Złóż krok po kroku'}</button></div>`
+        + (can.whyNoSteps ? `<div style="font-size:0.73rem; line-height:1.4; color:var(--warn-text);">${escapeHtml(can.whyNoSteps)}</div>` : '');
     }
     for (const p of parts) {
       const partUrl = safeUrl(p.url);
       const partColor = safeCssColor(p.color_hex, '#38bdf8');
       const extTxt = Array.isArray(p.extents_mm) ? p.extents_mm.join('×') : '';
-      const rawName = String(p.name || '');
-      const dispName = (isEn && /^Część\s+(\d+)$/.test(rawName)) ? rawName.replace(/^Część/, 'Part') : rawName;
+      const dispName = can.parts ? partName(splitReport, p.index, isEn) : String(p.name || '');
       listEl.innerHTML += `<div class="split-part-row" style="border-left-color:${partColor};">
         <div>
-          <strong>${escapeHtml(dispName)}</strong> (${escapeHtml(extTxt)} mm)
-          <span style="color:var(--muted);">• ${escapeHtml(p.volume_cm3)} cm³ ${p.is_watertight ? '✓' : '⚠️'}</span>
+          ${can.parts ? `<button type="button" class="split-link" onclick="pickSplitPart(${Number(p.index)})">${escapeHtml(dispName)}</button>` : `<strong>${escapeHtml(dispName)}</strong>`} (${escapeHtml(extTxt)} mm)
+          <span style="color:var(--muted);">• ${escapeHtml(p.volume_cm3)} cm³ ${p.is_watertight ? '✓' : '⚠️'}${p.bone_core ? ` • ${escapeHtml(coreOfPart(p, isEn))}` : ''}</span>
         </div>
         <a class="btn btn-sm" style="padding:2px 6px;" href="${escapeHtml(partUrl)}" download>STL</a>
       </div>`;
     }
+    listEl.innerHTML += splitDetailsHtml(splitReport, isEn);
   } else {
     zipBtn.style.display = 'none';
     expBtn.style.display = 'none';
@@ -3337,6 +3693,10 @@ function syncBedUI(spec, bedFit, splitReport, pr = null) {
       listEl.innerHTML = `<div style="font-size:0.72rem; color:var(--warn-text);">⚠️ ${escapeHtml(splitReport.error || splitReport.message || (isEn ? 'Too many parts for selected bed — enlarge bed or scale down model.' : 'Zbyt wiele części dla podanego stołu — powiększ stół lub zmniejsz model.'))}</div>`;
     } else if (splitReport && parts.length === 1) {
       listEl.innerHTML = `<div style="font-size:0.72rem; color:var(--ok-text);">${isEn ? '✓ Model fits completely on the printer bed (1 part).' : '✓ Model mieści się w całości na stole (1 część).'}</div>`;
+      if (splitReport.bone_core) {
+        zipBtn.style.display = 'inline-flex';
+        listEl.innerHTML += splitDetailsHtml(splitReport, isEn);
+      }
     }
   }
 }
@@ -3355,7 +3715,7 @@ function getMorphologyLabelMaps(isEn) {
     auto_supreme: 'Auto-Supreme Nature Fusion • Multi-Scale Best-of-All',
     hybrid_mix: 'Custom Biomimetic Mix • Checked ☑ Blend',
     trabecular_bone: 'Trabecular Bone • Wolff’s Law',
-    plant_venation: 'Leaf Venation • Mattheck SKO Growth',
+    plant_venation: 'Leaf Venation • Mattheck SKO',
     arboreal_canopy: 'Arboreal Structure • Constant-Stress Axiom',
     bamboo_nodes: 'Bamboo Nodes • Stress-Constrained',
     honeycomb_diatom: 'Honeycomb & Diatom • Hex Shear & Compression',
@@ -3373,7 +3733,7 @@ function getMorphologyLabelMaps(isEn) {
     auto_supreme: 'Auto-Fuzja Natury • Wieloskalowa hybryda najlepszych wzorów',
     hybrid_mix: 'Własny Miks Strategii • Mieszanka zaznaczonych ☑',
     trabecular_bone: 'Kość gąbczasta • Prawo Wolffa',
-    plant_venation: 'Unerwienie liścia • Wzrost SKO Matthecka',
+    plant_venation: 'Unerwienie liścia • SKO Matthecka',
     arboreal_canopy: 'Struktura drzewiasta • Aksjomat stałego naprężenia',
     bamboo_nodes: 'Węzły bambusa • Ograniczenia naprężeń',
     honeycomb_diatom: 'Plastry miodu i Okrzemki • Sześciokątna stabilność',
@@ -3394,14 +3754,16 @@ function getMorphologyLabelMaps(isEn) {
     simp: 'SIMP (Classic FEM)',
     stress_constrained: 'Stress-Constrained (Von Mises)',
     bone_remodeling: 'Wolff’s Law',
-    sko_tree: 'Mattheck SKO (Biological Growth)',
+    sko_tree: 'Mattheck SKO (as bone remodels)',
+    force_form: 'Form from forces (stiffest solid part)',
   } : {
     auto_supreme: 'Auto-Fuzja MES (Stress + Wolff + SKO + SIMP)',
     hybrid_mix: 'Własny Miks Praw MES (Zaznaczone ☑)',
     simp: 'SIMP (Klasyczny MES)',
     stress_constrained: 'Optymalizacja naprężeniowa (Von Mises)',
     bone_remodeling: 'Prawo Wolffa',
-    sko_tree: 'SKO Matthecka (Wzrost biologiczny)',
+    sko_tree: 'SKO Matthecka (jak przebudowa kości)',
+    force_form: 'Forma z sił (najsztywniejsza lita część)',
   };
   const modeMap = isEn ? {
     auto_supreme: 'Auto-Fusion Forms',
@@ -3569,11 +3931,13 @@ window.activateHyperSpatialMode = () => {
   const optSelect = document.getElementById('optMethod');
   window.updateHomogenHint(pat, 'hyper_spatial', optSelect?.value);
   updateConceptMorphSummary();
-  notifyPromptDirectorControlsChanged();
+  window.rememberChoice('construction_mode', 'spatial_freedom');
   window.scheduleRebuild(false);
 };
 
 window.updateHomogenHint = (pat, mode, optMethod) => {
+  const fill = document.getElementById('rngVf');
+  if (fill) [fill.min, fill.step] = optMethod === 'force_form' ? ['0.02', '0.01'] : ['0.14', '0.02'];   // only the form from forces holds together with so little material
   const hintEl = document.getElementById('leadHomogenHint');
   if (!hintEl) return;
   const isEn = window.currentLang === 'en';
@@ -3681,6 +4045,8 @@ window.setMultiSelectAuto = (group) => {
       window.setInternalCoreMode('auto', true, false);
     }
   }
+  const own = { opt: ['optimizer_method'], mode: ['construction_mode'], bio: ['bio_pattern'], core: ['internal_core_mode'] }[group];
+  if (own) window.rememberChoice(...own);
   window.refreshAllMultiSelectLabels();
   document.querySelectorAll('.bio-multiselect.open').forEach(el => el.classList.remove('open'));
 };
@@ -3691,6 +4057,7 @@ window.setBioPatternSolid = () => {
   const bioSel = document.getElementById('bioPattern');
   if (bioSel) bioSel.value = 'solid';
   window.onCharacterChanged('bionic');
+  window.rememberChoice('bio_pattern');
   window.refreshAllMultiSelectLabels();
   document.querySelector(`.bio-multiselect[data-ms-group="bio"]`)?.classList.remove('open');
 };
@@ -4016,7 +4383,7 @@ window.activateAutoSupremeStrategy = () => {
   if (optSelect) optSelect.value = 'auto_supreme';
   window.syncMixCheckboxesUI([], [], []);
   window.updateHomogenHint('auto_supreme', 'auto_supreme', 'auto_supreme');
-  notifyPromptDirectorControlsChanged();
+  window.rememberChoice('bio_pattern', 'construction_mode', 'optimizer_method');
   window.scheduleRebuild(false);
 };
 
@@ -4041,8 +4408,9 @@ window.onCharacterChanged = (source = 'bionic') => {
   }
   window.updateHomogenHint(pat, mode, optSelect?.value);
   window.refreshAllMultiSelectLabels();
-  notifyPromptDirectorControlsChanged('bio_pattern', pat);
-  notifyPromptDirectorControlsChanged('construction_mode', mode);
+  const was = currentState?.spec?.bionic || {};                                  // only the one that changed is a choice, not the one standing beside it
+  notifyPromptDirectorControlsChanged(pat !== was.bio_pattern ? 'bio_pattern' : null, pat);
+  notifyPromptDirectorControlsChanged(mode !== was.construction_mode ? 'construction_mode' : null, mode);
   if (wowFx) wowFx.renderNatureAtlas(pat);
   window.scheduleRebuild(false);
 };
@@ -4062,7 +4430,90 @@ window.onDimensionsInputChange = () => {
   notifyPromptDirectorControlsChanged('bounding_box_mm', [dx, dy, dz]);
 };
 
-function getDesignPreferencesFromControls(refine = false, forceManualSettings = false) {
+window.getPriorities = () => [...document.querySelectorAll('#priorityRow input:checked')].map((el) => el.value);
+
+function showPriorities(saved) {
+  const on = new Set(saved || []);
+  document.querySelectorAll('#priorityRow input').forEach((el) => { el.checked = on.has(el.value); });
+  const box = document.getElementById('priorityDetails');
+  if (box && on.size) box.open = true;
+}
+
+// Settings the user chose: the same pins that the panel shows as 📌. A control nobody touched is only a default and never goes to an AI.
+const CHOICE_CONTROLS = {
+  bioPattern: ['bio_pattern'], constructionMode: ['construction_mode'], rngSpatialFreedom: ['spatial_freedom'], rngBionicFlair: ['bionic_flair'], optMethod: ['optimizer_method'],
+  rngSafetyFactor: ['target_safety_factor'], primaryLoadDirSelect: ['primary_load_mode', 'primary_load_dir'], loadDirX: ['primary_load_mode', 'primary_load_dir'], loadDirY: ['primary_load_mode', 'primary_load_dir'],
+  loadDirZ: ['primary_load_mode', 'primary_load_dir'], nozzleSelect: ['nozzle_mm'], conceptualCoreSelect: ['internal_core_mode'], rngFoamFiber: ['foam_fiber_reinforcement'],
+};
+const CHOICE_BOXES = { 'chk-bio-mix': ['bio_pattern', 'bio_patterns_mix'], 'chk-mode-mix': ['construction_mode', 'construction_modes_mix'], 'chk-opt-mix': ['optimizer_method', 'optimizer_methods_mix'], 'chk-core-mix': ['internal_core_mode', 'internal_core_modes_mix'] };
+
+window.rememberChoice = (...keys) => {
+  if (typeof promptDirector === 'undefined' || !promptDirector?.pinManualOverride) return;
+  const now = readAllControls();
+  for (const key of keys) promptDirector.pinManualOverride(key, now[key], { skipDecisionRender: true });
+};
+
+for (const kind of ['input', 'change']) {
+  document.addEventListener(kind, (ev) => {
+    const box = Object.keys(CHOICE_BOXES).find((c) => ev.target?.classList?.contains(c));
+    const keys = CHOICE_CONTROLS[ev.target?.id] || CHOICE_BOXES[box];
+    if (keys) window.rememberChoice(...keys);                                  // bubbling: the handlers of the control itself have already run
+  });
+}
+
+// What a saved project remembers as chosen, with the values it was built with.
+function showChoices(spec) {
+  if (typeof promptDirector === 'undefined' || !promptDirector?.setManualOverrides) return;
+  const from = { ...(spec.bionic || {}), ...(spec.loads || {}), material: spec.material, bounding_box_mm: spec.bounding_box_mm, target_safety_factor: spec.optimizer?.target_safety_factor, optimizer_method: spec.optimizer?.method, optimizer_methods_mix: spec.optimizer?.methods_mix };
+  promptDirector.setManualOverrides(Object.fromEntries((spec.design_choices || []).filter((k) => from[k] !== undefined && from[k] !== null).map((k) => [k, from[k]])));
+}
+
+// Weight, snow and wind that the user moved in the Physics tab since the last build: they go before the same forces on the list.
+function physicsByHand() {
+  const moved = (id) => { const el = document.getElementById(id); return el?.dataset.touched ? Number(el.value) : 0; };
+  const kg = moved('rngForce') ? moved('rngForce') / 9.81 : moved('rngLiveMassKg');
+  return Object.fromEntries(Object.entries({ live_load_mass_kg: Math.min(5000, Math.round(kg * 10) / 10), snow_kpa: moved('rngSnow'), wind_kpa: moved('rngWind') }).filter(([, v]) => v > 0));
+}
+
+const CHARACTER_KEYS = ['bio_pattern', 'bio_patterns_mix', 'construction_mode', 'construction_modes_mix'];
+
+// "My settings": everything the tabs show belongs to the user; the AI draws only the shape. The server puts these values back after its answer.
+const OWN = {
+  bionic: ['bio_pattern', 'bio_patterns_mix', 'strategy_weights', 'construction_mode', 'construction_modes_mix', 'spatial_freedom', 'bionic_flair', 'volume_fraction', 'cortical_shell_mm', 'trabecular_porosity', 'trabecular_scale_mm',
+    'internal_core_mode', 'internal_core_modes_mix', 'internal_core_expansion', 'core_expansion_mode', 'avian_core_reinforcement', 'epiphysis_diaphysis_gradient', 'anisotropic_bending_expansion', 'core_fill_material', 'foam_fiber_reinforcement',
+    'mattheck_bio_fillet', 'multiscale_hierarchy', 'stress_streamline_ribs', 'organic_warp_strength', 'bionic_fenestration', 'tensegrity_dual_material', 'mesh_quality', 'hardware_profile', 'exact_cad_booleans', 'flat_base_cut', 'wolff_field_align',
+    'murray_vascular_channels', 'vascular_root_mm', 'nozzle_mm', 'printer_profile', 'printer_bed_mm', 'design_scope', 'print_structure_mode', 'formwork'],
+  optimizer: ['method', 'methods_mix', 'target_safety_factor', 'perturbation_strength', 'spatial_dropout_rate', 'random_seed', 'genetic_enabled', 'ga_population_size', 'ga_generations', 'ga_mutation_rate'],
+  loads: ['gravity_g', 'dynamic_factor', 'include_self_weight', 'self_weight_factor', 'gravity_scales_live_load', 'wind_dir_deg', 'snow_kpa', 'wind_kpa', 'primary_load_mode', 'primary_load_dir'],
+};
+window.getOwnSettings = () => {
+  if (!currentState?.spec) return {};
+  const spec = buildSpecFromControls(true), all = readAllControls(), pick = (o, keys) => Object.fromEntries(keys.filter((k) => o?.[k] !== undefined && o[k] !== null).map((k) => [k, o[k]]));
+  const weight = physicsByHand().live_load_mass_kg;                            // a weight of the former thing is not a wish for the next one; a weight just set is
+  return { material: all.material, bounding_box_mm: all.bounding_box_mm, engine: spec.engine, bionic: pick(spec.bionic, OWN.bionic), optimizer: pick(spec.optimizer, OWN.optimizer), loads: { ...pick(spec.loads, OWN.loads), ...(weight ? { live_load_mass_kg: weight } : {}) } };
+};
+
+function getDesignPreferencesFromControls(refine = false) {
+  const all = readAllControls();
+  if (promptDirector?.isAutoMode?.() === false) {
+    const list = refine ? null : promptDirector.getForces?.();
+    return { ...all, priorities: window.getPriorities(), apply_material: true, apply_dimensions: true, preserve_character: true, own_settings: window.getOwnSettings(), ...(list ? { forces: list } : {}) };
+  }
+  const pins = promptDirector?.getManualOverrides?.() || {};
+  const chosen = new Set(Object.keys(pins));
+  const useMaterial = userEditedMaterial || (chosen.has('material') && !refine);
+  const useSize = userEditedDims || (chosen.has('bounding_box_mm') && !refine);          // a correction may change the size it was built with
+  const out = { priorities: window.getPriorities(), apply_material: useMaterial, apply_dimensions: useSize };
+  if (refine || CHARACTER_KEYS.some((k) => chosen.has(k))) out.preserve_character = true;          // a new design has no character to keep until somebody chooses one
+  for (const key of chosen) out[key] = key in all ? all[key] : pins[key];
+  const forces = refine ? null : promptDirector?.getForces?.();
+  if (forces) out.forces = forces;
+  if (useMaterial) out.material = all.material; else delete out.material;
+  if (useSize) out.bounding_box_mm = all.bounding_box_mm; else delete out.bounding_box_mm;
+  return out;
+}
+
+function readAllControls() {
   const bio_pattern = document.getElementById('bioPattern')?.value || 'trabecular_bone';
   const construction_mode = document.getElementById('constructionMode')?.value || 'solid_shell';
   const spatial_freedom = parseFloat(document.getElementById('rngSpatialFreedom')?.value || '0') || 0.0;
@@ -4112,15 +4563,12 @@ function getDesignPreferencesFromControls(refine = false, forceManualSettings = 
     material,
     core_fill_material: document.getElementById('coreFillMaterialSelect')?.value || 'same',
     foam_fiber_reinforcement: parseFloat(document.getElementById('rngFoamFiber')?.value || '0') || 0,
-    apply_material: (refine || forceManualSettings) ? true : userEditedMaterial,
     bounding_box_mm: [dimX, dimY, dimZ],
-    apply_dimensions: forceManualSettings ? true : userEditedDims,
     design_scope: manufacturingCtrl.getDesignScope(),
     print_structure_mode: manufacturingCtrl.getPrintMode(),
     internal_core_mode: manufacturingCtrl.getInternalCoreMode(),
     internal_core_modes_mix: window.getSelectedCoreModesMix ? window.getSelectedCoreModesMix() : [],
     nozzle_mm: parseFloat(document.getElementById('nozzleSelect')?.value) || 0.4,
-    preserve_character: true,
   };
 }
 
@@ -4159,7 +4607,10 @@ window.onFormworkChanged = (triggerRebuild = false) => {
 };
 
 function buildSpecFromControls(skipDimensionRescale = false) {
+  const fromFile = Boolean(currentState?.spec?.external_body);
+  if (fromFile) skipDimensionRescale = true;      // the size comes from the file
   const spec = structuredClone(currentState.spec);
+  spec.design_choices = Object.keys(promptDirector?.getManualOverrides?.() || {});
   const selectedMat = document.getElementById('materialSelect').value;
   if (selectedMat && selectedMat !== spec.material) {
     spec.material = selectedMat;
@@ -4206,6 +4657,12 @@ function buildSpecFromControls(skipDimensionRescale = false) {
           hole_radius: Math.round(newHr * 100) / 100,
           height: Math.round((z.height || 0) * h_scale * 100) / 100,
           rounded_mm: (z.rounded_mm && z.rounded_mm > 0) ? Math.round(Math.min(2000.0, z.rounded_mm * s_iso) * 100) / 100 : 0.0,
+          ...(Array.isArray(z.polygon_xy) ? {
+            polygon_xy: z.polygon_xy.map(p => [
+              Math.round(p[0] * (z.axis === 'x' ? sy : sx) * 1000) / 1000,
+              Math.round(p[1] * (z.axis === 'x' || z.axis === 'y' ? sz : sy) * 1000) / 1000,
+            ]),
+          } : {}),
         };
       });
     }
@@ -4234,6 +4691,7 @@ function buildSpecFromControls(skipDimensionRescale = false) {
           points: pts,
           radius_start: Math.round(Math.min(5000.0, Math.max(0.6, (st.radius_start || 2.0) * s_iso)) * 100) / 100,
           radius_end: Math.round(Math.min(5000.0, Math.max(0.4, (st.radius_end || 2.0) * s_iso)) * 100) / 100,
+          ...scaledSection(st, sx, sy, sz),
         };
       });
     }
@@ -4309,9 +4767,11 @@ function buildSpecFromControls(skipDimensionRescale = false) {
       }
     }
   }
+  const forceLeftAlone = prevMaxForce > 1e-3 && !sliderMoved('rngForce', prevMaxForce) && spec.loads.primary_load_mode === (currentState.spec.loads?.primary_load_mode || 'auto')
+    && (spec.loads.primary_load_mode !== 'custom' || JSON.stringify(spec.loads.primary_load_dir) === JSON.stringify(currentState.spec.loads?.primary_load_dir));
   const forceScale = prevMaxForce > 1e-3 ? (fMag / prevMaxForce) : 1.0;
 
-  for (const z of loadZonesList) {
+  for (const z of forceLeftAlone ? [] : loadZonesList) {                 // the numbers of the project stay when nobody touched them
     const curVec = z.force_vector || [0, 0, -1];
     const curMag = Math.hypot(curVec[0], curVec[1], curVec[2]);
     const targetMag = prevMaxForce > 1e-3 ? (curMag * forceScale) : fMag;
@@ -4337,7 +4797,7 @@ function buildSpecFromControls(skipDimensionRescale = false) {
   if (loadZonesCount > 0) {
     spec.loads.live_load_mass_kg = fMag <= 1e-3 ? 0.0 : null;
   } else {
-    spec.loads.live_load_mass_kg = isNaN(liveKg) ? null : Math.round(liveKg * 10) / 10;
+    spec.loads.live_load_mass_kg = isNaN(liveKg) || (!liveKg && currentState.spec.loads?.live_load_mass_kg == null && !document.getElementById('rngLiveMassKg')?.dataset.touched) ? null : Math.round(liveKg * 10) / 10;
   }
 
   if (fMag > 0 && loadZonesCount === 0) {
@@ -4444,7 +4904,8 @@ function buildSpecFromControls(skipDimensionRescale = false) {
         spec.bionic.strategy_weights = {};
       }
     } else {
-      spec.bionic.strategy_weights = { [spec.bionic.bio_pattern]: 1.0 };
+      const before = currentState.spec.bionic || {};                        // an empty table of a single pattern means the same; filling it in would rebuild the mesh
+      if (before.bio_pattern !== spec.bionic.bio_pattern || Object.keys(before.strategy_weights || {}).length) spec.bionic.strategy_weights = { [spec.bionic.bio_pattern]: 1.0 };
     }
   }
   spec.bionic.volume_fraction = parseFloat(document.getElementById('rngVf').value);
@@ -4468,6 +4929,7 @@ function buildSpecFromControls(skipDimensionRescale = false) {
     Math.max(50, parseFloat(document.getElementById('bedZ').value) || 250),
   ];
   spec.bionic.formwork = {
+    ...(spec.bionic.formwork || {}),
     enabled: !!document.getElementById('chkFormworkEnabled')?.checked,
     mode: document.getElementById('fwMode')?.value || 'stay_in_place',
     fill_material: document.getElementById('fwFillMaterial')?.value || 'epoxy_resin',
@@ -4505,7 +4967,22 @@ function buildSpecFromControls(skipDimensionRescale = false) {
   if (typeof manufacturingCtrl !== 'undefined' && manufacturingCtrl) {
     manufacturingCtrl.applyToSpec(spec);
   }
-  return spec;
+  const moved = movedSliders(currentState.spec);
+  return fromFile ? bodySpec(currentState.spec, spec, moved) : keepUnmoved(currentState.spec, spec, moved);
+}
+
+// Sliders that stand somewhere else than the number of the project puts them.
+const sliderMoved = (id, value) => {
+  const el = document.getElementById(id);
+  if (!el || value === undefined || value === null) return false;
+  if (el.dataset.touched) return Math.abs(Number(el.value) - Number(value)) > 1e-9;      // the user chose this position, even if it looks like the old one
+  const shown = el.cloneNode();
+  shown.value = value;
+  return shown.value !== el.value;
+};
+document.addEventListener('input', ev => { if (ev.target?.type === 'range') ev.target.dataset.touched = '1'; });
+function movedSliders(spec) {
+  return Object.entries(SLIDERS).filter(([path, id]) => { const [group, key] = path.split('.'); return sliderMoved(id, spec[group]?.[key]); }).map(([path]) => path);
 }
 
 function renderPresetCatalog(data) {
@@ -4551,6 +5028,9 @@ function renderPresetCatalog(data) {
   wrap.innerHTML = html;
 }
 
+/** Notes and steps of a mould in the language of the screen; an older report has them in Polish only. */
+const saidIn = (fwr, what, isEn) => (Array.isArray(fwr[`${what}_said`]) ? fwr[`${what}_said`].map((t) => (isEn ? t.en : t.pl)) : (Array.isArray(fwr[what]) ? fwr[what] : []));
+
 function renderFormworkReportCard(fwr) {
   const fwCard = document.getElementById('formworkReportCard');
   if (!fwCard) return;
@@ -4570,7 +5050,7 @@ function renderFormworkReportCard(fwr) {
     document.getElementById('fwFillMass').innerText = `${fwr.fill_mass_g ?? '-'} g`;
     document.getElementById('fwFillMassLbl').innerText = fwr.reinforcement_mass_g > 0
       ? (isEn ? `Fill (${fwr.matrix_mass_g}g + ${fwr.reinforcement_mass_g}g reinf.)` : `Wsad (${fwr.matrix_mass_g}g + ${fwr.reinforcement_mass_g}g zbr.)`)
-      : (isEn ? `Fill (${fwr.fill_name || 'cast'})` : `Wsad (${fwr.fill_name || 'zalew'})`);
+      : (isEn ? `Fill (${fwr.fill_name_en || fwr.fill_name || 'cast'})` : `Wsad (${fwr.fill_name || 'zalew'})`);
     document.getElementById('fwPeakPress').innerText = `${fwr.peak_pressure_kpa ?? '-'} kPa`;
     document.getElementById('fwTotalCost').innerText = `${fwr.total_cost_pln ?? '-'} ${isEn ? 'PLN' : 'zł'}`;
     const comp = fwr.composite || {};
@@ -4584,7 +5064,7 @@ function renderFormworkReportCard(fwr) {
       : `Wlewy: ${fwr.pour_ports_count} | Odpowietrzniki: ${fwr.vents_count} | Kanały prętów: ${fwr.rebar_channels_count}`;
     const warnBox = document.getElementById('fwWarningsBox');
     if (warnBox) {
-      const ws = Array.isArray(fwr.warnings) ? fwr.warnings : [];
+      const ws = saidIn(fwr, 'warnings', isEn);
       if (ws.length > 0) {
         warnBox.style.display = 'block';
         warnBox.innerHTML = ws.map(w => `⚠ ${escapeHtml(w)}`).join('<br/>');
@@ -4594,7 +5074,7 @@ function renderFormworkReportCard(fwr) {
     }
     const stepsBox = document.getElementById('fwStepsBox');
     if (stepsBox) {
-      stepsBox.innerHTML = (fwr.casting_steps || []).map(s => `<div>${escapeHtml(s)}</div>`).join('');
+      stepsBox.innerHTML = saidIn(fwr, 'casting_steps', isEn).map(s => `<div>${escapeHtml(s)}</div>`).join('');
     }
     const btnZip = document.getElementById('btnDownloadFormworkZip');
     if (btnZip) btnZip.style.display = fwr.mold_zip_available ? 'flex' : 'none';
@@ -4694,11 +5174,11 @@ function syncRealityCalibrationStatus(data, spec) {
   const isEn = window.currentLang === 'en';
   if (cal && typeof cal === 'object') {
     const wallOff = cal.calibrated_wall_offset_mm ?? 0;
-    const seamClr = cal.calibrated_seam_clearance_mm ?? 0.2;
+    const seamClr = cal.calibrated_seam_clearance_mm == null ? (isEn ? 'gap not measured' : 'luzu nie mierzono') : (isEn ? `seam ${cal.calibrated_seam_clearance_mm} mm` : `luz ${cal.calibrated_seam_clearance_mm} mm`);
     const shrinkPct = cal.xy_shrinkage_comp_pct ?? 0;
     lbl.textContent = isEn
-      ? `Calibrated (${pid}): wall offset ${wallOff} mm • seam ${seamClr} mm • XY comp ${shrinkPct}%`
-      : `Skalibrowano (${pid}): korekta ścianki ${wallOff} mm • luz ${seamClr} mm • skurcz XY ${shrinkPct}%`;
+      ? `Calibrated (${pid}): wall offset ${wallOff} mm • ${seamClr} • XY comp ${shrinkPct}%`
+      : `Skalibrowano (${pid}): korekta ścianki ${wallOff} mm • ${seamClr} • skurcz XY ${shrinkPct}%`;
   } else {
     lbl.textContent = '';
   }
@@ -4719,7 +5199,7 @@ function renderZonesList(spec) {
           <input type="number" step="0.5" min="1" id="editZoneR_${idx}" value="${Number(z.radius ?? 8)}" title="Promień mm" />
           <input type="number" step="0.5" min="1" id="editZoneH_${idx}" value="${Number(z.height ?? 10)}" title="Wysokość mm" />
           <select id="editZoneRole_${idx}" title="Rola">
-            ${['anchor','ground_contact','load','keep_out','solid_body','membrane'].map(r => `<option value="${r}" ${z.role === r ? 'selected' : ''}>${r}</option>`).join('')}
+            ${['anchor','ground_contact','load','keep_out','solid_body','membrane'].map(r => `<option value="${r}" ${z.role === r ? 'selected' : ''}>${zoneRole(r)}</option>`).join('')}
           </select>
         </div>
         <div style="display:flex; gap:4px; margin-top:4px;">
@@ -4731,7 +5211,7 @@ function renderZonesList(spec) {
       <div class="zone-row-head">
         <span>${escapeHtml(z.name)}</span>
         <span style="display:flex; align-items:center; gap:3px;">
-          <span style="font-size:0.65rem; color:var(--muted);">${escapeHtml((z.role || '').toUpperCase())}</span>
+          <span style="font-size:0.65rem; color:var(--muted);">${escapeHtml(zoneRole(z.role))}</span>
           <button type="button" class="btn btn-sm" style="padding:1px 4px; font-size:0.65rem;" onclick="startEditZone(${idx})" title="Edytuj">✏️</button>
           <button type="button" class="btn btn-sm" style="padding:1px 4px; font-size:0.65rem;" onclick="deleteZoneByIndex(${idx})" title="Usuń">🗑️</button>
         </span>
@@ -4957,12 +5437,15 @@ window.refreshAiProvidersUI = (aiStatus) => {
 
 function applyStateToUI(data, refitCamera = false) {
   currentState = data;
+  document.querySelectorAll('input[type="range"][data-touched]').forEach(el => { delete el.dataset.touched; });
   userEditedDims = false;
   userEditedMaterial = false;
   window.hasPendingParamChanges = false;
   if (typeof window.updateRebuildModeUI === 'function') window.updateRebuildModeUI();
   if (data.state_version !== undefined) lastSeenStateVersion = data.state_version;
   const spec = data.spec;
+  if (refitCamera) showChoices(spec);
+  if (refitCamera) showPriorities(spec.design_priorities);                 // a new or opened project; polling must not undo a fresh tick
   const b = spec.bionic || {};
   const loads = spec.loads || {};
   const opt = spec.optimizer || {};
@@ -5326,72 +5809,49 @@ function applyStateToUI(data, refitCamera = false) {
   if (document.getElementById('chkFwModularTongue')) document.getElementById('chkFwModularTongue').checked = fw.modular_tongue !== false;
   if (typeof window.onFormworkChanged === 'function') window.onFormworkChanged(false);
 
-  document.getElementById('bboxInfo').innerText =
-    `Wymiary modelu: ${bb.join(' × ')} mm | Skala: 1:${loads.model_scale || 1} | Krzywe organiczne: ${(spec.strokes || []).length}`;
+  renderSizes(spec);
 
   const isEn = window.currentLang === 'en';
   const provBadge = document.getElementById('providerBadge');
   if (provBadge) {
-    const rawProv = data.last_provider || (isEn ? 'Ready' : 'Gotowy');
-    provBadge.innerText = (isEn && rawProv === 'Gotowy') ? 'Ready' : rawProv;
+    provBadge.innerText = originWords(data.last_provider);
     provBadge.title = provBadge.innerText;
   }
-  const stageDesc = {
-    1: 'ETAP 1 (Szkic Koncepcyjny): sprawdź wymiary/strefy i kliknij „Etap 2”.',
-    2: 'ETAP 2 (Woksele MES 3D): widoczny rozkład naprężeń — przejdź do „Etap 3” dla gładkiej bryły.',
-    3: 'ETAP 3 (Siatka HD + wycięcia CAD): gotowa precyzyjna bryła STL.',
-    4: 'ETAP 4 (DfAM & Stół 3D): model zweryfikowany do druku 3D.',
-  }[data.active_stage || 4] || '';
-  document.getElementById('aiReasoningBox').innerHTML =
-    `<strong>🧬 ${escapeHtml(spec.project_name)}</strong> (${escapeHtml(sm.material_name || spec.material)}, ${escapeHtml(gVal)}g)<br/>` +
-    `${escapeHtml(spec.ai_reasoning || spec.description)}<br/><span style="color:var(--highlight-blue);">${escapeHtml(stageDesc)}</span>`;
+  renderAbout(data);
 
   renderEngineFallbackBadges(sm);
-  const sfVal = sm.safety_factor;
-  const sfUnreliable = Boolean(sm.coarse_sf_unreliable) && sm.sf_source !== 'final_body';
-  const fcBox = document.getElementById('finalCheckBox');
-  if (fcBox) fcBox.classList.toggle('fc-creator-alert', Boolean(sm.coarse_sf_unreliable));
-  const sfBadge = document.getElementById('safetyBadge');
-  if (sfBadge) {
-    if (sfUnreliable) {
-      sfBadge.innerText = isEn ? 'SF unreliable (coarse mesh)' : 'SF niewiarygodny (siatka za rzadka)';
-      sfBadge.style.background = 'rgba(245, 158, 11, 0.22)';
-      sfBadge.style.color = 'var(--warn-text)';
-    } else if (sfVal !== undefined && sfVal !== null && !isNaN(sfVal)) {
-      sfBadge.innerText = `SF = ${sfVal.toFixed(2)} / ${targetSf.toFixed(1)}×`;
-      const isSafe = (sm.strength_target_met === false) ? false : (sfVal >= targetSf);
-      sfBadge.style.background = isSafe ? 'rgba(16, 185, 129, 0.2)' : 'rgba(239, 68, 68, 0.25)';
-      sfBadge.style.color = isSafe ? 'var(--ok-text)' : 'var(--err-text)';
-    } else {
-      sfBadge.innerText = `SF = - / ${targetSf.toFixed(1)}×`;
-      sfBadge.style.background = 'rgba(148, 163, 184, 0.15)';
-      sfBadge.style.color = 'var(--muted)';
-    }
-  }
-
-  document.getElementById('femVmStress').innerText = sm.max_von_mises_mpa !== undefined ? `${sm.max_von_mises_mpa} MPa` : '- MPa';
+  const strength = renderStrength(data);
+  document.getElementById('femVmStress').innerText = sm.max_von_mises_mpa !== undefined ? `≈ ${sm.max_von_mises_mpa} MPa` : '- MPa';
   document.getElementById('stressMaxLbl').innerText = `${sm.max_von_mises_mpa ?? '?'} MPa`;
   document.getElementById('femAllowable').innerText = sm.allowable_stress_mpa !== undefined ? `${sm.allowable_stress_mpa} MPa` : '- MPa';
   const dispSuffix = (loads.model_scale && loads.model_scale > 1) ? ` (1:${loads.model_scale})` : '';
   const dispEl = document.getElementById('femDisp');
   if (dispEl) {
-    dispEl.innerText = sm.max_displacement_mm !== undefined ? `${sm.max_displacement_mm} mm${dispSuffix}` : '- mm';
+    dispEl.innerText = sm.max_displacement_mm !== undefined ? `≈ ${sm.max_displacement_mm} mm${dispSuffix}` : '- mm';
     if (sm.disp_scale_note || (loads.model_scale && loads.model_scale > 1)) {
       dispEl.title = sm.disp_scale_note || `Przemieszczenie w skali obliczeniowej 1:${loads.model_scale}`;
     }
+    // the finished-body check is finer than the optimiser estimate: never show two different deflections
+    const bend = sm.final_check && !sm.final_check.error && sm.final_check.deflection;
+    if (bend && Number.isFinite(Number(bend.max_mm))) {
+      dispEl.innerText = `${Number(bend.max_mm)} mm`;
+      dispEl.title = window.currentLang === 'en'
+        ? `Finished body, real size. Optimiser estimate: ${sm.max_displacement_mm ?? '-'} mm`
+        : `Gotowa bryła, wymiar rzeczywisty. Szacunek optymalizacji: ${sm.max_displacement_mm ?? '-'} mm`;
+    }
   }
-  document.getElementById('femCompliance').innerText = sm.compliance_mJ !== undefined ? `${sm.compliance_mJ} mJ` : '- mJ';
+  document.getElementById('femCompliance').innerText = sm.compliance_mJ !== undefined ? `≈ ${sm.compliance_mJ} mJ` : '- mJ';
   const eigenEl = document.getElementById('femEigenfreq');
   if (eigenEl) {
     eigenEl.innerText = (sm.first_eigenfreq_hz !== undefined && sm.first_eigenfreq_hz !== null)
-      ? `${sm.first_eigenfreq_hz} Hz`
+      ? `≈ ${sm.first_eigenfreq_hz} Hz`
       : '- Hz';
   }
   const buckEl = document.getElementById('femBuckling');
   if (buckEl) {
     const buckVal = sm.buckling_load_factor;
     if (buckVal !== undefined && buckVal !== null) {
-      buckEl.innerText = `${buckVal}×`;
+      buckEl.innerText = `≈ ${buckVal}×`;
       buckEl.style.color = (sm.stability_ok === false || Number(buckVal) < 1.25) ? 'var(--warn-text)' : 'var(--ok-text)';
     } else {
       buckEl.innerText = '-';
@@ -5399,6 +5859,7 @@ function applyStateToUI(data, refitCamera = false) {
     }
   }
   renderFinalCheck(sm);
+  renderNotices(data.notices);
   document.getElementById('sFemGrid').innerText = (sm.fem_grid || []).join('×') || '-';
   document.getElementById('sFemIter').innerText = sm.fem_iterations ?? '-';
   const voxSuffix = sm.voxel_size_mm ? ` (${sm.voxel_size_mm} mm)` : '';
@@ -5412,7 +5873,7 @@ function applyStateToUI(data, refitCamera = false) {
     if (gcs.length > 0) {
       gcBox.style.display = 'block';
       const bal = sm.ground_load_balance_pct ?? 0;
-      document.getElementById('gcBalanceBadge').innerText = sm.ground_uplift_detected ? '⚠ Odrywanie!' : `Balans: ${bal}%`;
+      document.getElementById('gcBalanceBadge').innerText = sm.ground_uplift_detected ? `${isEn ? '⚠ Lifts off!' : '⚠ Odrywanie!'}` : `${isEn ? 'Balance' : 'Balans'}: ${bal}%`;
       document.getElementById('gcBalanceBadge').style.color = sm.ground_uplift_detected ? 'var(--err-text)' : 'var(--ok-text)';
       document.getElementById('gcSummaryLine').innerHTML =
         `Pole: <strong>${sm.ground_contact_area_cm2 ?? '-'} cm²</strong> (${sm.ground_contact_area_mm2 ?? '-'} mm²) | ` +
@@ -5510,14 +5971,14 @@ function applyStateToUI(data, refitCamera = false) {
   const wtPill = document.getElementById('watertightBadge');
   if (wtPill) {
     wtPill.innerText = pr.volume_cm3
-      ? (pr.is_watertight ? 'Manifold OK' : (isEn ? 'Check Mesh' : 'Sprawdź Siatkę'))
+      ? (pr.is_watertight ? (isEn ? 'Closed mesh' : 'Siatka szczelna') : (isEn ? 'Check Mesh' : 'Sprawdź Siatkę'))
       : (isEn ? 'Pending' : 'Oczekuje');
   }
   document.getElementById('mRedBlock').innerText = pr.mass_reduction_vs_envelope_pct !== undefined ? `-${pr.mass_reduction_vs_envelope_pct}%` : '-';
   document.getElementById('mSelectedMass').innerText = pr.selected_mass_g !== undefined ? `${pr.selected_mass_g} g` : '- g';
   document.getElementById('mSelectedMatLbl').innerText = `Masa (${(pr.selected_material || {}).name || spec.material})`;
   document.getElementById('mVolume').innerText = pr.volume_cm3 !== undefined ? `${pr.volume_cm3} cm³` : '- cm³';
-  document.getElementById('mCost').innerText = pr.selected_cost_pln !== undefined ? `${pr.selected_cost_pln} zł` : '- zł';
+  document.getElementById('mCost').innerText = `${pr.selected_cost_pln ?? '-'} ${window.currentLang === 'en' ? 'PLN' : 'zł'}`;
   document.getElementById('mOrient').innerText = pr.best_orientation || '-';
   document.getElementById('mOverhang').innerText = pr.best_orientation_overhang_pct !== undefined ? `${pr.best_orientation_overhang_pct}%` : '-';
   document.getElementById('mSupports').innerText = pr.supports_needed || '-';
@@ -5563,7 +6024,7 @@ function applyStateToUI(data, refitCamera = false) {
   }
 
   const femAiAlert = (
-    (sfVal !== undefined && sfVal !== null && !isNaN(sfVal) && sfVal < targetSf)
+    strength.tone === 'bad'
     || sm.stability_ok === false
     || (sm.buckling_load_factor !== undefined && sm.buckling_load_factor !== null && Number(sm.buckling_load_factor) < 1.25)
   );
@@ -5613,7 +6074,10 @@ function applyStateToUI(data, refitCamera = false) {
   if (typeof historyMgr !== 'undefined' && historyMgr && !historyMgr.isRestoring()) {
     historyMgr.push(spec);
   }
+  syncSplitView(data);
   loadActiveView(data, refitCamera);
+  splitView.draw();
+  externalBody.sync(data);
   if (typeof morphoLab !== 'undefined' && morphoLab) {
     morphoLab.syncFromState(data);
     syncGrowthTimelineBarUI(morphoLab.isGrowthVisible());
@@ -5650,6 +6114,13 @@ function applyStateToUI(data, refitCamera = false) {
   }
 }
 
+/** This screen sends the whole project, so it says which one it was made from: a newer one in the program is not written over (409). */
+const updateSpecUrl = () => `/api/update_spec${currentState?.project_mark ? `?seen=${encodeURIComponent(currentState.project_mark)}` : ''}`;
+async function showNewestState() {
+  const res = await apiFetch('/api/state');
+  if (res.ok) applyStateToUI(await res.json(), false);
+}
+
 async function postJson(url, payload, fallbackErr, options = {}) {
   const controller = new AbortController();
   window.activeFetchController = controller;
@@ -5666,7 +6137,7 @@ async function postJson(url, payload, fallbackErr, options = {}) {
       try { parsed = JSON.parse(rawText); } catch (_e) {}
       const detail = parsed && parsed.detail !== undefined ? parsed.detail : rawText;
       const msg = (detail && typeof detail === 'object')
-        ? (detail.message || JSON.stringify(detail))
+        ? (detail.message || (window.currentLang === 'en' ? detail.en : detail.pl) || JSON.stringify(detail))
         : String(detail || `HTTP ${res.status}`);
       const errObj = new Error(msg);
       errObj.status = res.status;
@@ -6223,6 +6694,10 @@ function initDropZoneAndPaste() {
       closeSubscriptionModal();
       closeVariantsModal();
       closeProjectsModal();
+      externalBody.closeDialog();
+      window.closeAiSettingsModal();
+      window.closeAiIntegrationModal();
+      window.closeChatImageModal();
       return;
     }
 
@@ -6380,7 +6855,33 @@ function renderJobState(job) {
     }
   }
 
+  syncJobButtons(job);
   renderHistoryList(job.history || []);
+}
+
+/** Only the buttons that can do something now: pause a running loop, resume a paused one, bring back the best version of a finished one. */
+function syncJobButtons(job) {
+  const running = job.status === 'running', paused = running && Boolean(job.paused);
+  const show = (id, on, how = 'inline-flex') => { const el = document.getElementById(id); if (el) el.style.display = on ? how : 'none'; };
+  show('btnPauseAiJob', running && !paused);
+  show('btnResumeAiJob', paused);
+  show('aiSteerRow', paused, 'flex');
+  show('btnRestoreBestAiJob', !running && Number.isFinite(job.best_iteration));
+}
+
+/** One order to the loop shown in the panel; what the server refuses is said aloud. */
+async function orderAiJob(what, body) {
+  const id = window.shownAiJobId, isEn = window.currentLang === 'en';
+  if (!id) return null;
+  try {
+    const res = await apiFetch(`/api/ai/job/${encodeURIComponent(id)}/${what}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) return data;
+    showAgToast(translateLabel(data.detail || `HTTP ${res.status}`), 'warn', 5000);
+  } catch (e) {
+    showAgToast(`${isEn ? 'No connection with the program' : 'Brak połączenia z programem'}: ${e.message}`, 'warn', 5000);
+  }
+  return null;
 }
 
 async function runAiJobLoop(jobParams) {
@@ -6424,6 +6925,7 @@ async function runAiJobLoop(jobParams) {
   }
 
   window.activeJobId = job.job_id;
+  window.shownAiJobId = job.job_id;                // the panel shows this job also when it is over: "Best" works then too
   window.activeJobCancelled = false;
   const cancelBtn = document.getElementById('btnCancelAiJob');
   if (cancelBtn) cancelBtn.style.display = 'inline-flex';
@@ -6504,6 +7006,12 @@ async function runAiJobLoop(jobParams) {
 
 const AG_CHAT_COMMAND = 'Wykonaj pending task w biotopo-studio';
 let agToastTimer = null;
+
+// what the zones are called on the screen; the names in the file and in the API do not change
+const ZONE_ROLES = { anchor: ['podpora', 'support'], ground_contact: ['styk z podłożem', 'ground contact'], load: ['siła', 'force'], keep_out: ['puste miejsce', 'kept empty'], solid_body: ['pełna bryła', 'solid'], membrane: ['membrana', 'membrane'] };
+const zoneRole = (role) => ZONE_ROLES[role]?.[window.currentLang === 'en' ? 1 : 0] || String(role || '');
+
+window.sayToast = (...args) => showAgToast(...args);
 
 function showAgToast(message, variant = 'ok', durationMs = 5000) {
   const el = document.getElementById('agToast');
@@ -6816,17 +7324,61 @@ function buildAgStepperHtml(activeStep) {
     `</div>`;
 }
 
+/** The AI chosen in the list, as the page names it: "OpenAI Codex CLI". */
+function providerName(id) {
+  const p = (currentAiStatus?.providers || []).find((q) => q.id === id);
+  return translateLabel(p?.name || p?.label || id).replace(/^[^\p{L}]+/u, '').replace(/\s*[(—].*$/, '').trim() || String(id || 'AI');
+}
+
+/** Before a design or a refinement: an AI that is not connected cannot answer, and a template in its place would only wipe out the project. */
+window.aiReady = (id) => {
+  const p = (currentAiStatus?.providers || []).find((q) => q.id === id);
+  if (!p || p.available !== false) return true;
+  const isEn = window.currentLang === 'en', name = providerName(id);
+  const text = isEn
+    ? `“${name}” is not connected yet, so nothing was changed. Choose another AI from the list or connect this one in “AI Models”.`
+    : `„${name}” nie jest jeszcze podłączone, więc nic się nie zmieniło. Wybierz inne AI z listy albo podłącz to w oknie „Modele AI”.`;
+  renderCompactWarningBanner(text);
+  showAgToast(`⚠️ ${text}`, 'warn', 9000);
+  return false;
+};
+
+/** What the pill next to the prompt says about the origin of the design. */
+function originWords(label) {
+  const isEn = window.currentLang === 'en', raw = String(label || '').trim(), L = (pl, en) => (isEn ? en : pl);
+  const version = raw.match(/^version:v?(\d+)/i);
+  if (!raw || /^(gotowy|ready|clean)$/i.test(raw)) return L('Gotowy', 'Ready');
+  if (/^preset:/i.test(raw)) return L('Przykład', 'Example');
+  if (/^agent$/i.test(raw)) return L('Z zewnątrz', 'From outside');               // a file or an agent
+  if (version) return `${L('Wersja', 'Version')} ${version[1]}`;
+  if (/-> ?syntezator|heuristic|auto-director/i.test(raw)) return L('Szablon bez AI', 'Template, no AI');
+  const by = raw.match(/^([a-z_]+)(?::([\w.-]+))?/i), known = by && (currentAiStatus?.providers || []).some((q) => q.id === by[1]);
+  if (known) return `AI: ${providerName(by[1])}${by[2] ? `, ${by[2]}` : ''}`;
+  return translateLabel(raw);
+}
+
+let bannerSaid = '';
+
 function renderCompactWarningBanner(text, forceFallback = false) {
   const warnEl = document.getElementById('aiWarningBanner');
   if (!warnEl) return;
-  const clean = String(text || '').trim();
+  let clean = String(text || '').trim();
+  if (clean && forceFallback) {                            // an AI was asked and did not answer: first in plain words, the technical part under "Details"
+    const who = providerName(String(currentState?.last_provider || '').split(' -> ')[0]);
+    const said = window.currentLang === 'en'
+      ? `⛔ This is not the work of AI. “${who}” did not answer, so a simple automaton of the program did it. Try again, choose another AI or check “AI Models”.`
+      : `⛔ To nie jest praca AI. „${who}” nie odpowiedziało, więc zrobił to prosty automat programu. Spróbuj jeszcze raz, wybierz inne AI albo zajrzyj do okna „Modele AI”.`;
+    if (bannerSaid !== clean) showAgToast(said, 'warn', 9000);
+    bannerSaid = clean;
+    clean = `${said}\n\n${clean}`;
+  }
   if (!clean) {
     warnEl.style.display = 'none';
     warnEl.innerHTML = '';
     return;
   }
-  const isLong = clean.length > 110;
-  const summary = isLong ? clean.slice(0, 108) + '…' : clean;
+  const first = clean.split('\n')[0], isLong = clean.length > 260 || first !== clean;
+  const summary = first.length > 260 ? first.slice(0, 258) + '…' : first;
   const isEn = window.currentLang === 'en';
   const detailsHtml = isLong
     ? `<details class="warn-details"><summary>${isEn ? 'Details' : 'Szczegóły'}</summary><pre>${escapeHtml(clean)}</pre></details>`
@@ -7263,34 +7815,34 @@ window.syncForceToLiveMass = (fVal) => {
   window.updateLoadBudgetPreview();
 };
 
+const maxLoadForce = spec => Math.max(0, ...(spec?.zones || []).filter(z => z.role === 'load' && z.force_vector).map(z => Math.hypot(...z.force_vector)));
+
 window.updateLoadBudgetPreview = (sm = null) => {
   const bar = document.getElementById('loadBudgetSummaryBar');
   if (!bar) return;
-  const g = parseFloat(document.getElementById('rngGrav')?.value) || 0;
-  const dyn = parseFloat(document.getElementById('rngDyn')?.value) || 1;
+  const own = currentState?.spec?.loads || {};             // a slider with steps shows about the number of the project: the project counts until the user moves it
+  const g = sliderMoved('rngGrav', own.gravity_g) || own.gravity_g === undefined ? parseFloat(document.getElementById('rngGrav')?.value) || 0 : own.gravity_g;
+  const dyn = sliderMoved('rngDyn', own.dynamic_factor) || own.dynamic_factor === undefined ? parseFloat(document.getElementById('rngDyn')?.value) || 1 : own.dynamic_factor;
   const incSw = document.getElementById('chkSelfWeight')?.checked !== false;
-  const swFac = parseFloat(document.getElementById('rngSelfWeightFactor')?.value) || 1;
+  const swFac = sliderMoved('rngSelfWeightFactor', own.self_weight_factor) || own.self_weight_factor === undefined ? parseFloat(document.getElementById('rngSelfWeightFactor')?.value) || 1 : own.self_weight_factor;
   const scaleLive = document.getElementById('chkGravLiveLoad')?.checked !== false;
-  const swMass = (sm && sm.self_weight_mass_kg !== undefined)
-    ? Number(sm.self_weight_mass_kg)
-    : Number(currentState?.solver_meta?.self_weight_mass_kg ?? ((currentState?.print_report?.selected_mass_g || 165) / 1000));
-  const swForce = (sm && sm.self_weight_force_n !== undefined && sm.gravity_g === g && sm.dynamic_factor === dyn && sm.include_self_weight === incSw && sm.self_weight_factor === swFac)
-    ? Number(sm.self_weight_force_n)
-    : (incSw ? swMass * 9.81 * g * dyn * swFac : 0);
-  const fBase = parseFloat(document.getElementById('rngForce')?.value) || 0;
-  const liveMass = (sm && sm.live_load_mass_kg !== undefined && Math.abs(fBase - (currentState?.solver_meta?.live_load_mass_kg ?? fBase / 9.81) * 9.81) < 60)
-    ? Number(sm.live_load_mass_kg)
-    : (Math.round((fBase / 9.81) * 10) / 10);
-  const liveForce = (sm && sm.live_load_force_n !== undefined && sm.gravity_g === g && sm.dynamic_factor === dyn && sm.gravity_scales_live_load === scaleLive)
-    ? Number(sm.live_load_force_n)
-    : (fBase * (scaleLive ? g : 1.0) * dyn);
-  const totForce = (sm && sm.total_vertical_load_n !== undefined && sm.gravity_g === g && sm.dynamic_factor === dyn && sm.include_self_weight === incSw && sm.self_weight_factor === swFac && sm.gravity_scales_live_load === scaleLive)
-    ? Number(sm.total_vertical_load_n)
-    : (swForce + liveForce);
-  bar.innerHTML =
-    `Ciężar własny: <strong style="color:var(--text);">${swForce.toFixed(1)} N</strong> (${swMass.toFixed(2)} kg) | ` +
-    `Użytkowy: <strong style="color:var(--warn-text);">${liveForce.toFixed(1)} N</strong> (${liveMass.toFixed(1)} kg)<br/>` +
-    `Nacisk całkowity na podłoże: <strong style="color:var(--cyan-text);">${totForce.toFixed(1)} N</strong>`;
+  const projectForce = maxLoadForce(currentState?.spec);
+  const fBase = projectForce > 0 && !sliderMoved('rngForce', projectForce) ? projectForce : parseFloat(document.getElementById('rngForce')?.value) || 0;
+  const solvedLive = Boolean(sm && sm.live_load_force_n !== undefined && !sliderMoved('rngForce', projectForce) && sm.gravity_g === g && sm.dynamic_factor === dyn && sm.gravity_scales_live_load === scaleLive);
+  const liveForce = solvedLive ? Number(sm.live_load_force_n) : (fBase * (scaleLive ? g : 1.0) * dyn);
+  const liveMass = solvedLive && sm.live_load_mass_kg !== undefined ? Number(sm.live_load_mass_kg) : (Math.round((fBase / 9.81) * 10) / 10);      // of the same force, not of the slider
+  const isEn = window.currentLang === 'en';
+  const meta = sm || currentState?.solver_meta;
+  const fromFile = Boolean(currentState?.spec?.external_body);
+  const mass = ownMass(meta, currentState?.print_report, fromFile);
+  const solved = mass?.source === 'loads' && sm && sm.gravity_g === g && sm.dynamic_factor === dyn && sm.include_self_weight === incSw && sm.self_weight_factor === swFac;
+  const { rows, note } = loadBudget({
+    mass, fromFile, includeOwn: incSw, factor: g * dyn * swFac, liveForce, liveMass,
+    ownForce: solved ? sm.self_weight_force_n : undefined, totalForce: solved && sm.gravity_scales_live_load === scaleLive ? sm.total_vertical_load_n : undefined,
+  }, isEn);
+  const tone = { text: '--text', muted: '--muted', warn: '--warn-text', cyan: '--cyan-text' };
+  bar.innerHTML = rows.map(r => `${escapeHtml(r.label)}: <strong style="color:var(${tone[r.tone]});">${escapeHtml(r.value)}</strong>`).join('<br/>')
+    + (note ? `<br/>${escapeHtml(note)}` : '');
 };
 
 window.autoRebuildEnabled = localStorage.getItem('biotop_auto_rebuild') !== 'false';
@@ -7337,6 +7889,7 @@ window.toggleAutoRebuildMode = () => {
 };
 
 window.scheduleRebuild = (force = false) => {
+  window.lastParamChange = Date.now();
   if (typeof projectMgr !== 'undefined' && projectMgr) {
     projectMgr.markDirty(true);
   }
@@ -7384,6 +7937,120 @@ window.runStage = async (stageNum, syncSpec = true) => {
   }
 };
 
+// New width / thickness / plane_normal after stretching space by (sx, sy, sz); same rule as models.py: _scaled_section.
+function scaledSection(st, sx, sy, sz) {
+  const keys = ['width_start', 'width_end', 'thickness_start', 'thickness_end'].filter(k => st[k] !== undefined && st[k] !== null);
+  const out = {};
+  const s = [sx, sy, sz];
+  const pts = st.points || [];
+  const n = st.plane_normal || [0, 0, 1];
+  let t = [1, 0, 0];
+  for (let i = pts.length - 1; i > 0; i--) {
+    const d = pts[i].map((c, k) => c - pts[0][k]);
+    const len = Math.hypot(...d);
+    if (len > 1e-6) { t = d.map(c => c / len); break; }
+  }
+  const nt = n[0] * t[0] + n[1] * t[1] + n[2] * t[2];
+  let v = n.map((c, k) => c - nt * t[k]);
+  const vLen = Math.hypot(...v);
+  let kw = Math.cbrt(sx * sy * sz);
+  let kt = kw;
+  if (vLen >= 1e-4 * Math.max(Math.hypot(...n), 1e-9)) {
+    v = v.map(c => c / vLen);
+    const u = [v[1] * t[2] - v[2] * t[1], v[2] * t[0] - v[0] * t[2], v[0] * t[1] - v[1] * t[0]];
+    kw = Math.hypot(...u.map((c, k) => c * s[k]));
+    kt = 1 / Math.max(Math.hypot(...v.map((c, k) => c / s[k])), 1e-9);
+  }
+  for (const k of keys) out[k] = Math.round(st[k] * (k.startsWith('width') ? kw : kt) * 1000) / 1000;
+  if (st.plane_normal && !(sx === sy && sy === sz)) {
+    const turned = st.plane_normal.map((c, k) => c / s[k]);
+    const size = Math.hypot(...turned);
+    if (size > 1e-9) out.plane_normal = turned.map(c => Math.round((c / size) * 1e6) / 1e6);
+  }
+  return out;
+}
+
+// The one verdict of the finished-body check (built in engine/final_check.py: build_verdict); null when there is none.
+// Badge, advice and the words about estimates; called again when the language changes.
+function renderStrength(data) {
+  const sm = data?.solver_meta || {}, isEn = window.currentLang === 'en', targetSf = Number(data?.spec?.optimizer?.target_safety_factor ?? sm.target_safety_factor ?? 2.0);
+  const strength = strengthStatus(sm, { target: targetSf, hasBody: Boolean(data.stl_url) }, isEn);
+  const fcBox = document.getElementById('finalCheckBox');
+  if (fcBox) fcBox.classList.toggle('fc-creator-alert', Boolean(strength.advice || finalBodyVerdict(sm)));
+  const adviceEl = document.getElementById('strengthAdvice');
+  if (adviceEl) { adviceEl.textContent = strength.advice; adviceEl.style.display = strength.advice ? 'block' : 'none'; }
+  document.getElementById('femTiles')?.classList.toggle('is-estimate', strength.estimate);
+  const estimateEl = document.getElementById('estimateNote');
+  if (estimateEl) {
+    estimateEl.style.display = strength.estimate ? 'block' : 'none';
+    estimateEl.textContent = finalBodyVerdict(sm)
+      ? (isEn ? '≈ is an estimate from the quick calculation. The result above is the one that counts.' : 'Znak ≈ to szacunek z szybkiego liczenia. Liczy się wynik wyżej.')
+      : (isEn ? '≈ is an estimate from the quick calculation. It does not tell whether this holds.' : 'Znak ≈ to szacunek z szybkiego liczenia. Nie mówi, czy to wytrzyma.');
+  }
+  const sfBadge = document.getElementById('safetyBadge');
+  if (sfBadge) {
+    const finalVerdict = finalBodyVerdict(sm);
+    const tone = { ok: ['rgba(16, 185, 129, 0.2)', 'var(--ok-text)'], bad: ['rgba(239, 68, 68, 0.25)', 'var(--err-text)'], warn: ['rgba(245, 158, 11, 0.22)', 'var(--warn-text)'], muted: ['rgba(148, 163, 184, 0.15)', 'var(--muted)'] }[strength.tone];
+    sfBadge.title = finalVerdict ? (isEn ? finalVerdict.en : finalVerdict.pl) : strength.advice;
+    sfBadge.innerText = strength.badge;
+    [sfBadge.style.background, sfBadge.style.color] = tone;
+  }
+  return strength;
+}
+
+// Notes are written for agents too, with the names of the settings in backticks; a person reads the names of the lists and sliders.
+function plainNotice(text, isEn) {
+  const named = (code) => {
+    const choice = window.nameOfChoice(code), word = choice !== code ? choice : paramLabel(code, isEn);
+    return isEn ? `“${word}”` : `„${word}”`;
+  };
+  return plainCases(text, isEn).replace(/`(?:bionic\.|optimizer\.|loads\.)?([a-z_]+)`|\bbionic\.([a-z_]+)/g, (_all, a, b) => named(a || b));
+}
+
+// What the program did differently than asked, or cannot judge (biotopo/notices.py); the same list goes to the API and MCP.
+function renderNotices(list) {
+  const box = document.getElementById('programNotices');
+  if (!box) return;
+  const isEn = window.currentLang === 'en';
+  // the verdict box just below already says the deflection sentence, and the badge above says that nobody checked the strength
+  const all = (Array.isArray(list) ? list : []).filter(n => n && n.pl && n.en && !['deflection_over_limit', 'strength_not_checked'].includes(n.code));
+  if (!all.length) {
+    box.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+  const warnings = all.filter(n => n.level !== 'info').length;
+  const title = isEn ? `Program notes (${all.length})` : `Uwagi programu (${all.length})`;
+  const ask = (a) => (a ? ` <label class="pn-ask">${escapeHtml(isEn ? a.en : a.pl)}: <input type="number" min="0" step="any" value="${escapeHtml(String(a.value))}" /> ${escapeHtml(a.unit)}${a.unit === 'N' ? ` <span class="pn-kg">${aboutKg(a.value, isEn)}</span>` : ''}</label>` : '');
+  const button = (n) => n.fix && n.fix.patch
+    ? `${ask(n.fix.ask)} <button type="button" class="btn btn-sm pn-fix" data-code="${escapeHtml(n.code)}">${escapeHtml(isEn ? n.fix.en : n.fix.pl)}</button>` : '';
+  const skip = (n) => (n.skip ? ` <button type="button" class="btn btn-sm pn-fix" data-code="${escapeHtml(n.code)}" data-skip="1">${escapeHtml(isEn ? n.skip.en : n.skip.pl)}</button>` : '');
+  const rows = all.map(n => `<li class="${n.level === 'info' ? 'pn-info' : 'pn-warn'}">${escapeHtml(plainNotice(isEn ? n.en : n.pl, isEn))}${button(n)}${skip(n)}</li>`).join('');
+  box.style.display = 'block';
+  box.innerHTML = `<details${warnings ? ' open' : ''}><summary>${warnings ? '⚠️' : 'ℹ️'} ${title}</summary><ul>${rows}</ul></details>`;
+  box.querySelectorAll('.pn-fix').forEach(b => b.addEventListener('click', () => applyNoticeFix(b)));
+  box.querySelectorAll('.pn-ask input').forEach(i => i.addEventListener('input', () => { const kg = i.parentElement.querySelector('.pn-kg'); if (kg) kg.textContent = aboutKg(i.value, isEn); }));
+}
+
+// The correction that the program itself proposes beside a note: one click, then the body is built again.
+async function applyNoticeFix(button) {
+  const isEn = window.currentLang === 'en';
+  const own = button.closest('li')?.querySelector('.pn-ask input');
+  button.disabled = true;
+  showLoading(isEn ? 'Applying the correction and building the body again…' : 'Wprowadzam poprawkę i buduję bryłę od nowa…');
+  try {
+    const res = await apiFetch('/api/notices/fix', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: button.dataset.code, state_version: currentState?.state_version ?? null, value: own ? Number(own.value) : null, skip: button.dataset.skip === '1' }) });
+    const data = await res.json();
+    if (!res.ok) throw new Error((data.detail && (isEn ? data.detail.en : data.detail.pl)) || `HTTP ${res.status}`);
+    applyStateToUI(data);
+  } catch (e) {
+    window.logActivity(String(e.message || e), 'error');
+    button.disabled = false;
+  } finally {
+    hideLoading();
+  }
+}
+
 // --- Final-body check ("Sprawdź gotową bryłę"): voxel FEM on the finished mesh incl. internal core --------------
 function renderFinalCheck(sm) {
   const box = document.getElementById('finalCheckResult');
@@ -7397,16 +8064,21 @@ function renderFinalCheck(sm) {
   }
   box.style.display = 'block';
   if (fc.error) {
-    box.className = 'fc-result fc-bad';
-    box.innerHTML = `⚠️ ${escapeHtml(fc.error)}`;
+    box.className = 'fc-result fc-warn';
+    box.innerHTML = `⚠️ ${escapeHtml((fc.verdict && (isEn ? fc.verdict.en : fc.verdict.pl)) || fc.error)}`;
     return;
   }
   const target = Number(fc.target_safety_factor ?? sm.target_safety_factor ?? 2.0);
-  const ok = Boolean(fc.meets_target);
+  const verdict = fc.verdict || (fc.meets_target
+    ? { status: 'pass', icon: '✅', pl: 'Wytrzyma.', en: 'Holds.' }
+    : { status: 'incomplete', icon: '⚠️', pl: 'Nierozstrzygnięte: uruchom sprawdzenie ponownie.', en: 'Undecided: run the check again.' });
   const coarse = fc.safety_factor_coarse ?? sm.safety_factor_coarse;
-  const f2 = (v) => (v === undefined || v === null || Number.isNaN(Number(v))) ? '-' : `${Number(v).toFixed(2)}×`;
+  const f2 = (v) => (factorText(v, isEn) === '-' ? '-' : `${factorText(v, isEn)}×`);
+  const goal = (v) => `${isEn ? v.toFixed(1) : v.toFixed(1).replace('.', ',')}×`;
+  const whole = fc.exact?.sf_p98 ?? fc.sf_p98, first = fc.exact?.sf_max_excl ?? fc.sf_max_excl;
+  const weakest = Number.isFinite(fc.spot?.factor) && fc.spot.factor < first ? fc.spot.factor : first;                 // the closer look decides, as in the verdict and the notes
   const hs = Array.isArray(fc.hotspot_mm) ? fc.hotspot_mm.map(v => Number(v).toFixed(0)).join(', ') : '-';
-  box.className = 'fc-result ' + (ok ? 'fc-ok' : 'fc-bad');
+  box.className = 'fc-result fc-' + verdictTone(verdict);
   const L = isEn
     ? { title: 'Finished body', est: 'optimiser estimate', worst: 'weakest spot', at: 'at', path: 'load path', ok: 'OK', broken: 'BROKEN', loose: 'loose parts', src: 'SF source: finished body' }
     : { title: 'Gotowa bryła', est: 'szacunek optymalizacji', worst: 'najsłabsze miejsce', at: 'w', path: 'droga obciążenia', ok: 'OK', broken: 'PRZERWANA', loose: 'luźne kawałki', src: 'SF z gotowej bryły' };
@@ -7477,7 +8149,7 @@ function renderFinalCheck(sm) {
         : '';
       const ortIcon = ort.ok === false ? '❌' : (ort.ok === true ? '✅' : 'ℹ️');
       orthotropicInfo =
-        `<div class="fc-muted">${ortIcon} Tsai-Wu: <strong>${f2(ort.sf_tsai_wu_p98)}</strong> / ${target.toFixed(1)}×` +
+        `<div class="fc-muted">${ortIcon} Tsai-Wu: <strong>${f2(ort.sf_tsai_wu_p98)}</strong> / ${goal(target)}` +
         (ort.sf_tsai_wu_max_excl != null ? ` (min ${f2(ort.sf_tsai_wu_max_excl)})` : '') +
         `${delamRisk}</div>`;
     }
@@ -7490,10 +8162,12 @@ function renderFinalCheck(sm) {
     const lamStr = bk.lambda_crit !== undefined && bk.lambda_crit !== null && Number.isFinite(Number(bk.lambda_crit))
       ? f2(bk.lambda_crit)
       : (isEn ? 'inconclusive' : 'nierozstrzygnięte');
-    const bkWarn = bk.error || bk.warning ? ` (${escapeHtml(bk.error || bk.warning)})` : '';
+    const sure = Array.isArray(bk.range) && Number.isFinite(bk.range[0]) ? f2(bk.range[0]) : null;
+    const vague = bk.ok == null && Array.isArray(bk.range) && !(bk.range[0] > 0 && bk.range[1] <= 10 * bk.range[0]) && !(bk.range[0] >= bkTarget);      // the range says nothing
+    const bkWarn = vague ? (isEn ? ', not settled' : ', nie rozstrzyga') : bk.ok == null && sure ? (isEn ? `, for certain only ${sure}` : `, na pewno tylko ${sure}`) : bk.error || bk.warning ? ` (${escapeHtml(bk.error || bk.warning)})` : '';
     bucklingInfo =
       `<div class="fc-muted">${bkIcon} ${isEn ? 'Buckling' : 'Wyboczenie'} λ<sub>crit</sub>: ` +
-      `<strong>${lamStr}</strong> / ${bkTarget.toFixed(1)}×${bkWarn}</div>`;
+      `<strong>${lamStr}</strong> / ${goal(bkTarget)}${bkWarn}</div>`;
   }
   let fatigueInfo = '';
   if (fc.fatigue && typeof fc.fatigue === 'object') {
@@ -7507,12 +8181,15 @@ function renderFinalCheck(sm) {
       : '';
     fatigueInfo =
       `<div class="fc-muted">${ftIcon} ${isEn ? 'Fatigue' : 'Zmęczenie'}${cycStr ? ` (${cycStr})` : ''}: ` +
-      `SF <strong>${f2(ftSf)}</strong> / ${ftTarget.toFixed(1)}×</div>`;
+      `SF <strong>${f2(ftSf)}</strong> / ${goal(ftTarget)}</div>`;
   }
   box.innerHTML =
-    `<div class="fc-main">${ok ? '✅' : '❌'} ${L.title}: <strong>${f2(fc.sf_p98)}</strong>${vmRefNote} / ${target.toFixed(1)}× ` +
+    `<div class="fc-main">${escapeHtml(verdict.icon)} <strong>${escapeHtml(plainCases(isEn ? verdict.en : verdict.pl, isEn))}</strong></div>` +
+    (verdict.call?.options?.buckling === 'exact' ? `<button type="button" class="btn btn-sm" style="margin-top:5px;" onclick="runFinalCheck({ buckling: 'exact' })">${isEn ? 'Calculate buckling exactly' : 'Policz wyboczenie dokładnie'}</button>` : '') +
+    (Number(verdict.call?.options?.h_mm) > 0 ? `<button type="button" class="btn btn-sm" style="margin-top:5px;" onclick="runFinalCheck({ h_mm: ${Number(verdict.call.options.h_mm)} })">${isEn ? 'Calculate on a finer grid' : 'Policz na gęstszej siatce'}</button>` : '') +
+    `<div>${L.title}: <strong>${f2(whole)}</strong>${vmRefNote} / ${goal(target)} ` +
     `<span class="fc-muted">(${L.est} ${f2(coarse)})</span></div>` +
-    `<div>${L.worst}: <strong>${f2(fc.sf_max_excl)}</strong> ${L.at} [${escapeHtml(hs)}] mm</div>` +
+    `<div>${L.worst}: <strong>${f2(weakest)}</strong> ${L.at} [${escapeHtml(hs)}] mm</div>` +
     `<div>${L.path}: <strong>${fc.load_path_ok ? L.ok : L.broken}</strong>` +
     (fc.loose_parts ? ` • ${L.loose}: <strong>${escapeHtml(String(fc.loose_parts))}</strong>` : '') + `</div>` +
     scaleInfo +
@@ -7528,7 +8205,7 @@ function renderFinalCheck(sm) {
     (fc.warning ? `<div>⚠️ ${escapeHtml(fc.warning)}</div>` : '') +
     (Array.isArray(fc.load_cases) && fc.load_cases.length > 1
       ? `<div class="fc-muted">${isEn ? 'load cases' : 'przypadki'}: ` +
-        fc.load_cases.map(c => `${escapeHtml(c.name)} ${f2(c.sf_p98)}${c.name === fc.governing_case ? ' ◀' : ''}`).join(' • ') + `</div>`
+        fc.load_cases.map(c => `${escapeHtml(plainCases(c.name, isEn))} ${f2(c.sf_p98)}${c.name === fc.governing_case ? ' ◀' : ''}`).join(' • ') + `</div>`
       : '') +
     `<div class="fc-muted">h ${escapeHtml(fc.h_mm)} mm • ${escapeHtml(fc.elements)} el. • ${escapeHtml(fc.time_s)} s` +
     (sm.sf_source === 'final_body' ? ` • ${L.src}` : '') + `</div>`;
@@ -7562,7 +8239,7 @@ window.classifyCoatingAuditStatus = function classifyCoatingAuditStatus(audit) {
 };
 
 // Automatic per-release NEW badges: synced from /api/health (major.minor match keeps 1.4.0 badges on 1.4.x).
-window.BIOTOP_CURRENT_FEATURE_RELEASE = '1.5.1';
+window.BIOTOP_CURRENT_FEATURE_RELEASE = '1.6.0';
 window.syncNewFeatureBadges = function syncNewFeatureBadges(releaseTag = window.BIOTOP_CURRENT_FEATURE_RELEASE) {
   const isEn = window.currentLang === 'en';
   const activeTag = String(releaseTag || '').trim();
@@ -7675,7 +8352,7 @@ function getFinalCheckExtraOptions() {
   const opts = {};
   const printAxis = document.getElementById('selFcPrintAxis')?.value || '';
   if (printAxis) opts.orthotropic_print_axis = printAxis;
-  if (document.getElementById('chkFcBuckling')?.checked) opts.buckling_modes = 3;
+  if (document.getElementById('chkFcBuckling')?.checked) Object.assign(opts, { buckling_modes: 3, buckling: 'exact' });
   const fatVal = document.getElementById('selFcFatigue')?.value || '';
   if (fatVal && Number.isFinite(Number(fatVal)) && Number(fatVal) > 0) {
     opts.fatigue_cycles = Number(fatVal);
@@ -7867,6 +8544,7 @@ function handleClickOnMeshHit(pt, normalInfo = null) {
     return;
   }
   if (!currentState?.spec) return;
+  if (externalBody.addFromClick(pt, role, nVec)) return;
   if (!Array.isArray(currentState.spec.zones)) currentState.spec.zones = [];
   const n = currentState.spec.zones.length + 1;
   // Orient load force inward along negative surface normal when clicking a face
@@ -7944,59 +8622,35 @@ window.testAiConnectionFromSettings = async function testAiConnectionFromSetting
 };
 
 window.pauseActiveAiJob = async function pauseActiveAiJob() {
-  const id = window._activeAiJobId || (typeof activeAiJobId !== 'undefined' ? activeAiJobId : null);
-  if (!id) return;
-  await fetch(`/api/ai/job/${encodeURIComponent(id)}/pause`, { method: 'POST' });
-  const steerRow = document.getElementById('aiSteerRow');
-  if (steerRow) steerRow.style.display = 'flex';
-  const pBtn = document.getElementById('btnPauseAiJob');
-  const rBtn = document.getElementById('btnResumeAiJob');
-  if (pBtn) pBtn.style.display = 'none';
-  if (rBtn) rBtn.style.display = 'inline-block';
-  if (typeof showAgToast === 'function') showAgToast('⏸ Wstrzymano pętlę — dopisz wskazówkę lub wznów', 'warn', 3500);
+  const job = await orderAiJob('pause');
+  if (!job) return;
+  syncJobButtons(job);
+  showAgToast(job.paused ? 'Wstrzymano pętlę — dopisz wskazówkę lub wznów' : translateLabel('Pętla już się skończyła'), 'warn', 3500);
 };
 
 window.resumeActiveAiJob = async function resumeActiveAiJob() {
-  const id = window._activeAiJobId || (typeof activeAiJobId !== 'undefined' ? activeAiJobId : null);
-  if (!id) return;
-  await fetch(`/api/ai/job/${encodeURIComponent(id)}/resume`, { method: 'POST' });
-  const pBtn = document.getElementById('btnPauseAiJob');
-  const rBtn = document.getElementById('btnResumeAiJob');
-  if (pBtn) pBtn.style.display = 'inline-block';
-  if (rBtn) rBtn.style.display = 'none';
+  const job = await orderAiJob('resume');
+  if (job) syncJobButtons(job);
 };
 
 window.steerActiveAiJob = async function steerActiveAiJob() {
-  const id = window._activeAiJobId || (typeof activeAiJobId !== 'undefined' ? activeAiJobId : null);
   const inp = document.getElementById('inpAiSteer');
   const txt = (inp?.value || '').trim();
-  if (!id || !txt) return;
-  await fetch(`/api/ai/job/${encodeURIComponent(id)}/steer`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ instruction: txt, resume: true }),
-  });
+  if (!txt) { inp?.focus(); return; }
+  const job = await orderAiJob('steer', { instruction: txt, resume: true });
+  if (!job) return;
   if (inp) inp.value = '';
-  const pBtn = document.getElementById('btnPauseAiJob');
-  const rBtn = document.getElementById('btnResumeAiJob');
-  if (pBtn) pBtn.style.display = 'inline-block';
-  if (rBtn) rBtn.style.display = 'none';
-  if (typeof showAgToast === 'function') showAgToast('🧭 Wysłano wskazówkę do kolejnej iteracji', 'ok', 3200);
+  syncJobButtons({ ...job, status: 'running' });
+  showAgToast('Wysłano wskazówkę do kolejnej iteracji', 'ok', 3200);
 };
 
 window.restoreBestAiJob = async function restoreBestAiJob() {
-  const id = window._activeAiJobId || (typeof activeAiJobId !== 'undefined' ? activeAiJobId : null);
-  if (!id) return;
-  try {
-    const r = await fetch(`/api/ai/job/${encodeURIComponent(id)}/restore_best`, { method: 'POST' });
-    const d = await r.json();
-    if (d.ok) {
-      if (typeof fetchState === 'function') await fetchState();
-      if (typeof showAgToast === 'function') showAgToast(`⭐ Przywrócono Best-So-Far (iteracja ${d.best_iteration || '?'})`, 'ok', 3500);
-    }
-  } catch (e) {
-    if (typeof showAgToast === 'function') showAgToast(`Błąd przywracania: ${e.message}`, 'warn', 3500);
-  }
+  const isEn = window.currentLang === 'en';
+  const job = await orderAiJob('restore_best');
+  if (!job) return;
+  await fetchState(true);
+  await triggerParametricRebuild();                       // the server keeps the recipe of that version, the body has to be made again
+  showAgToast(isEn ? `Best version is back (iteration ${job.best_iteration || '?'})` : `Przywrócono najlepszą wersję (iteracja ${job.best_iteration || '?'})`, 'ok', 3500);
 };
 
 window.openRefAnnotatorModal = function openRefAnnotatorModal() {
@@ -8091,12 +8745,13 @@ window.runArchCreatorFromUI = async function runArchCreatorFromUI(kind) {
   const box = document.getElementById('archCreatorResult');
   const map = {
     arch: ['/api/architectural/arch_support', {}],
-    shell: ['/api/architectural/shell_formfind', { span_mm: 160, rise_mm: 40, thickness_mm: 6 }],
+    // a roof of 10 × 8.4 m, 3.4 m high, with one entrance; sizes in metres of the real object
+    shell: ['/api/architectural/shell_formfind', { ellipse: [5, 4.2], crown_z: 3.4, thickness: 0.15, q_uniform: 1, eyes: [{ name: 'wejscie', center_xy: [0, -4.2], facing_deg: -90, width: 3, rise: 2.1, depth: 1.4 }], apply_to_state: true, stop_at_stage: 3 }],
     tree: ['/api/architectural/tree_support', {}],
   };
   const entry = map[kind];
   if (!entry) return;
-  if (box) { box.style.display = 'block'; box.innerHTML = '⏳ Generuję układ statyczny...'; }
+  if (box) { box.style.display = 'block'; box.textContent = window.currentLang === 'en' ? '⏳ Looking for the form from the forces…' : '⏳ Szukam formy z sił…'; }
   try {
     const resp = await fetch(entry[0], {
       method: 'POST',
@@ -8107,20 +8762,25 @@ window.runArchCreatorFromUI = async function runArchCreatorFromUI(kind) {
     if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
     if (data.state && typeof applyStateToUI === 'function') applyStateToUI(data.state);
     else if (typeof fetchState === 'function') await fetchState();
-    if (box) box.innerHTML = `✅ Wygenerowano: <strong>${escapeHtml(kind)}</strong>`;
+    const isEn = window.currentLang === 'en', flat = data.summary?.flattest;
+    const notes = (data.summary?.notices || []).map(n => ` ⚠️ ${isEn ? n.en : n.pl}`).join('');
+    if (box && kind === 'shell') {
+      box.textContent = (isEn ? '✅ Shell from equilibrium is the current project: 10 × 8.4 m, 3.4 m high, one entrance.' : '✅ Powłoka z równowagi sił jest bieżącym projektem: 10 × 8,4 m, wysokość 3,4 m, jedno wejście.')
+        + (flat ? (isEn ? ` Factor against buckling at the flattest place, from the formula: about ${flat.factor.toFixed(1)}.` : ` Zapas na wyboczenie w najpłaszczejszym miejscu, ze wzoru: ok. ${flat.factor.toFixed(1).replace('.', ',')}.`) : '') + notes;
+    } else if (box) box.textContent = kind === 'arch' ? (isEn ? '✅ The footbridge on an arch is the current project.' : '✅ Kładka na łuku jest bieżącym projektem.') : (isEn ? '✅ The roof on tree columns is the current project.' : '✅ Dach na kolumnach-drzewach jest bieżącym projektem.');
   } catch (err) {
     if (box) { box.style.display = 'block'; box.innerHTML = `❌ ${escapeHtml(err.message || String(err))}`; }
   }
 };
 window.runGeometryAuditFromUI = async function runGeometryAuditFromUI() {
   const box = document.getElementById('archCreatorResult');
-  if (box) { box.style.display = 'block'; box.innerHTML = '⏳ Audyt ciągłości geometrii...'; }
+  const isEn = window.currentLang === 'en';
+  if (box) { box.style.display = 'block'; box.textContent = isEn ? '⏳ Looking for holes…' : '⏳ Szukam dziur…'; }
   try {
     const resp = await apiFetch('/api/audit/geometry', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
-    const aud = data.audit || data;
-    if (box) box.innerHTML = `🔍 Audyt: <strong>${aud.ok ? 'OK' : 'Wymaga uwagi'}</strong> • składowe: ${escapeHtml(String(aud.components_count ?? aud.n_components ?? '-'))}`;
+    if (box) box.textContent = `${data.ok ? '✅' : '⚠️'} ${isEn ? data.en : data.pl}`;
   } catch (err) {
     if (box) { box.style.display = 'block'; box.innerHTML = `❌ ${escapeHtml(err.message || String(err))}`; }
   }
@@ -8174,6 +8834,7 @@ window.recordWowStoryReel = async function recordWowStoryReel() {
   }
 };
 window.onWowAssemblySlider = function onWowAssemblySlider(val) {
+  if (splitView?.posed) splitView.setMode('apart');
   const pct = Math.max(0, Math.min(100, Number(val) || 0));
   const lbl = document.getElementById('lblWowAssembly');
   if (lbl) lbl.textContent = `${pct}%`;
@@ -8361,6 +9022,7 @@ window.onToggleFinalCheckAuto = async (checked) => {
   const mode = checked ? 'auto' : 'off';
   if (currentState?.spec?.optimizer) {
     currentState.spec.optimizer.final_check = mode;
+    currentState.spec.optimizer.final_check_by_user = true;
   }
   try {
     const res = await postJson('/api/final_check/config', { final_check: mode }, 'Błąd zapisu opcji sprawdzania gotowej bryły', { silent: true });
@@ -8372,14 +9034,18 @@ window.onToggleFinalCheckAuto = async (checked) => {
   }
 };
 
-window.runFinalCheck = async () => {
+window.runFinalCheck = async (more = {}) => {
   const btn = document.getElementById('btnFinalCheck');
   const isEn = window.currentLang === 'en';
   if (btn) { btn.disabled = true; btn.dataset.label = btn.innerText; btn.innerText = isEn ? '⏳ Checking…' : '⏳ Liczę…'; }
+  window.checkStopped = false;
   try {
-    const data = await postJson('/api/final_check', getFinalCheckExtraOptions(), isEn ? 'Final-body check failed' : 'Błąd sprawdzania gotowej bryły');
+    const data = await postJson('/api/final_check', { ...getFinalCheckExtraOptions(), ...more }, isEn ? 'Final-body check failed' : 'Błąd sprawdzania gotowej bryły', { silent: true });
     if (data && data.state) applyStateToUI(data.state, false);
+  } catch (e) {
+    if (!window.checkStopped && e?.name !== 'AbortError') alert(`${isEn ? 'The check failed' : 'Kontrola się nie udała'}: ${e.message || e}`);
   } finally {
+    showCheck(null);
     if (btn) { btn.disabled = false; btn.innerText = btn.dataset.label || '🧪 Sprawdź gotową bryłę'; }
   }
 };
@@ -8389,8 +9055,8 @@ window.renderFourViewPreview = async () => {
   const isEn = window.currentLang === 'en';
   const useGrid = Boolean(document.getElementById('chkPreviewGrid')?.checked);
   const url = useGrid
-    ? '/api/preview_render?annotate_engineering_grid=true'
-    : '/api/preview_render';
+    ? `/api/preview_render?annotate_engineering_grid=true&lang=${isEn ? 'en' : 'pl'}`
+    : `/api/preview_render?lang=${isEn ? 'en' : 'pl'}`;
   if (btn) {
     btn.disabled = true;
     btn.dataset.label = btn.innerText;
@@ -8468,30 +9134,115 @@ window.rescaleByFactor = async (factor) => {
   }
 };
 
-window.runSplitForBed = async () => {
+function splitStyleName(id) {
+  const opt = document.querySelector(`#splitStyleSelect option[value="${id}"]`);
+  return (opt?.textContent || id || '').replace(/^[^\p{L}]+/u, '').replace(/\s*\(.*\)$/, '');
+}
+
+// Why each seam is as it is, how to put the parts together and what the program wants the user to know.
+function splitDetailsHtml(rep, isEn) {
+  const L = o => escapeHtml(String((isEn ? o?.en : o?.pl) ?? ''));
+  const line = (head, text) => `<div style="margin:3px 0; line-height:1.4;"><strong>${head}</strong> ${text}</div>`;
+  const block = (title, body, open) => `<details class="split-details"${open ? ' open' : ''} style="font-size:0.73rem; margin-top:4px;"><summary style="cursor:pointer;">${title}</summary>${body}</details>`;
+  const seams = Array.isArray(rep?.seams) ? rep.seams : [];
+  const steps = Array.isArray(rep?.assembly_plan) ? rep.assembly_plan : [];
+  const bad = rep?.assembly_verification?.ok === false;
+  const inside = rep?.bone_core?.section_url ? `<figure style="margin:6px 0;"><img src="${escapeHtml(safeUrl(rep.bone_core.section_url))}" alt="" style="display:block; max-width:100%; max-height:260px; margin:0 auto;" /><figcaption style="font-size:0.7rem; color:var(--muted); text-align:center;">${isEn ? `Cut through part ${Number(rep.bone_core.section_part)}` : `Przekrój części ${Number(rep.bone_core.section_part)}`}</figcaption></figure>` : '';
+  const ofCore = n => /^(bone_core|closed_hollows|drain_holes)/.test(n.code || ''), all = rep?.notices || [], core = all.filter(ofCore), first = core.filter(n => n.code === 'bone_core' || n.code === 'bone_core_print' || n.code === 'bone_core_time' || core.length === 1);
+  let html = all.filter(n => !ofCore(n)).map(n => `<div style="font-size:0.73rem; line-height:1.4; color:var(--warn-text);">${L(n)}</div>`).join('');
+  if (core.length) html += `<div style="font-size:0.73rem; line-height:1.4; margin-top:4px;">${first.map(n => `<div>${L(n)}</div>`).join('')}</div>${inside}`;
+  if (core.length > first.length) html += block(isEn ? 'What is known about this middle' : 'Co wiadomo o tym środku', core.filter(n => !first.includes(n)).map(n => `<div style="margin:3px 0; line-height:1.4;">${L(n)}</div>`).join(''), false);
+  if (!bad && steps.length) html += `<div style="font-size:0.73rem; color:var(--ok-text);">${isEn ? 'Every part fits the bed and goes into place without a collision (geometry check).' : 'Każda część mieści się na stole i wchodzi na miejsce bez kolizji (kontrola geometrii).'}</div>`;
+  if (seams.length) {
+    html += block(isEn ? `Seams (${seams.length}): why this joint` : `Szwy (${seams.length}): dlaczego takie łączenie`,
+      seams.map(q => line(`${isEn ? 'Parts' : 'Części'} ${escapeHtml(q.parts.join(isEn ? ' and ' : ' i '))}:`, L(q.why) || L(q.name))).join(''), seams.length <= 6);
+  }
+  if (steps.length) html += block(isEn ? `Assembly (${steps.length} steps)` : `Składanie (kroki: ${steps.length})`, steps.map(q => line(`${q.step}.`, `${L(q.text)}${q.ok === false ? ' ⚠️' : ''}`)).join(''), false);
+  return html;
+}
+
+const SPLIT_HINTS = {
+  auto: ['Gałęzie dostają szew, który z nich wyrasta: pąk, lianę, kielich albo szew pancerza. Przez ażur i cienkie ścianki biegnie jedna wspólna fala. Przy każdym szwie program napisze dlaczego. Łączenie ustawia części, a wiąże je klej.',
+    'Branches get a seam that grows from them: a bud, a liana, a calyx or a shell suture. One common wave runs through openwork and thin walls. At every seam the program says why. The joint lines the parts up, glue binds them.'],
+  manual: ['Gdy łączenie gdzieś nie pasuje, program powie dlaczego i zaproponuje inne.', 'Where the joint does not fit, the program says why and proposes another.'],
+  mix: ['Program rozdzieli zaznaczone łączenia po szwach. Jeden szew ma jedno łączenie.', 'The program shares the marked joints out over the seams. One seam has one joint.'],
+  whole: ['Tnie całą bryłę w poprzek, jak w wersji 1.5. Dobre na proste belki, łuki ze zwornikiem i szalunki.', 'Cuts across the whole body, as in version 1.5. Good for straight beams, arches with a keystone and formwork.'],
+};
+
+window.onSplitModeChanged = () => {
+  const mode = document.getElementById('splitModeSelect')?.value || 'auto';
+  const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? '' : 'none'; };
+  show('splitStyleRow', mode === 'manual' || mode === 'whole');
+  show('splitMixRow', mode === 'mix');
+  show('joineryTargetRow', mode === 'whole');
+  show('splitPlacesRow', mode !== 'whole' && mode !== 'mix');
+  show('swellSeamsRow', mode !== 'whole');
+  show('seamLookRow', mode !== 'whole');
+  const sel = document.getElementById('splitStyleSelect');
+  for (const opt of sel?.options || []) opt.disabled = (mode === 'whole' && (opt.value === 'locking_suture' || opt.value.startsWith('grown_'))) || (mode === 'manual' && opt.value === 'condyle_tendon');
+  if (sel?.selectedOptions[0]?.disabled) sel.value = 'bio_wave_2d';
+  splitPanel?.draw();
+  const hint = document.getElementById('splitModeHint');
+  if (hint) hint.textContent = SPLIT_HINTS[mode][window.currentLang === 'en' ? 1 : 0];
+};
+
+function showSplitMessage(text) {
+  const el = document.getElementById('splitMessage');
+  if (!el) return;
+  el.textContent = text || '';
+  el.style.display = text ? '' : 'none';
+}
+
+/** A project has been opened: its split comes back as settings, not as parts. */
+window.restoreSplitSettings = (settings) => {
+  if (!settings || typeof settings !== 'object') { splitPanel?.clear(); window.onSplitModeChanged(); showSplitMessage(''); return; }
+  const text = splitPanel.apply(settings);
+  window.onSplitModeChanged();
+  showSplitMessage(text);
+};
+
+window.rememberedSplit = () => splitPanel?.remembered() || null;
+
+window.runSplitForBed = async (allowSubstitute = false) => {
   if (!currentState) return;
+  const isEn = window.currentLang === 'en';
+  const splitMode = document.getElementById('splitModeSelect')?.value || 'auto';
+  const mixStyles = Array.from(document.querySelectorAll('.split-mix:checked')).map(el => el.value);
+  showSplitMessage('');
+  if (splitMode === 'mix' && mixStyles.length < 2) {
+    showSplitMessage(isEn ? 'Mark at least two joints.' : 'Zaznacz co najmniej dwa łączenia.');
+    return;
+  }
   const spec = buildSpecFromControls();
   const pins = document.getElementById('chkDowelPins').checked;
   const splitStyle = document.getElementById('splitStyleSelect')?.value || 'bio_wave_2d';
-  const rawClearance = parseFloat(document.getElementById('inpSeamClearance')?.value ?? '0.20');
-  const seamClearance = Number.isFinite(rawClearance) ? rawClearance : 0.20;
+  const rawClearance = parseFloat(document.getElementById('inpSeamClearance')?.value ?? '');
+  const seamClearance = document.getElementById('chkSeamGapAuto')?.checked === false && Number.isFinite(rawClearance) ? rawClearance : null;      // null: nobody chose, the program does
   const stressGuided = document.getElementById('chkStressGuided')?.checked !== false;
   const splitTrigger = document.getElementById('splitTriggerSelect')?.value || 'bed_overflow';
   const rawMods = parseInt(document.getElementById('inpTargetModules')?.value || '5', 10);
   const targetModules = (splitTrigger === 'intentional_modular' && Number.isFinite(rawMods)) ? Math.max(2, Math.min(15, rawMods)) : null;
   const d8Styles = new Set(['voussoir_wedge', 'osteomorphic_tia', 'condyle_tendon', 'tapered_dovetail', 'branch_bayonet']);
-  const joineryTarget = d8Styles.has(splitStyle) ? (document.getElementById('joineryTargetSelect')?.value || 'direct_print') : null;
-  showLoading(`Etap 4: Bioniczny podział (${splitStyle}, luz ${seamClearance.toFixed(2)} mm)...`);
+  const joineryTarget = splitMode === 'whole' && d8Styles.has(splitStyle) ? (document.getElementById('joineryTargetSelect')?.value || 'direct_print') : null;
+  showLoading(isEn ? 'Stage 4: dividing the model and checking the assembly...' : 'Etap 4: dzielę model i sprawdzam składanie...');
+  let retry = false;
   try {
     const payload = {
       spec,
       split_for_bed: true,
       add_dowel_pins: pins,
       split_style: splitStyle,
-      seam_clearance_mm: seamClearance,
+      ...(seamClearance === null ? {} : { seam_clearance_mm: seamClearance }),
       stress_guided: stressGuided,
       split_trigger: splitTrigger,
     };
+    if (splitMode !== 'whole') {
+      payload.split_mode = splitMode;
+      payload.allow_substitute = allowSubstitute === true;
+      if (splitMode === 'mix') payload.mix_styles = mixStyles;
+      if (splitMode !== 'manual') payload.split_style = 'bio_wave_2d';
+    }
+    Object.assign(payload, splitPanel?.extra(splitMode));
     if (targetModules !== null) payload.target_modules = targetModules;
     if (joineryTarget !== null) payload.joinery_target = joineryTarget;
     const ccAxis = document.getElementById('customCutAxisSelect')?.value || '';
@@ -8501,7 +9252,7 @@ window.runSplitForBed = async () => {
       const offNum = ccOffRaw !== undefined && ccOffRaw !== '' ? parseFloat(ccOffRaw) : 0;
       if (Number.isFinite(offNum)) payload.custom_cut_offset_mm = offNum;
     }
-    const data = await postJson('/api/stage/print_prep', payload, 'Błąd podziału modelu');
+    const data = await postJson('/api/stage/print_prep', payload, 'Błąd podziału modelu', { silent: true });
     showBedBox = true;
     document.getElementById('btnToggleBed').classList.add('btn-active');
     if (data.split_report?.parts?.length > 1) {
@@ -8509,8 +9260,20 @@ window.runSplitForBed = async () => {
       document.getElementById('btnExplodeSplit').classList.add('btn-active');
     }
     applyStateToUI(data, true);
+    if ((data.split_report?.parts?.length || 0) < 2) {
+      showSplitMessage(isEn
+        ? 'The whole body fits the bed, so the program left it in one piece. If you want parts, point at a branch to cut or set a smaller bed.'
+        : 'Cała bryła mieści się na stole, więc program zostawił ją w jednym kawałku. Jeśli chcesz części, wskaż gałąź do przecięcia albo ustaw mniejszy stół.');
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError') return;
+    showSplitMessage(err?.message || String(err));
+    retry = Boolean(err?.detail?.suggest?.or?.allow_substitute) && !allowSubstitute;
   } finally {
     hideLoading();
+  }
+  if (retry && confirm(`${document.getElementById('splitMessage')?.textContent}\n\n${isEn ? 'Let the program use a glued joint of its choice in those places?' : 'Dać w tych miejscach łączenie na klej dobrane przez program?'}`)) {
+    await window.runSplitForBed(true);
   }
 };
 
@@ -8528,7 +9291,7 @@ window.loadPreset = async (presetId) => {
   }
 };
 
-window.generateWithAI = async (refine, opts = {}) => {
+window.generateWithAI = async (refine) => {
   clearTimeout(rebuildTimer);
   const prompt = document.getElementById('aiPromptInput')?.value.trim();
   if (!prompt) {
@@ -8540,11 +9303,15 @@ window.generateWithAI = async (refine, opts = {}) => {
   const effort = getSelectedEffort();
   const stop_at_stage = document.getElementById('chkStepByStep')?.checked ? 1 : 4;
   const isIterative = document.getElementById('chkIterativeMode')?.checked;
-  const design_preferences = getDesignPreferencesFromControls(Boolean(refine), Boolean(opts?.forceManualSettings));
-
   if (provider === 'antigravity_mcp') {
     return window.dispatchToAntigravity(refine);
   }
+  if (!window.aiReady(provider)) return undefined;
+  if (!refine) {
+    showLoading(window.currentLang === 'en' ? 'Choosing the forces…' : 'Dobieram siły…');
+    try { await promptDirector.askForces(provider, model_name); } finally { hideLoading(); }
+  }
+  const design_preferences = getDesignPreferencesFromControls(Boolean(refine));
 
   if (isIterative) {
     const max_iterations = parseInt(document.getElementById('rngAiIters')?.value || '3', 10);
@@ -8602,12 +9369,13 @@ window.triggerParametricRebuild = async () => {
   const spec = buildSpecFromControls();
   showLoading('Przeliczanie rurociągu (MES 3D + Siatka HD B-Rep + DfAM)...');
   try {
-    const data = await postJson('/api/update_spec', spec, 'Błąd przeliczania');
+    const data = await postJson(updateSpecUrl(), spec, 'Błąd przeliczania');
     if (mySeq === rebuildSeq) {
       applyStateToUI(data, false);
     }
   } catch (err) {
     console.error('Błąd triggerParametricRebuild:', err);
+    if (err?.status === 409) await showNewestState();
   } finally {
     rebuildInFlight = false;
     hideLoading();
@@ -8769,13 +9537,125 @@ const historyMgr = createHistoryManager({
     if (!currentState) return;
     showLoading(window.currentLang === 'en' ? 'Restoring snapshot...' : 'Przywracanie wersji ze stosu Cofnij/Ponów...');
     try {
-      const data = await postJson('/api/update_spec', restoredSpec, 'Błąd przywracania wersji');
+      const data = await postJson(updateSpecUrl(), restoredSpec, 'Błąd przywracania wersji');
       applyStateToUI(data, false);
+    } catch (err) {
+      if (err?.status !== 409) throw err;
+      await showNewestState();
     } finally {
       hideLoading();
     }
   },
 });
+
+const forceSketch = createForceSketch({
+  apiFetch, applyState: applyStateToUI, showLoading, hideLoading, escapeHtml,
+  toast: (msg, kind, ms) => showAgToast(msg, kind, ms),
+  cancel: () => window.cancelActiveProcess(),
+  provider: () => ({ provider: document.getElementById('aiProviderSelect')?.value || 'claude_cli', model_name: document.getElementById('aiModelSelect')?.value || null }),
+});
+
+const externalBody = createExternalBodyController({
+  apiFetch,
+  getState: () => currentState,
+  applyStateToUI,
+  escapeHtml,
+  showLoading,
+  hideLoading,
+  toast: (msg, kind, ms) => showAgToast(msg, kind, ms),
+  view: {
+    apply: (v, done) => applyRequestedView(v, 0, done),
+    lowestPoint: (x0, x1) => {
+      const pos = mainMesh?.geometry?.attributes?.position;
+      const idx = mainMesh?.geometry?.index;
+      const n = idx ? idx.count : (pos?.count || 0);
+      const at = (i) => (idx ? idx.getX(i) : i);
+      let low = null;
+      const take = (z) => { if (low === null || z < low) low = z; };
+      for (let i = 0; i < n; i += 1) {                                    // edges, not only corners: a long flat triangle has none in the strip
+        const a = at(i);
+        const b = at(i % 3 === 2 ? i - 2 : i + 1);
+        const xa = pos.getX(a);
+        const xb = pos.getX(b);
+        if (xa >= x0 && xa <= x1) take(pos.getZ(a));
+        for (const x of [x0, x1]) if ((xa - x) * (xb - x) < 0) take(pos.getZ(a) + ((pos.getZ(b) - pos.getZ(a)) * (x - xa)) / (xb - xa));
+      }
+      return low;
+    },
+  },
+});
+window.openExternalBodyDialog = () => externalBody.openDialog();
+
+async function sendViewSnapshot(id) {
+  const out = renderStudio?.composeStudioCanvas({ theme: window.currentTheme || 'dark', draw: () => (wowFx?.renderFrame ? wowFx.renderFrame() : renderer.render(scene, camera)) });
+  if (!out) return;
+  try {
+    await apiFetch('/api/view/snapshot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, image: out.toDataURL('image/png') }) });
+  } catch (_e) { /* the agent gets "no picture" */ }
+}
+
+// A view prepared by an agent (POST /api/view): only the named settings change, once per request.
+let requestedViewId = 0;
+function applyRequestedView(v, tries = 0, done = () => {}) {
+  if (tries === 0) requestedViewId = v.id;
+  else if (requestedViewId !== v.id) return;                               // a newer request took over
+  if (tries === 0) {                                                       // everything that loads other files goes first
+    if (v.split !== undefined) wowFx?.updateSettings({ compareEnabled: v.split });
+    if (v.exploded !== undefined && v.exploded !== splitExplode) window.toggleSplitExplode();
+  }
+  const wantsMode = v.mode && v.mode !== viewMode;
+  if (wantsMode) window.setMaterialMode(v.mode);
+  const { url } = activeMeshFile(currentState);
+  const parts = splitExplode ? (currentState?.split_report?.parts || []).length : 0;
+  const waiting = wantsMode || (parts > 1 ? splitGroup.children.length < parts : (!mainMesh || (url && mainMesh.userData?.url !== url)));
+  if (waiting && tries >= 600) { done(false); return; }                    // a minute without the body: no picture of the previous one
+  if (waiting) {
+    setTimeout(() => applyRequestedView({ ...v, mode: undefined }, tries + 1, done), 100);
+    return;
+  }
+  if (v.zones !== undefined && v.zones !== showInterfaces) window.toggleInterfaces();
+  if (v.scale_figure) window.updateWowFxSetting('scaleRefMode', v.scale_figure);
+  if (v.force_lines !== undefined) window.toggleWolffLines(v.force_lines);
+  const box = getActiveBox();
+  if (box.isEmpty()) { done(false); return; }
+  if (v.section === 'off') {
+    stopCtScan(true);
+    document.getElementById('btnHalfClip')?.classList.remove('btn-active');
+    syncViewportBounds(box);
+  } else if (v.section) {
+    stopCtScan(false);
+    const axSel = document.getElementById('clipAxisSelect');
+    if (axSel) axSel.value = v.section;
+    window.updateClipAxis(v.section);
+    const at = box.min[v.section] + (box.max[v.section] - box.min[v.section]) * (v.section_at ?? 0.5);
+    const c = -clipPlane.normal[v.section] * at;
+    const sl = document.getElementById('clipSlider');
+    if (sl) sl.value = String(c);
+    window.updateClipping(c);
+  }
+  if (v.capture) setTimeout(() => { if (requestedViewId === v.id) sendViewSnapshot(v.id); }, 1300);      // lines and shadows settle first
+  done(true);
+  if (v.camera || v.direction || v.zoom) {
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const named = { iso: [0.72, -0.92, 0.65], front: [0, -1, 0], side: [1, 0, 0], top: [0, -0.002, 1] };
+    const dir = v.direction || v.camera ? new THREE.Vector3(...(v.direction || named[v.camera])).normalize() : camera.position.clone().sub(controls.target).normalize();
+    // distance from the size seen in this direction, so that a long bridge fills the window
+    const right = new THREE.Vector3(0, 0, 1).cross(dir);
+    if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+    right.normalize();
+    const up = dir.clone().cross(right);
+    const span = (a) => Math.abs(a.x) * size.x + Math.abs(a.y) * size.y + Math.abs(a.z) * size.z;
+    const t = Math.tan((camera.fov * Math.PI) / 360);
+    const dist = Math.max(span(up) / 2 / t, span(right) / 2 / t / Math.max(camera.aspect, 0.2)) * 1.12 / (v.zoom || 1) + span(dir) / 2;    // zoom never takes the camera inside the body
+    if (renderStudio) renderStudio.cancelCameraAnimation();
+    cameraFitted = false;
+    camera.up.set(0, 0, 1);
+    camera.position.copy(center).addScaledVector(dir, dist);
+    controls.target.copy(center);
+    controls.update();
+  }
+}
 
 const projectMgr = createProjectManager({
   apiFetch,
@@ -8835,9 +9715,10 @@ const morphoLab = createMorphoLabController({
   },
 });
 
-window.toggleWolffLines = (forceState) => morphoLab.toggleWolffLines(forceState);
+window.toggleWolffLines = (forceState) => (forceState !== false && externalBody.blocked('wolff') ? false : morphoLab.toggleWolffLines(forceState));
 window.toggleGizmos3D = (forceState) => morphoLab.toggleGizmos3D(forceState);
 window.toggleGrowthTimeline = async (forceState) => {
+  if (forceState !== false && externalBody.blocked('growth')) return;
   const vis = await morphoLab.toggleGrowthTimeline(forceState);
   syncGrowthTimelineBarUI(vis);
   return vis;
@@ -8866,9 +9747,12 @@ function updateCinemaHud() {
   if (statsEl) {
     const sm = currentState?.solver_meta || {};
     const pr = currentState?.print_report || {};
-    const sfUnreliable = Boolean(sm.coarse_sf_unreliable) && sm.sf_source !== 'final_body';
-    const sfVal = sfUnreliable
-      ? (isEn ? 'unreliable (coarse mesh)' : 'niewiarygodny (siatka za rzadka)')
+    const finalVerdict = finalBodyVerdict(sm);
+    const sfUnreliable = sm.strength_checked === false || (Boolean(sm.coarse_sf_unreliable) && sm.sf_source !== 'final_body');
+    const sfVal = finalVerdict
+      ? `${factorText(sm.final_check.exact?.sf_p98 ?? sm.final_check.sf_p98, isEn)}× (${isEn ? finalVerdict.label_en : finalVerdict.label_pl})`
+      : sfUnreliable
+      ? (isEn ? 'not checked' : 'nie sprawdzono')
       : ((sm.safety_factor !== undefined && sm.safety_factor !== null && !Number.isNaN(Number(sm.safety_factor)))
         ? `${Number(sm.safety_factor).toFixed(2)}×`
         : '-');
@@ -9182,6 +10066,7 @@ window.undoSpecChange = () => historyMgr.undo();
 window.redoSpecChange = () => historyMgr.redo();
 window.setDesignScope = (scope, trig = true) => {
   manufacturingCtrl.setDesignScope(scope, trig);
+  if (trig) window.rememberChoice('design_scope');
   if (typeof window.syncQuickProviderSelect === 'function') window.syncQuickProviderSelect();
   if (wowFx) wowFx.applyWorldIdentity(scope, { userTriggered: true });
   if (typeof promptDirector !== 'undefined' && promptDirector && typeof promptDirector.refreshWizardMeta === 'function') {
@@ -9213,8 +10098,14 @@ window.selectNatureAtlasPattern = (patternId) => {
   }
   wowFx?.renderNatureAtlas(patternId);
 };
-window.setPrintStructureMode = (mode, trig = true) => manufacturingCtrl.setPrintStructureMode(mode, trig);
-window.setInternalCoreMode = (mode, trig = true, preserveMixCheckboxes = false) => manufacturingCtrl.setInternalCoreMode(mode, trig, preserveMixCheckboxes);
+window.setPrintStructureMode = (mode, trig = true) => {
+  manufacturingCtrl.setPrintStructureMode(mode, trig);
+  if (trig) window.rememberChoice('design_scope', 'print_structure_mode');
+};
+window.setInternalCoreMode = (mode, trig = true, preserveMixCheckboxes = false) => {
+  manufacturingCtrl.setInternalCoreMode(mode, trig, preserveMixCheckboxes);
+  if (trig) window.rememberChoice('internal_core_mode');
+};
 window.applyPerimetersPreset = (cnt) => manufacturingCtrl.applyPerimetersPreset(cnt);
 window.onPrintWallManualChange = () => manufacturingCtrl.onPrintWallManualChange();
 window.onApplicatorPresetChanged = () => manufacturingCtrl.onApplicatorPresetChanged();
@@ -9310,6 +10201,8 @@ window.closeSubscriptionModal = () => {
   document.getElementById('subModal').style.display = 'none';
 };
 
+const ownForImport = () => (promptDirector.isAutoMode() ? {} : { own_settings: window.getOwnSettings() });
+
 window.copyPacket = () => {
   navigator.clipboard.writeText(document.getElementById('subPromptPacket').value);
 };
@@ -9346,13 +10239,13 @@ window.importSubscriptionJson = async () => {
   const stop_at_stage = document.getElementById('chkStepByStep').checked ? 1 : 4;
   showLoading('Budowanie modelu 3D z odpowiedzi abonamentowej...');
   try {
-    const data = await postJson('/api/import_subscription_json', { json_text, stop_at_stage, strict: true }, 'Błąd formatu JSON', { silent: true });
+    const data = await postJson('/api/import_subscription_json', { json_text, stop_at_stage, strict: true, ...ownForImport() }, 'Błąd formatu JSON', { silent: true });
     _pendingInvalidImport = null;
     applyStateToUI(data, true);
   } catch (err) {
     if (err && err.status === 422 && err.detail && err.detail.validation) {
       window.showInvalidSpecOverride(
-        { endpoint: '/api/import_subscription_json', payload: { json_text, stop_at_stage, strict: false }, refitCamera: true },
+        { endpoint: '/api/import_subscription_json', payload: { json_text, stop_at_stage, strict: false, ...ownForImport() }, refitCamera: true },
         err.detail.validation
       );
       return;
@@ -9376,7 +10269,10 @@ async function pollExternalSync() {
     if (opSig !== lastSeenActiveOpSig) {
       lastSeenActiveOpSig = opSig;
       if (ver.active_operation && ver.active_operation.msg) {
-        setLiveStatusPill('running', ver.active_operation.msg);
+        const now = (window.currentLang === 'en' && ver.active_operation.message_en) || ver.active_operation.msg;
+        setLiveStatusPill('running', now);
+        const sub = document.getElementById('loadingSubMsg');
+        if (isBusyAction && sub) sub.innerText = now;
       }
     }
 
@@ -9481,6 +10377,7 @@ const ASSIST_PARAM_LABELS = {
   epiphysis_diaphysis_gradient: ['Gradient Epifiza–Trzon', 'Epiphysis-diaphysis gradient'],
   anisotropic_bending_expansion: ['Kierunkowa ekspansja zginania', 'Anisotropic bending expansion'],
   bionic_flair: ['Ekspresja bioniczna', 'Bionic flair'],
+  material_purpose: ['Po co materiał (0 oszczędnie, 1 hojnie)', 'What the material is for (0 sparing, 1 generous)'],
   optimizer_method: ['Algorytm MES', 'FEM method'],
   target_safety_factor: ['Współczynnik SF', 'Safety factor SF'],
   gravity_g: ['Grawitacja [g]', 'Gravity [g]'],
@@ -9643,6 +10540,7 @@ window.gatherAssistCurrentParams = () => {
     epiphysis_diaphysis_gradient: Boolean(document.getElementById('chkEpiphysisGradient')?.checked),
     anisotropic_bending_expansion: Boolean(document.getElementById('chkAnisoExpansion')?.checked),
     bionic_flair: num('rngBionicFlair', 0.55),
+    material_purpose: currentState?.spec?.bionic?.material_purpose ?? 0.5,
     optimizer_method: document.getElementById('optMethod')?.value || 'auto_supreme',
     target_safety_factor: num('rngSafetyFactor', 2.0),
     gravity_g: num('rngGrav', 1.0),
@@ -10388,6 +11286,8 @@ const aiCopilot = createAiCopilotController({
   gatherAssistCurrentParams: () => window.gatherAssistCurrentParams(),
   gatherAssistCurrentDiagnostics: () => gatherAssistCurrentDiagnostics(),
   applyAssistParamsObj,
+  useForces: (forces) => promptDirector.useForces(forces),
+  shownForces: () => promptDirector.shownForces(),
   executeDownloadUrl,
   apiFetch,
   postJson,
@@ -10721,7 +11621,7 @@ function renderVariantsGallery(batch) {
           <span>${isEn ? 'Breed' : 'Krzyżuj'}</span>
         </label>
       </div>
-      <div style="font-size:0.69rem; color:var(--muted);">${escapeHtml(v.construction_mode)} • ${escapeHtml(v.bio_pattern)} • ${isEn ? 'flair' : 'polot'} ${flairPct}%</div>
+      <div style="font-size:0.69rem; color:var(--muted);">${escapeHtml(window.nameOfChoice(v.construction_mode, 'constructionMode'))} • ${escapeHtml(window.nameOfChoice(v.bio_pattern, 'bioPattern'))} • ${isEn ? 'flair' : 'polot'} ${flairPct}%</div>
       <a href="${escapeHtml(pUrl)}" target="_blank" rel="noopener">
         <img src="${escapeHtml(pUrl)}" alt="${escapeHtml(v.label)}" style="width:100%; border-radius:6px; border:1px solid var(--border-soft); cursor:pointer;" />
       </a>
@@ -10731,7 +11631,7 @@ function renderVariantsGallery(batch) {
         <span>Max VM: <strong>${escapeHtml(m.max_vm_mpa ?? '-')} MPa</strong></span>
         <span>${isEn ? 'Overhang' : 'Nawisy'}: <strong>${escapeHtml(m.overhang_pct ?? '-')}%</strong></span>
         <span>${isEn ? 'Time' : 'Czas'}: <strong>${escapeHtml(m.print_time_min ?? '-')} min</strong></span>
-        <span>${isEn ? 'Cost' : 'Koszt'}: <strong>${escapeHtml(m.cost_pln ?? '-')} zł</strong></span>
+        <span>${isEn ? 'Cost' : 'Koszt'}: <strong>${escapeHtml(m.cost_pln ?? '-')} ${isEn ? 'PLN' : 'zł'}</strong></span>
         <span style="color:${wtCol};">${isEn ? 'Thin' : 'Cienkie'}: <strong>${escapeHtml(m.thin_wall_pct ?? 0)}%</strong></span>
         <span>${isEn ? 'Parts' : 'Bryły'}: <strong>${escapeHtml(m.connected_components ?? '-')}</strong></span>
       </div>
@@ -11097,32 +11997,35 @@ window.toggleLegendBox = (forceCollapsed) => {
 };
 
 function initLegendUI() {
-  let collapsed = false;
+  let choice = null;
   try {
-    collapsed = localStorage.getItem(LEGEND_COLLAPSED_KEY) === '1';
+    choice = localStorage.getItem(LEGEND_COLLAPSED_KEY);
   } catch (_e) {}
-  if (collapsed) window.toggleLegendBox(true);
+  if (choice === '1') window.toggleLegendBox(true);
+  else if (choice === null && window.innerWidth <= 640) document.getElementById('legendBox')?.classList.add('collapsed');      // a phone has no room for it next to the body
 }
 
 const ONBOARDING_SEEN_KEY = 'biotop_onboarding_v1_seen';
+
+// News do not cover the scene: a small mark on the Guide button says that there is something to see.
+function showGuideDot(on) {
+  const dot = document.getElementById('guideNewDot');
+  if (dot) dot.style.display = on ? 'inline-block' : 'none';
+}
 
 function initOnboardingUI() {
   let seen = false;
   try {
     seen = localStorage.getItem(ONBOARDING_SEEN_KEY) === '1';
   } catch (_e) {}
-  const banner = document.getElementById('welcomeTourBanner');
-  if (banner) {
-    banner.style.display = seen ? 'none' : 'block';
-  }
+  showGuideDot(!seen);
   const chk = document.getElementById('chkHideOnboarding');
   if (chk) chk.checked = seen;
 }
 
-window.dismissWelcomeBanner = () => {
+window.markGuideSeen = () => {
   try { localStorage.setItem(ONBOARDING_SEEN_KEY, '1'); } catch (_e) {}
-  const banner = document.getElementById('welcomeTourBanner');
-  if (banner) banner.style.display = 'none';
+  showGuideDot(false);
   const chk = document.getElementById('chkHideOnboarding');
   if (chk) chk.checked = true;
 };
@@ -11130,8 +12033,7 @@ window.dismissWelcomeBanner = () => {
 window.onHideOnboardingChange = (checked) => {
   const val = Boolean(checked);
   try { localStorage.setItem(ONBOARDING_SEEN_KEY, val ? '1' : '0'); } catch (_e) {}
-  const banner = document.getElementById('welcomeTourBanner');
-  if (banner && val) banner.style.display = 'none';
+  if (val) showGuideDot(false);
 };
 
 window.openOnboardingTour = () => {
@@ -11143,13 +12045,15 @@ window.openOnboardingTour = () => {
     try { chk.checked = localStorage.getItem(ONBOARDING_SEEN_KEY) === '1'; } catch (_e) {}
   }
   modal.style.display = 'flex';
+  try { localStorage.setItem(ONBOARDING_SEEN_KEY, '1'); } catch (_e) {}
+  showGuideDot(false);
 };
 
 window.closeOnboardingTour = (markSeen = false) => {
   const modal = document.getElementById('onboardingModal');
   if (modal) modal.style.display = 'none';
   if (markSeen) {
-    window.dismissWelcomeBanner();
+    window.markGuideSeen();
   }
 };
 
@@ -11310,7 +12214,7 @@ function _renderAiSettingsPayload(data) {
   const bridgeRow = document.getElementById('aiSettingsBridgeRow');
   if (bridgeRow) {
     const bridge = (data.subscription_engines || []).find((e) => e.id === 'grok_bridge');
-    bridgeRow.style.display = (bridge?.optional_hidden && !data.api_keys?.GROK_BRIDGE_DIR?.configured) ? 'none' : '';
+    bridgeRow.style.display = bridge ? '' : 'none';
   }
 
   const envEl = document.getElementById('aiSettingsEnvPath');
@@ -11450,6 +12354,7 @@ window.copyAiIntegrationField = async (elId) => {
 };
 
 window.getCurrentStudioSpec = () => currentState?.spec || null;
+window.getDesignPreferences = (refine) => getDesignPreferencesFromControls(refine);
 window.getLiveStudioSpec = () => (currentState?.spec ? buildSpecFromControls() : null);
 const promptDirector = createPromptDirectorController({
   apiFetch,
@@ -11460,6 +12365,7 @@ const promptDirector = createPromptDirectorController({
   getActiveModel: () => (typeof getSelectedModelName === 'function' ? getSelectedModelName() : null),
   getLang: () => window.currentLang || 'pl',
   getSelectedRefIds: () => (Array.isArray(selectedRefIds) ? selectedRefIds : []),
+  getPhysicsByHand: physicsByHand,
   uploadReferenceFile,
   captureViewportPngDataUrl: () => {
     try {
@@ -11503,3 +12409,22 @@ apiFetch('/api/health').then(r => (r.ok ? r.json() : null)).then(h => {
   }
 }).catch(() => {});
 scheduleNextPoll();
+if (new URLSearchParams(location.search).get('ai') === '1') window.openAiSettingsModal();      // the Atlas sends here to connect an AI
+
+// ---- between this view and the new one: the same project, and nothing that was typed or set gets lost on the way
+{
+  const words = document.getElementById('aiPromptInput'), btn = document.getElementById('btnAtlas');
+  try { const kept = JSON.parse(sessionStorage.getItem('biotop-words') || 'null'); if (kept && words && !words.value.trim()) words.value = kept; } catch { /* nothing was kept */ }
+  btn?.addEventListener('click', (e) => {
+    try { sessionStorage.setItem('biotop-words', JSON.stringify(words?.value || '')); } catch { /* the project is safe anyway */ }
+    const waits = window.hasPendingParamChanges || Date.now() - (window.lastParamChange || 0) < 600;          // set, but not sent to the program yet
+    if (!waits) return;
+    e.preventDefault();
+    const en = window.currentLang === 'en';
+    if (window.hasPendingParamChanges && !confirm(en ? 'You have changes that are not built yet. OK: build them and go to the new view. Cancel: stay here.' : 'Masz zmiany, których program jeszcze nie zbudował. OK: zbuduj je i przejdź do nowego widoku. Anuluj: zostań tutaj.')) return;
+    window.hasPendingParamChanges = false;
+    clearTimeout(rebuildTimer);
+    triggerParametricRebuild();                                       // the program finishes it by itself; the new view shows how far it is
+    setTimeout(() => { location.href = btn.href; }, 500);
+  });
+}

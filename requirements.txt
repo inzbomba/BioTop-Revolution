@@ -12,3 +12,5 @@ Pillow
 imageio
 pyamg
 mcp
+lxml
+numba; python_version < "3.15"

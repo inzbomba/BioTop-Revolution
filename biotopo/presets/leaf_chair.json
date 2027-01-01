@@ -1,0 +1,794 @@
+{
+ "project_name": "Krzeslo_jak_Lisc",
+ "description": "Krzesło dla jednej osoby do 110 kg, w pełnej skali, z klejonego drewna. Siedzisko i oparcie to jedna gładka, ciągła wstęga; cztery nogi rozgałęziają się pod nią, a tylne konary biegną dalej jako żyły oparcia. Przednia krawędź opada, żeby nie uciskać ud. Szerokość 46 cm, siedzisko 45 cm nad podłogą, wysokość 85 cm. Pod stopami gumowe podkładki.",
+ "bounding_box_mm": [
+  520.0,
+  610.0,
+  920.0
+ ],
+ "zones": [
+  {
+   "name": "front_left_foot",
+   "role": "ground_contact",
+   "center": [
+    -211.0,
+    -212.0,
+    -427.0
+   ],
+   "radius": 17.0,
+   "height": 6.0
+  },
+  {
+   "name": "front_right_foot",
+   "role": "ground_contact",
+   "center": [
+    211.0,
+    -212.0,
+    -427.0
+   ],
+   "radius": 17.0,
+   "height": 6.0
+  },
+  {
+   "name": "rear_left_foot",
+   "role": "ground_contact",
+   "center": [
+    -210.0,
+    234.0,
+    -427.0
+   ],
+   "radius": 17.0,
+   "height": 6.0
+  },
+  {
+   "name": "rear_right_foot",
+   "role": "ground_contact",
+   "center": [
+    210.0,
+    234.0,
+    -427.0
+   ],
+   "radius": 17.0,
+   "height": 6.0
+  },
+  {
+   "name": "left_seated_weight",
+   "role": "load",
+   "center": [
+    -82.0,
+    32.0,
+    1.0
+   ],
+   "radius": 76.0,
+   "height": 32.0,
+   "force_vector": [
+    0.0,
+    0.0,
+    -539.55
+   ],
+   "add_solid_boss": false
+  },
+  {
+   "name": "right_seated_weight",
+   "role": "load",
+   "center": [
+    82.0,
+    32.0,
+    1.0
+   ],
+   "radius": 76.0,
+   "height": 32.0,
+   "force_vector": [
+    0.0,
+    0.0,
+    -539.55
+   ],
+   "add_solid_boss": false
+  },
+  {
+   "name": "backrest_lean",
+   "role": "load",
+   "shape": "box",
+   "center": [
+    0.0,
+    222.0,
+    226.0
+   ],
+   "radius": 138.0,
+   "hole_radius": 30.0,
+   "height": 142.0,
+   "force_vector": [
+    0.0,
+    200.0,
+    0.0
+   ],
+   "add_solid_boss": false
+  }
+ ],
+ "strokes": [
+  {
+   "name": "continuous_leaf_seat_and_backrest",
+   "kind": "plate",
+   "points": [
+    [
+     0.0,
+     -256.0,
+     -3.0
+    ],
+    [
+     0.0,
+     -207.0,
+     13.0
+    ],
+    [
+     0.0,
+     -20.0,
+     4.0
+    ],
+    [
+     0.0,
+     115.0,
+     -4.0
+    ],
+    [
+     0.0,
+     175.0,
+     12.0
+    ],
+    [
+     0.0,
+     201.0,
+     68.0
+    ],
+    [
+     0.0,
+     212.0,
+     176.0
+    ],
+    [
+     0.0,
+     262.0,
+     411.0
+    ]
+   ],
+   "width_start": 476.0,
+   "width_end": 424.0,
+   "thickness_start": 21.0,
+   "thickness_end": 17.0,
+   "corner_mm": 125.0
+  },
+  {
+   "name": "left_front_growing_stem",
+   "points": [
+    [
+     -211.0,
+     -212.0,
+     -427.0
+    ],
+    [
+     -199.0,
+     -190.0,
+     -322.0
+    ],
+    [
+     -180.0,
+     -166.0,
+     -193.0
+    ],
+    [
+     -165.0,
+     -154.0,
+     -103.0
+    ],
+    [
+     -155.0,
+     -148.0,
+     -55.0
+    ],
+    [
+     -141.0,
+     -129.0,
+     -25.0
+    ]
+   ],
+   "radius_start": 13.0,
+   "radius_end": 25.0,
+   "flatten_y": 1.06
+  },
+  {
+   "name": "right_front_growing_stem",
+   "points": [
+    [
+     211.0,
+     -212.0,
+     -427.0
+    ],
+    [
+     199.0,
+     -190.0,
+     -322.0
+    ],
+    [
+     180.0,
+     -166.0,
+     -193.0
+    ],
+    [
+     165.0,
+     -154.0,
+     -103.0
+    ],
+    [
+     155.0,
+     -148.0,
+     -55.0
+    ],
+    [
+     141.0,
+     -129.0,
+     -25.0
+    ]
+   ],
+   "radius_start": 13.0,
+   "radius_end": 25.0,
+   "flatten_y": 1.06
+  },
+  {
+   "name": "left_rear_growing_stem",
+   "points": [
+    [
+     -210.0,
+     234.0,
+     -427.0
+    ],
+    [
+     -193.0,
+     202.0,
+     -311.0
+    ],
+    [
+     -173.0,
+     165.0,
+     -184.0
+    ],
+    [
+     -158.0,
+     148.0,
+     -104.0
+    ],
+    [
+     -150.0,
+     140.0,
+     -57.0
+    ],
+    [
+     -141.0,
+     127.0,
+     -31.0
+    ]
+   ],
+   "radius_start": 13.0,
+   "radius_end": 25.0,
+   "flatten_y": 1.12
+  },
+  {
+   "name": "right_rear_growing_stem",
+   "points": [
+    [
+     210.0,
+     234.0,
+     -427.0
+    ],
+    [
+     193.0,
+     202.0,
+     -311.0
+    ],
+    [
+     173.0,
+     165.0,
+     -184.0
+    ],
+    [
+     158.0,
+     148.0,
+     -104.0
+    ],
+    [
+     150.0,
+     140.0,
+     -57.0
+    ],
+    [
+     141.0,
+     127.0,
+     -31.0
+    ]
+   ],
+   "radius_start": 13.0,
+   "radius_end": 25.0,
+   "flatten_y": 1.12
+  },
+  {
+   "name": "left_longitudinal_leaf_vein",
+   "points": [
+    [
+     -148.0,
+     -139.0,
+     -16.0
+    ],
+    [
+     -130.0,
+     -95.0,
+     -13.0
+    ],
+    [
+     -115.0,
+     -32.0,
+     -15.0
+    ],
+    [
+     -114.0,
+     35.0,
+     -19.0
+    ],
+    [
+     -124.0,
+     92.0,
+     -23.0
+    ],
+    [
+     -144.0,
+     137.0,
+     -22.0
+    ]
+   ],
+   "radius_start": 17.0,
+   "radius_end": 19.0
+  },
+  {
+   "name": "right_longitudinal_leaf_vein",
+   "points": [
+    [
+     148.0,
+     -139.0,
+     -16.0
+    ],
+    [
+     130.0,
+     -95.0,
+     -13.0
+    ],
+    [
+     115.0,
+     -32.0,
+     -15.0
+    ],
+    [
+     114.0,
+     35.0,
+     -19.0
+    ],
+    [
+     124.0,
+     92.0,
+     -23.0
+    ],
+    [
+     144.0,
+     137.0,
+     -22.0
+    ]
+   ],
+   "radius_start": 17.0,
+   "radius_end": 19.0
+  },
+  {
+   "name": "front_transverse_branch_arch",
+   "points": [
+    [
+     -163.0,
+     -154.0,
+     -91.0
+    ],
+    [
+     -130.0,
+     -158.0,
+     -43.0
+    ],
+    [
+     -75.0,
+     -172.0,
+     -17.0
+    ],
+    [
+     0.0,
+     -183.0,
+     -10.0
+    ],
+    [
+     75.0,
+     -172.0,
+     -17.0
+    ],
+    [
+     130.0,
+     -158.0,
+     -43.0
+    ],
+    [
+     163.0,
+     -154.0,
+     -91.0
+    ]
+   ],
+   "radius_start": 14.0,
+   "radius_end": 14.0
+  },
+  {
+   "name": "rear_transverse_branch_arch",
+   "points": [
+    [
+     -158.0,
+     148.0,
+     -103.0
+    ],
+    [
+     -134.0,
+     128.0,
+     -60.0
+    ],
+    [
+     -82.0,
+     100.0,
+     -33.0
+    ],
+    [
+     0.0,
+     82.0,
+     -24.0
+    ],
+    [
+     82.0,
+     100.0,
+     -33.0
+    ],
+    [
+     134.0,
+     128.0,
+     -60.0
+    ],
+    [
+     158.0,
+     148.0,
+     -103.0
+    ]
+   ],
+   "radius_start": 14.0,
+   "radius_end": 14.0
+  },
+  {
+   "name": "left_lumbar_branch_root",
+   "points": [
+    [
+     -158.0,
+     148.0,
+     -105.0
+    ],
+    [
+     -154.0,
+     153.0,
+     -59.0
+    ],
+    [
+     -149.0,
+     172.0,
+     -24.0
+    ],
+    [
+     -143.0,
+     201.0,
+     5.0
+    ],
+    [
+     -137.0,
+     220.0,
+     52.0
+    ],
+    [
+     -132.0,
+     229.0,
+     118.0
+    ]
+   ],
+   "radius_start": 22.0,
+   "radius_end": 16.0
+  },
+  {
+   "name": "right_lumbar_branch_root",
+   "points": [
+    [
+     158.0,
+     148.0,
+     -105.0
+    ],
+    [
+     154.0,
+     153.0,
+     -59.0
+    ],
+    [
+     149.0,
+     172.0,
+     -24.0
+    ],
+    [
+     143.0,
+     201.0,
+     5.0
+    ],
+    [
+     137.0,
+     220.0,
+     52.0
+    ],
+    [
+     132.0,
+     229.0,
+     118.0
+    ]
+   ],
+   "radius_start": 22.0,
+   "radius_end": 16.0
+  },
+  {
+   "name": "left_ascending_backrest_vein",
+   "points": [
+    [
+     -133.0,
+     229.0,
+     110.0
+    ],
+    [
+     -121.875,
+     235.0,
+     174.0
+    ],
+    [
+     -114.0,
+     246.0,
+     238.0
+    ],
+    [
+     -122.10000000000001,
+     259.0,
+     302.0
+    ],
+    [
+     -142.20000000000002,
+     271.0,
+     365.0
+    ]
+   ],
+   "radius_start": 16.0,
+   "radius_end": 11.0
+  },
+  {
+   "name": "right_ascending_backrest_vein",
+   "points": [
+    [
+     133.0,
+     229.0,
+     110.0
+    ],
+    [
+     121.875,
+     235.0,
+     174.0
+    ],
+    [
+     114.0,
+     246.0,
+     238.0
+    ],
+    [
+     122.10000000000001,
+     259.0,
+     302.0
+    ],
+    [
+     142.20000000000002,
+     271.0,
+     365.0
+    ]
+   ],
+   "radius_start": 16.0,
+   "radius_end": 11.0
+  },
+  {
+   "name": "left_inner_lumbar_vein",
+   "points": [
+    [
+     -135.0,
+     228.0,
+     86.0
+    ],
+    [
+     -115.0,
+     231.0,
+     123.0
+    ],
+    [
+     -83.0,
+     233.0,
+     160.0
+    ],
+    [
+     -45.0,
+     240.0,
+     201.0
+    ],
+    [
+     0.0,
+     247.0,
+     242.0
+    ]
+   ],
+   "radius_start": 13.0,
+   "radius_end": 10.0
+  },
+  {
+   "name": "right_inner_lumbar_vein",
+   "points": [
+    [
+     135.0,
+     228.0,
+     86.0
+    ],
+    [
+     115.0,
+     231.0,
+     123.0
+    ],
+    [
+     83.0,
+     233.0,
+     160.0
+    ],
+    [
+     45.0,
+     240.0,
+     201.0
+    ],
+    [
+     0.0,
+     247.0,
+     242.0
+    ]
+   ],
+   "radius_start": 13.0,
+   "radius_end": 10.0
+  }
+ ],
+ "bionic": {
+  "archetype": "organic_sculpt",
+  "added_branches": false,
+  "bionic_flair": 0.68,
+  "bio_pattern": "solid",
+  "organic_blend_radius": 10.0,
+  "mesh_quality": "ultra",
+  "flat_base_cut": true,
+  "internal_core_mode": "monolithic_solid"
+ },
+ "material": "gl24h",
+ "loads": {
+  "floor_friction": 0.5,
+  "load_cases": [
+   {
+    "name": "siedząca osoba",
+    "zones": [
+     "left_seated_weight",
+     "right_seated_weight"
+    ]
+   },
+   {
+    "name": "siedząca osoba oparta plecami",
+    "zones": [
+     "left_seated_weight",
+     "right_seated_weight",
+     "backrest_lean"
+    ]
+   },
+   {
+    "name": "push_x+",
+    "pattern": "push_x+",
+    "push_n": 110.0,
+    "zones": [
+     "left_seated_weight",
+     "right_seated_weight"
+    ]
+   },
+   {
+    "name": "push_x-",
+    "pattern": "push_x-",
+    "push_n": 110.0,
+    "zones": [
+     "left_seated_weight",
+     "right_seated_weight"
+    ]
+   },
+   {
+    "name": "push_y+",
+    "pattern": "push_y+",
+    "push_n": 110.0,
+    "zones": [
+     "left_seated_weight",
+     "right_seated_weight"
+    ]
+   },
+   {
+    "name": "push_y-",
+    "pattern": "push_y-",
+    "push_n": 110.0,
+    "zones": [
+     "left_seated_weight",
+     "right_seated_weight"
+    ]
+   }
+  ],
+  "forces": [
+   {
+    "id": "F1",
+    "label": {
+     "pl": "Siedząca osoba",
+     "en": "Sitting person"
+    },
+    "value": 110.0,
+    "why": {
+     "pl": "Dorosły człowiek z zapasem.",
+     "en": "An adult, with some room."
+    },
+    "carried_by": [
+     "left_seated_weight",
+     "right_seated_weight"
+    ]
+   },
+   {
+    "id": "F2",
+    "label": {
+     "pl": "Plecy na oparciu",
+     "en": "Back against the backrest"
+    },
+    "value": 200.0,
+    "unit": "N",
+    "direction": "side",
+    "why": {
+     "pl": "Tak naciska ktoś, kto się wygodnie opiera.",
+     "en": "This is how a person who leans back presses."
+    },
+    "carried_by": [
+     "backrest_lean"
+    ]
+   },
+   {
+    "id": "side",
+    "label": {
+     "pl": "Pchnięcie z boku",
+     "en": "Push from the side"
+    },
+    "value": 110.0,
+    "unit": "N",
+    "direction": "any_side",
+    "why": {
+     "pl": "10% ciężaru, który rzecz niesie: przybliżenie, nie norma.",
+     "en": "10% of the weight the thing carries: a rule of thumb, not a standard."
+    }
+   }
+  ]
+ },
+ "optimizer": {
+  "method": "stress_constrained",
+  "target_safety_factor": 2.5
+ },
+ "ai_reasoning": "Zasada z natury: żyłki szerokiego liścia. Cienka blaszka rozkłada nacisk, a coraz grubsze żyły zbierają go i oddają czterem nogom. Tylne nogi dzielą się między siedzisko i oparcie, bo tam ciało odchyla się najmocniej. Od strony ciała wszystko jest gładkie, żyły są pod spodem i z tyłu."
+}

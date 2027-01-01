@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
+from biotopo.both_words import Both, english_name, pairs
 from biotopo.materials import MATERIALS, Material, get_material
 
 if TYPE_CHECKING:
@@ -49,6 +50,7 @@ class FillMaterial(BaseModel):
     recommended_vent_mm: float = Field(default=3.5, description="Recommended air vent diameter [mm]")
     cost_per_kg_pln: float = 0.0
     mix_note: str = ""
+    mix_note_en: str = ""
     note: str = ""
 
 
@@ -97,6 +99,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=4.0,
             cost_per_kg_pln=55.0,
             mix_note="Składnik A+B 1:1 obj., czas żelowania ~90 s; zalać max 35% objętości przed rozprężeniem.",
+            mix_note_en="Component A+B 1:1 by volume, gel time ~90 s; pour at most 35% of the volume before it expands.",
             note="Ultralekki rdzeń termoizolacyjny i akustyczny tłumiący drgania skorupy.",
         ),
         FillMaterial(
@@ -118,6 +121,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=5.0,
             cost_per_kg_pln=78.0,
             mix_note="Wysokie ciśnienie rozprężania (120 kPa) — wymagana sztywna ścianka i odpowietrzniki!",
+            mix_note_en="High expansion pressure (120 kPa): a stiff wall and vents are required!",
             note="Rdzeń sandwich do łopat, ramion dronów i lekkich wsporników kompozytowych.",
         ),
         FillMaterial(
@@ -139,6 +143,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=3.5,
             cost_per_kg_pln=95.0,
             mix_note="Zalewać warstwami przy grubych przekrojach >40 mm dla ograniczenia egzotermii (~85°C).",
+            mix_note_en="In sections thicker than 40 mm pour in layers, to limit the exotherm (~85°C).",
             note="Znakomita adhezja do PETG/ASA/PA-CF i wysoka wytrzymałość z ciętym włóknem węglowym/szklanym.",
         ),
         FillMaterial(
@@ -160,6 +165,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=3.5,
             cost_per_kg_pln=85.0,
             mix_note="Krótki pot-life (4–8 min) — wymieszać dokładnie przed zalaniem; wysoka udarność.",
+            mix_note_en="Short pot life (4–8 min): mix thoroughly before pouring; high impact strength.",
             note="Odporna na uderzenia żywica do odlewów mechanicznych i obudów.",
         ),
         FillMaterial(
@@ -181,6 +187,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=3.5,
             cost_per_kg_pln=42.0,
             mix_note="Silny skurcz (~1.8%) i wysoka egzotermia (~90°C) — zalecane formy ASA/PA-CF lub rozbieralne.",
+            mix_note_en="Strong shrinkage (~1.8%) and a high exotherm (~90°C): moulds of ASA/PA-CF or removable moulds are advised.",
             note="Ekonomiczna żywica do laminatów i odlewów z włóknem szklanym.",
         ),
         FillMaterial(
@@ -202,6 +209,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=6.0,
             cost_per_kg_pln=0.9,
             mix_note="Kruszywo max 2–4 mm + superplastyfikator PCE; odpowietrzyć wibratorem lub stolikiem wibracyjnym.",
+            mix_note_en="Aggregate up to 2–4 mm + PCE superplasticiser; let the air out with a vibrator or a vibrating table.",
             note="Klasyczny beton architektoniczny i konstrukcyjny do szalunków traconych i form 2-częściowych.",
         ),
         FillMaterial(
@@ -223,6 +231,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=5.0,
             cost_per_kg_pln=5.5,
             mix_note="Mieszanka proszkowa o niskim w/c (~0.20); znakomita ciągliwość z mikrowłóknem stalowym/bazaltowym.",
+            mix_note_en="A powder mix with a low w/c (~0.20); excellent ductility with steel or basalt microfibre.",
             note="Ekstremalna wytrzymałość na ściskanie i cienkościenne profile bioniczne.",
         ),
         FillMaterial(
@@ -244,6 +253,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=5.0,
             cost_per_kg_pln=2.2,
             mix_note="Aktywator krzemianowy + metakaolin/popiół; bardzo odporny termicznie i chemicznie.",
+            mix_note_en="Silicate activator + metakaolin/ash; resists heat and chemicals very well.",
             note="Ekologiczna alternatywa dla cementu portlandzkiego.",
         ),
         FillMaterial(
@@ -265,6 +275,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=4.0,
             cost_per_kg_pln=28.0,
             mix_note="Baza mineralna + dyspersja akrylowa; łatwy w obróbce, bezwonny, szybko wiąże.",
+            mix_note_en="Mineral base + acrylic dispersion; easy to work, odourless, sets quickly.",
             note="Idealny do szybkich prototypów, mebli i form z włóknem szklanym.",
         ),
         FillMaterial(
@@ -286,6 +297,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=4.0,
             cost_per_kg_pln=48.0,
             mix_note="Aplikować warstwami z pistoletu/słomki; zwilżyć wnętrze mgiełką wody dla szybszej polimeryzacji.",
+            mix_note_en="Apply in layers with a gun or straw; mist the inside with water so that it cures faster.",
             note="Ultralekkie szybkie wypełnienie warsztatowe skorup 3D (wygłuszające, usztywniające przeciw wgnieceniu).",
         ),
         FillMaterial(
@@ -307,6 +319,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=3.0,
             cost_per_kg_pln=165.0,
             mix_note="Dozować z podwójnej strzykawki lub mieszacza statycznego 1:1 bez pęcherzy powietrza.",
+            mix_note_en="Dispense from a double syringe or a static mixer 1:1, without air bubbles.",
             note="Wysoka wytrzymałość na ścinanie i bardzo dobra adhezja do PETG/PLA/PA-CF.",
         ),
         FillMaterial(
@@ -328,6 +341,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=3.5,
             cost_per_kg_pln=95.0,
             mix_note="Lekko pęcznieje w trakcie wiązania, dokładnie wypełniając szczeliny i żebra kotwiące.",
+            mix_note_en="Swells slightly while it sets and fills the gaps and the anchoring ribs exactly.",
             note="Kompromis między sztywnością kleju epoksydowego a ekspansją pianki PU.",
         ),
         FillMaterial(
@@ -349,6 +363,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=3.5,
             cost_per_kg_pln=72.0,
             mix_note="Aplikacja na gorąco (~135°C) — wymaga powłoki z PETG-HT / ABS / ASA / PA-CF (nie PLA!).",
+            mix_note_en="Applied hot (~135°C): it needs a shell of PETG-HT / ABS / ASA / PA-CF (not PLA!).",
             note="Błyskawiczne zastyganie w kilka minut, wysoka udarność i elastyczność.",
         ),
         FillMaterial(
@@ -370,6 +385,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=3.5,
             cost_per_kg_pln=110.0,
             mix_note="Zalecane odpowietrzenie próżniowe przed wylaniem; brak skurczu i brak egzotermii.",
+            mix_note_en="Vacuum degassing is advised before pouring; no shrinkage and no exotherm.",
             note="Do wibroizolatorów, elastycznych przegubów i tłumików drgań wewnątrz skorupy TPU/PETG.",
         ),
         FillMaterial(
@@ -391,6 +407,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=4.0,
             cost_per_kg_pln=135.0,
             mix_note="Piana poliuretanowa z domieszką ciętych włókien węglowych/szklanych — idealna do kompozytów metal+piana.",
+            mix_note_en="Polyurethane foam with chopped carbon/glass fibres: ideal for metal + foam composites.",
             note="Istniejąca piana konstrukcyjna ze zbrojeniem włóknistym o wysokiej sztywności ścinania rdzenia.",
         ),
         FillMaterial(
@@ -412,6 +429,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=4.0,
             cost_per_kg_pln=220.0,
             mix_note="Pasta/zawiesina mikrosfer szklanych w żywicy epoksydowej — zero ciśnienia rozprężania.",
+            mix_note_en="A paste/suspension of glass microspheres in epoxy resin: no expansion pressure at all.",
             note="Istniejąca piana lotnicza i morska o gigantycznej odporności na zgniatanie hydrostatyczne.",
         ),
         FillMaterial(
@@ -433,6 +451,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=5.0,
             cost_per_kg_pln=480.0,
             mix_note="Rdzeń metaliczny spieniany (AlSi + TiH2) — idealny do kompozytów z powłoką aluminiową lub stalową.",
+            mix_note_en="A foamed metal core (AlSi + TiH2): ideal for composites with an aluminium or steel skin.",
             note="Istniejąca piana metaliczna: pochłania energię uderzeń, niepalna, bardzo sztywny rdzeń sandwich.",
         ),
         FillMaterial(
@@ -454,6 +473,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=4.0,
             cost_per_kg_pln=3200.0,
             mix_note="Koncepcyjny spiek pustych sfer stalowych w osnowie metalicznej (Composite Metal Foam).",
+            mix_note_en="A conceptual sinter of hollow steel spheres in a metal matrix (Composite Metal Foam).",
             note="Przyszłościowa piana metaliczna: 7–8× większa absorpcja energii uderzeń, bariera termiczna >600°C i ekranowanie radiacyjne.",
         ),
         FillMaterial(
@@ -475,6 +495,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=4.0,
             cost_per_kg_pln=7500.0,
             mix_note="Koncepcyjna piana tytanowa ze sferami drążonymi — do struktur lotniczych i kosmicznych.",
+            mix_note_en="A conceptual titanium foam with hollow spheres: for structures in aviation and space.",
             note="Ekstremalny stosunek wytrzymałości i pochłaniania energii do masy.",
         ),
         FillMaterial(
@@ -496,6 +517,7 @@ FILL_MATERIALS: Dict[str, FillMaterial] = {
             recommended_vent_mm=3.0,
             cost_per_kg_pln=12000.0,
             mix_note="Koncepcyjny rdzeń z nanorurek węglowych i aerożelu grafenowego (0.18 g/cm³).",
+            mix_note_en="A conceptual core of carbon nanotubes and graphene aerogel (0.18 g/cm³).",
             note="Ultralekki metamateriał przyszłości o sztywności zbliżonej do stopów lekkich i ekstremalnej izolacji.",
         ),
     ]
@@ -701,9 +723,11 @@ def compute_composite_fill_properties(
     compat_ok = fill.family in reinf.compatible_families or reinf.kind == "none"
     compat_note = ""
     if not compat_ok:
-        compat_note = (
+        compat_note = Both(
             f"Zbrojenie '{reinf.name}' jest zwykle niezalecane dla rodziny '{fill.family}' "
-            f"(zalecane: {', '.join(reinf.compatible_families)})."
+            f"(zalecane: {', '.join(reinf.compatible_families)}).",
+            f"The reinforcement “{english_name(reinf.name)}” is usually not advised for the family “{fill.family}” "
+            f"(advised: {', '.join(reinf.compatible_families)}).",
         )
 
     if reinf.kind == "none" or reinf.max_vol_pct <= 0.0:
@@ -1044,9 +1068,11 @@ def resolve_flow_safe_formwork_ports(fw: Any) -> Tuple[float, float, bool, Optio
     if not flow_ok and bool(getattr(fw, "auto_adjust_ports_for_flow", True)):
         eff_pour = max(eff_pour, float(comp["recommended_pour_mm"]))
         eff_vent = max(eff_vent, float(comp["recommended_vent_mm"]))
-        note = (
+        note = Both(
             f"Automatycznie powiększono wlew do Ø{eff_pour:.1f} mm "
-            f"i odpowietrzenia do Ø{eff_vent:.1f} mm dla lepkości materiału."
+            f"i odpowietrzenia do Ø{eff_vent:.1f} mm dla lepkości materiału.",
+            f"The pouring hole was widened automatically to Ø{eff_pour:.1f} mm "
+            f"and the vents to Ø{eff_vent:.1f} mm, because the material is viscous.",
         )
         return (round(eff_pour, 1), round(eff_vent, 1), True, note)
     return (round(eff_pour, 1), round(eff_vent, 1), flow_ok, None)
@@ -1098,91 +1124,122 @@ def compute_formwork_engineering_report(
     thermal_ok = fill.exotherm_c <= shell_hdt_c + 5.0
     wall_pressure_ok = float(effective_wall_mm) >= rec_wall_mm * 0.88
 
+    fill_en, reinf_en = english_name(fill.name), english_name(reinf.name)
     warnings_list: List[str] = list(extra_warnings or [])
     if port_adjustment_note:
         warnings_list.append(port_adjustment_note)
     if not comp["compatibility_ok"]:
         warnings_list.append(comp["compatibility_note"])
     if not thermal_ok:
-        warnings_list.append(
+        warnings_list.append(Both(
             f"Ryzyko deformacji termicznej: egzotermia {fill.name} (~{fill.exotherm_c:.0f}°C) "
             f"przekracza HDT materiału powłoki {shell_mat.name} (~{shell_hdt_c:.0f}°C). "
-            f"Zalecany PETG/ASA/PA-CF lub zalewanie warstwami."
-        )
+            f"Zalecany PETG/ASA/PA-CF lub zalewanie warstwami.",
+            f"Risk of warping from heat: the exotherm of {fill_en} (~{fill.exotherm_c:.0f}°C) "
+            f"is above the HDT of the shell material {english_name(shell_mat.name)} (~{shell_hdt_c:.0f}°C). "
+            f"PETG/ASA/PA-CF or pouring in layers is advised.",
+        ))
     if not wall_pressure_ok:
-        warnings_list.append(
+        warnings_list.append(Both(
             f"Zbyt cienka ścianka szalunku ({effective_wall_mm:.1f} mm < zalecane {rec_wall_mm:.1f} mm) "
-            f"dla ciśnienia {peak_kpa:.1f} kPa. Włącz żebra spinające lub zwiększ grubość ścianki."
-        )
+            f"dla ciśnienia {peak_kpa:.1f} kPa. Włącz żebra spinające lub zwiększ grubość ścianki.",
+            f"The wall of the mould is too thin ({effective_wall_mm:.1f} mm < advised {rec_wall_mm:.1f} mm) "
+            f"for a pressure of {peak_kpa:.1f} kPa. Turn on the ties inside or make the wall thicker.",
+        ))
     if not flowability_ok:
-        warnings_list.append(
+        warnings_list.append(Both(
             f"Otwór zalewowy Ø{eff_pour_port_mm:.1f} mm może być zbyt wąski dla {fill.name} "
-            f"(zalecane ≥ Ø{comp['recommended_pour_mm']:.1f} mm)."
-        )
+            f"(zalecane ≥ Ø{comp['recommended_pour_mm']:.1f} mm).",
+            f"The pouring hole of Ø{eff_pour_port_mm:.1f} mm may be too narrow for {fill_en} "
+            f"(advised ≥ Ø{comp['recommended_pour_mm']:.1f} mm).",
+        ))
     if min_cavity_span_mm is not None and min_cavity_span_mm < float(comp["min_channel_mm"]):
-        warnings_list.append(
+        warnings_list.append(Both(
             f"Wąskie kanały wewnętrzne ({min_cavity_span_mm:.1f} mm < {comp['min_channel_mm']:.1f} mm) "
-            "mogą utrudnić odpowietrzenie."
-        )
+            "mogą utrudnić odpowietrzenie.",
+            f"Narrow channels inside ({min_cavity_span_mm:.1f} mm < {comp['min_channel_mm']:.1f} mm) "
+            "may trap air.",
+        ))
 
     steps: List[str] = []
     if fw.mode == "removable_mold":
-        steps.append("1. Wydrukuj połówki formy A i B (PETG/ASA, 4–5 obrysów), wyszlifuj i nałóż rozdzielacz (wosk/PVA).")
-        steps.append("2. Złóż połówki na kołki pozycjonujące i ściśnij ściskami stolarskimi lub śrubami.")
+        steps.append(Both("1. Wydrukuj połówki formy A i B (PETG/ASA, 4–5 obrysów), wyszlifuj i nałóż rozdzielacz (wosk/PVA).",
+                          "1. Print the mould halves A and B (PETG/ASA, 4–5 perimeters), sand them and apply a release agent (wax/PVA)."))
+        steps.append(Both("2. Złóż połówki na kołki pozycjonujące i ściśnij ściskami stolarskimi lub śrubami.",
+                          "2. Put the halves together on the locating pins and press them with carpenter’s clamps or screws."))
     elif fw.mode == "modular_mold":
-        steps.append("1. Wydrukuj sektory formy, wkładki rdzeniowe oraz obejmę klinową (keystone collar) z paczki modular_mold_bundle.zip.")
-        steps.append("2. Złóż elementy wg kolejności assembly_order z demolding_sequence.json i zaciśnij obejmę samoklinującą.")
+        steps.append(Both("1. Wydrukuj sektory formy, wkładki rdzeniowe oraz obejmę klinową (keystone collar) z paczki modular_mold_bundle.zip.",
+                          "1. Print the mould sectors, the core plugs and the wedge collar (keystone collar) from the package modular_mold_bundle.zip."))
+        steps.append(Both("2. Złóż elementy wg kolejności assembly_order z demolding_sequence.json i zaciśnij obejmę samoklinującą.",
+                          "2. Put the pieces together in the order assembly_order from demolding_sequence.json and tighten the self-locking collar."))
     elif fw.mode == "peel_away":
-        steps.append("1. Wydrukuj jednorazowy szalunek z nacięciem V-groove (zalecany PETG/HIPS/PVB, uszczelnij łączenia taśmą).")
-        steps.append("2. Wnętrze warto natrzeć cienką warstwą rozdzielacza woskowego przed zalaniem.")
+        steps.append(Both("1. Wydrukuj jednorazowy szalunek z nacięciem V-groove (zalecany PETG/HIPS/PVB, uszczelnij łączenia taśmą).",
+                          "1. Print the single-use mould with the V-groove (PETG/HIPS/PVB advised; seal the joints with tape)."))
+        steps.append(Both("2. Wnętrze warto natrzeć cienką warstwą rozdzielacza woskowego przed zalaniem.",
+                          "2. It is worth rubbing the inside with a thin layer of wax release agent before pouring."))
     else:
-        steps.append("1. Wydrukuj skorupę szalunku traconego (100% szczelności obrysów, min. 3–4 perimeters).")
+        steps.append(Both("1. Wydrukuj skorupę szalunku traconego (100% szczelności obrysów, min. 3–4 perimeters).",
+                          "1. Print the shell of the stay-in-place mould (perimeters 100% tight, at least 3–4 of them)."))
 
     if rebar_channels_count > 0:
         rod_label = reinf.name if reinf.kind == "continuous_rod" else "pręty zbrojeniowe (CFRP / GFRP / stalowe)"
-        steps.append(
-            f"2. Wsuń zbrojenie ciągłe ({rod_label}, Ø{fw.rebar_diameter_mm:.1f} mm) w {rebar_channels_count} kanał(y) przed zalewaniem."
-        )
+        rod_label_en = reinf_en if reinf.kind == "continuous_rod" else "reinforcing rods (CFRP / GFRP / steel)"
+        steps.append(Both(
+            f"2. Wsuń zbrojenie ciągłe ({rod_label}, Ø{fw.rebar_diameter_mm:.1f} mm) w {rebar_channels_count} kanał(y) przed zalewaniem.",
+            f"2. Slide the continuous reinforcement ({rod_label_en}, Ø{fw.rebar_diameter_mm:.1f} mm) into {rebar_channels_count} channel(s) before pouring.",
+        ))
 
     reinf_dosage_str = (
         f" + {reinf_mass_g:.1f} g ({comp['effective_vol_pct']:.1f}% obj.) {reinf.name}"
         if reinf_mass_g > 0.05
         else ""
     )
-    steps.append(
+    reinf_dosage_en = f" + {reinf_mass_g:.1f} g ({comp['effective_vol_pct']:.1f}% by vol.) {reinf_en}" if reinf_mass_g > 0.05 else ""
+    steps.append(Both(
         f"3. Przygotuj wsad: {matrix_mass_g:.1f} g {fill.name}{reinf_dosage_str} "
-        f"(objętość komory: {cavity_vol_cm3:.1f} ml). {fill.mix_note}"
-    )
+        f"(objętość komory: {cavity_vol_cm3:.1f} ml). {fill.mix_note}",
+        f"3. Prepare the mix: {matrix_mass_g:.1f} g {fill_en}{reinf_dosage_en} "
+        f"(volume of the cavity: {cavity_vol_cm3:.1f} ml). {fill.mix_note_en}",
+    ))
     if fill.family == "concrete":
-        steps.append(
-            f"4. Wlewaj powoli przez lej Ø{eff_pour_port_mm:.0f} mm przy delikatnym wibrowaniu aż do pojawienia się zaprawy w {vents_count} odpowietrznikach."
-        )
+        steps.append(Both(
+            f"4. Wlewaj powoli przez lej Ø{eff_pour_port_mm:.0f} mm przy delikatnym wibrowaniu aż do pojawienia się zaprawy w {vents_count} odpowietrznikach.",
+            f"4. Pour slowly through the Ø{eff_pour_port_mm:.0f} mm funnel with gentle vibration until the mix shows in the {vents_count} vents.",
+        ))
     elif fill.family == "foam":
-        steps.append(
-            f"4. Wstrzyknij szybko wymieszaną pianę PU przez port Ø{eff_pour_port_mm:.0f} mm — nadmiar wypłynie odpowietrznikami (Ø{eff_vent_hole_mm:.1f} mm)."
-        )
+        steps.append(Both(
+            f"4. Wstrzyknij szybko wymieszaną pianę PU przez port Ø{eff_pour_port_mm:.0f} mm — nadmiar wypłynie odpowietrznikami (Ø{eff_vent_hole_mm:.1f} mm).",
+            f"4. Inject the quickly mixed PU foam through the Ø{eff_pour_port_mm:.0f} mm port; what is too much comes out of the vents (Ø{eff_vent_hole_mm:.1f} mm).",
+        ))
     else:
-        steps.append(
-            f"4. Zalewaj powoli cienkim strumieniem przez lej Ø{eff_pour_port_mm:.0f} mm, obserwując wypływ powietrza przez {vents_count} odpowietrzniki."
-        )
+        steps.append(Both(
+            f"4. Zalewaj powoli cienkim strumieniem przez lej Ø{eff_pour_port_mm:.0f} mm, obserwując wypływ powietrza przez {vents_count} odpowietrzniki.",
+            f"4. Pour slowly in a thin stream through the Ø{eff_pour_port_mm:.0f} mm funnel and watch the air leave through the {vents_count} vents.",
+        ))
 
     if fw.mode == "removable_mold":
-        steps.append(f"5. Po utwardzeniu ({fill.cure_hours:.0f} h) rozłóż połówki formy i usuń nadlewki wlewowe.")
+        steps.append(Both(f"5. Po utwardzeniu ({fill.cure_hours:.0f} h) rozłóż połówki formy i usuń nadlewki wlewowe.",
+                          f"5. When it has cured ({fill.cure_hours:.0f} h), take the mould halves apart and cut off the sprues."))
     elif fw.mode == "modular_mold":
-        steps.append(f"5. Po utwardzeniu ({fill.cure_hours:.0f} h) zdejmij najpierw obejmę klinową i rozformuj sektory wg kroków demolding_sequence.json.")
+        steps.append(Both(f"5. Po utwardzeniu ({fill.cure_hours:.0f} h) zdejmij najpierw obejmę klinową i rozformuj sektory wg kroków demolding_sequence.json.",
+                          f"5. When it has cured ({fill.cure_hours:.0f} h), take off the wedge collar first, then the sectors in the steps of demolding_sequence.json."))
     elif fw.mode == "peel_away":
-        steps.append(f"5. Po pełnym związaniu ({fill.cure_hours:.0f} h) rozłam skorupę wzdłuż bruzdy V-groove.")
+        steps.append(Both(f"5. Po pełnym związaniu ({fill.cure_hours:.0f} h) rozłam skorupę wzdłuż bruzdy V-groove.",
+                          f"5. When it has set fully ({fill.cure_hours:.0f} h), break the shell along the V-groove."))
     else:
-        steps.append(f"5. Pozostaw do pełnego utwardzenia ({fill.cure_hours:.0f} h) — skorupa tworzy zintegrowaną warstwę ochronną.")
+        steps.append(Both(f"5. Pozostaw do pełnego utwardzenia ({fill.cure_hours:.0f} h) — skorupa tworzy zintegrowaną warstwę ochronną.",
+                          f"5. Leave it to cure fully ({fill.cure_hours:.0f} h); the shell stays as a protective layer."))
 
     report: Dict[str, Any] = {
         "enabled": True,
         "mode": fw.mode,
         "fill_id": fill.id,
         "fill_name": fill.name,
+        "fill_name_en": fill_en,
         "fill_family": fill.family,
         "reinforcement_id": reinf.id,
         "reinforcement_name": reinf.name,
+        "reinforcement_name_en": reinf_en,
         "reinforcement_pct": comp["effective_vol_pct"],
         "composite": comp,
         "shell_material_name": shell_mat.name,
@@ -1217,6 +1274,8 @@ def compute_formwork_engineering_report(
         "mold_zip_available": bool(mold_zip_available),
         "warnings": warnings_list,
         "casting_steps": steps,
+        "warnings_said": pairs(warnings_list),
+        "casting_steps_said": pairs(steps),
     }
     if undercut_report is not None:
         report["undercut_report"] = undercut_report

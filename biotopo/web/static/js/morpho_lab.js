@@ -390,6 +390,8 @@ export function createMorphoLabController(ctx = {}) {
     }
   }
 
+  const byIdStats = () => document.getElementById('lblWolffStats');
+  let statsText = '';
   async function toggleWolffLines(forceState) {
     const next = typeof forceState === 'boolean' ? forceState : !wolffVisible;
     wolffVisible = next;
@@ -398,12 +400,14 @@ export function createMorphoLabController(ctx = {}) {
     const group = ensureWolffGroup();
     if (!next) {
       if (group) group.visible = false;
+      if (byIdStats()) { statsText = byIdStats().textContent; byIdStats().textContent = ''; }      // no numbers about lines that are not shown
       return false;
     }
 
     const curVer = getCurrentState()?.state_version ?? null;
     if (group && group.children.length > 0 && curVer !== null && curVer === wolffStateVersion) {
       group.visible = true;
+      if (byIdStats()) byIdStats().textContent = byIdStats().textContent || statsText;
       return true;
     }
 
@@ -1494,7 +1498,7 @@ export function createMorphoLabController(ctx = {}) {
           nominal_wall_mm: readNum('inpCalNominalWallMm', defaultNomWall),
           measured_span_mm: readNum('inpCalMeasuredSpanMm', 60.0),
           nominal_span_mm: readNum('inpCalNominalSpanMm', 60.0),
-          best_seam_clearance_mm: readNum('inpCalSeamFitMm', 0.2),
+          ...(Number.isFinite(readNum('inpCalSeamFitMm', NaN)) ? { best_seam_clearance_mm: readNum('inpCalSeamFitMm', NaN) } : {}),      // left empty: not measured
           max_clean_overhang_deg: readNum('inpCalOverhangMaxDeg', 50),
           measured_strength_factor: readNum('inpCalStrengthFactor', 1.0),
         };
@@ -1517,13 +1521,14 @@ export function createMorphoLabController(ctx = {}) {
       const cal = data?.calibration || data?.reality_calibration || data || {};
       const wallOff = cal.calibrated_wall_offset_mm ?? 0;
       const seamClr = cal.calibrated_seam_clearance_mm ?? payload.best_seam_clearance_mm;
+      const seamEn = seamClr == null ? 'gap not measured' : `seam ${seamClr} mm`, seamPl = seamClr == null ? 'luzu nie mierzono' : `luz ${seamClr} mm`;
       const shrinkPct = cal.xy_shrinkage_comp_pct ?? 0;
 
       const lbl = document.getElementById('lblRealityCalStatus') || document.getElementById('realityCalSummary');
       if (lbl) {
         lbl.textContent = en
-          ? `Wall offset: ${wallOff} mm • Seam clearance: ${seamClr} mm • XY comp: ${shrinkPct}%`
-          : `Korekta ścianki: ${wallOff} mm • Luz łączeń: ${seamClr} mm • Skurcz XY: ${shrinkPct}%`;
+          ? `Wall offset: ${wallOff} mm • ${seamEn} • XY comp: ${shrinkPct}%`
+          : `Korekta ścianki: ${wallOff} mm • ${seamPl} • Skurcz XY: ${shrinkPct}%`;
       }
 
       if (data?.spec && typeof ctx.applyStateToUI === 'function') {
@@ -1532,8 +1537,8 @@ export function createMorphoLabController(ctx = {}) {
 
       notify(
         en
-          ? `✅ Reality Bridge calibrated (${profileId}): wall ${wallOff} mm, seam ${seamClr} mm`
-          : `✅ Skalibrowano Reality Bridge (${profileId}): ścianka ${wallOff} mm, luz ${seamClr} mm`,
+          ? `✅ Reality Bridge calibrated (${profileId}): wall ${wallOff} mm, ${seamEn}`
+          : `✅ Skalibrowano Reality Bridge (${profileId}): ścianka ${wallOff} mm, ${seamPl}`,
         'ok'
       );
       return data;

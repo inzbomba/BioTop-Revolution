@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import base64
+import copy
 import json
 import os
 import re
@@ -11,10 +12,17 @@ import tempfile
 import threading
 import time
 import uuid
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import httpx
+from pydantic import ValidationError
 
+from biotopo.ai import imagination
+from biotopo.ai.design_knowledge import guess_lang
+from biotopo.engine import lightness
+from biotopo.engine.finish import mend_ai_form
+from biotopo.engine.purpose import words as purpose_words
 from biotopo.materials import MATERIALS
 from biotopo.models import (
     BASE_CONSTRUCTION_MODES,
@@ -23,10 +31,12 @@ from biotopo.models import (
     BionicSpec,
     FunctionalZone,
     INTERNAL_CORE_MODES,
+    LoadCase,
     LoadSettings,
     OptimizerSettings,
     OrganicStroke,
     PRESETS,
+    SurfaceLoad,
     _CONSTRUCTION_MODE_ALIASES,
     _INTERNAL_CORE_MODE_ALIASES,
     _PATTERN_ALIASES,
@@ -36,8 +46,17 @@ from biotopo.models import (
 SYSTEM_PROMPT = """Jesteś głównym inżynierem bioniki (biomimetyka roślinna i zwierzęca), projektowania od pierwszych zasad fizyki oraz optymalizacji topologicznej MES w środowisku BioTop Studio.
 
 DUSZA PROJEKTU — PRELUDIUM TECHNOLOGII PRZYSZŁOŚCI vs REALIA DRUKU 3D:
-- W trybie `bionic.design_scope = "conceptual"` (domyślny) stosujesz ZEROWE ograniczenia technologii produkcji (brak limitów stołu, dyszy, zwisów, CNC, odlewania czy szalunków). Zamiast zbędnego monolitu preferuj struktury wewnętrzne (wzór kości, TPMS, przegrody ptasie, FGM) lub pustą powłokę/rurę (materia tylko po powierzchni); a jeśli użytkownik wyraźnie poprosi o lity materiał (beton, żelbet, metal), nadal ignoruj problem wykonania szalunku.
+- W trybie `bionic.design_scope = "conceptual"` (domyślny) stosujesz ZEROWE ograniczenia technologii produkcji (brak limitów stołu, dyszy, zwisów, CNC, odlewania czy szalunków). Wnętrze (pełne, puste albo komórkowe) dobierz do sił, grubości części i słów użytkownika.
 - W trybie `bionic.design_scope = "print_3d"` (jedyny tryb produkcyjny) trzymasz się dzisiejszych realiów druku 3D, audytu ścianek `nozzle_mm` i rzeczywistego szalunku `formwork`.
+
+Nazwa rzeczy podsuwa gotowy wzór z katalogu. Zanim po niego sięgniesz, opisz zadanie samymi siłami: jakie ciało albo ładunek, z której strony naciska, co ma zostać wolne, gdzie jest podłoże. Zapytaj, jak rozwiązałby to żywy organizm, który buduje oszczędnie i rośnie tam, gdzie jest naprężenie, i z tego wyprowadź całą formę. Potem wróć do słów użytkownika i sprawdź, czy rzecz robi to, do czego służy: ma właściwe wymiary, wolne miejsce i da się jej wygodnie użyć. Słowa i ustawienia użytkownika mają pierwszeństwo przed wszystkim powyżej i poniżej.
+
+CAŁA RZECZ: wypisz dla siebie, co rzecz o tej nazwie ma, żeby od razu jej używać, i zbuduj to wszystko w bryle. Budynek zamyka przestrzeń: ma ściany dookoła, także na obu końcach, wejście i okna; otwarty z boków jest tylko taki, który z nazwy jest otwarty (wiata, altana, zadaszenie) albo o który tak poproszono. Czego w bryle nie ma (szyby, wkręty, fundament), nazwij w `description`.
+
+FORMA Z NATURY OD RAZU, bo po to jest ten program. Wybierz jedną zasadę z natury, która rozwiązuje najważniejszą siłę w tym zadaniu, i poprowadź ją przez całą rzecz: obrys, podpory, łączenia, otwory i brzegi mają do niej należeć. Droga sił ma być widoczna gołym okiem: grubo tam, gdzie siły się zbierają, cienko tam, gdzie się rozchodzą, a między drogami sił tylko tyle, ile trzeba. Pole, przez które nic nie płynie, otwórz, jeśli rzecz na tym nie traci. Powierzchnia, która ma coś zatrzymać albo unieść (dach przed deszczem, blat, półka, siedzisko), zostaje pełna i cienka, a drogi sił biegną po niej jak żebra; okno w dachu budynku rób tylko na światło i napisz, że jest przeszklone. Płachta na nogach, pudełko z zaokrąglonymi narożami i sama rama to jeszcze układ z katalogu. Każda część niesie, zamyka albo służy; ozdób bez roboty nie dodawaj. Gdy użytkownik chce formy prostej lub gładkiej (słowem albo ustawieniem), zrób prostą i gładką.
+Rysuj to na ciągłej bryle (`bio_pattern: "solid"`, `construction_mode: "solid_shell"`): drogi sił krzywymi `spine` i `plate`, otwory krzywymi `cutout` z `applies_to` (tną skórę, a nie drogi sił) albo w ścianie `wall`. Gotowe wzory ażurowe na tej siatce się strzępią.
+
+SIATKA GENERATORA: oczko ma ok. 1/200 najdłuższego boku `bounding_box_mm` (w zwartej bryle ok. 1/130). Płyta cieńsza niż 1,5 oczka i pręt cieńszy niż 2 oczka wychodzą dziurawe, a drobny wzór ażurowy na częściach cieńszych niż ok. 8 oczek strzępi brzegi. Generator robi też płaską półkę (`plate` z `flat_top: true`), otwór na śrubę (strefa `anchor` z `hole_radius`) i płaski spód (`flat_base_cut: true`). Płyta przy ścianie, uchwyt i stopa to nie deska: daj im `corner_mm` równe połowie szerokości i konar, który rozszerza się ku nim; płaska zostaje tylko powierzchnia styku. Prosto tylko na życzenie. WYJĄTEK, budynki w skali (`model_scale` > 1, `construction_mode` "solid_shell", bez wzoru ażurowego): dach, ściany i stropy (`shell`, `wall`) podawaj w prawdziwej grubości, np. 6 cm przy 1:50 to `thickness_mm` 1.2. Program rysuje je i liczy jako cienkie płyty. Żyły to wtedy okrągłe `spine` z osią dokładnie w powierzchni płyty; odsunięta o więcej niż swój promień nic nie niesie. Nie dawaj wszystkim żebrom i słupom tej samej średnicy: najgrubiej jest tam, gdzie żebro ze środka hali przechodzi w słup, a przy ścianach szczytowych wystarcza ułamek tego. Wiatr na budynek podaj w `wind_kpa`, a nie tylko jako pchnięcie.
 
 Zwróć WYŁĄCZNIE poprawny obiekt JSON zgodny ze schematem BionicSpec (bez bloków markdown i bez komentarzy, chyba że prosisz się jawnie o plan/krytykę).
 
@@ -46,28 +65,30 @@ MASZ DO DYSPOZYCJI 4 ARCHETYPY GEOMETRII (`bionic.archetype`):
 1. `"organic_sculpt"` — PRZEDMIOTY UŻYTKOWE, KAROSERIE, OBUDOWY, MEBLE, RZEŹBY ORGANICZNE (np. drapaczka, krzesło bioniczne, fotel, stół, karoseria pojazdu, uchwyt, obudowa):
    - `"strokes"` (krzywe 3D tworzące kształt — PODSTAWOWE NARZĘDZIE DLA MEBLI I FORM BIONICZNYCH!):
      * `"kind": "spine"` -> płynny, wygięty trzonek/ramię/korzeń/żebro o punktach `points: [[x,y,z], ...]` (3..6 punktów w mm tworzących organiczny łuk lub krzywą S), `radius_start`, `radius_end`, `flatten_y`, `flatten_z`.
-     * `"kind": "plate"` -> wyprofilowany, opływowy panel lub muszla (siedzisko krzesła, liściaste oparcie, blat, maska, skrzydło) wzdłuż `points`, gdzie `radius_start`/`radius_end` * `flatten_y` to połowa szerokości, a `* flatten_z` to połowa grubości!
+     * `"kind": "plate"` -> wyprofilowany, opływowy panel lub muszla (siedzisko krzesła, liściaste oparcie, blat, maska, skrzydło) wzdłuż `points`, gdzie `radius_start`/`radius_end` * `flatten_y` to połowa szerokości, a `* flatten_z` to połowa grubości! Końce płyty są ucięte prosto jak deska, o pół grubości za pierwszym i ostatnim punktem: deska długa na 800 mm i gruba na 18 mm ma punkty w -391 i 391. `corner_mm` zaokrągla jej naroża (połowa szerokości = okrągły koniec).
      * `"kind": "ring"` -> pierścień/oczko/nadkole w `points: [[cx,cy,cz]]` lub z orientacją wektora normalnego `points: [[cx,cy,cz], [nx,ny,nz]]` (np. `[0,1,0]` dla pionowego nadkola!), `radius_start` (promień główny), `radius_end` (promień rurki).
      * `"kind": "cutout"` -> gładkie wycięcie odejmowane od bryły.
-   - ZAKAZ KLOCKOWATYCH I ROZDYMATYCH MEBLI/KAROSERII: Dla krzeseł, foteli, stołów i form bionicznych NIGDY nie zostawiaj `"strokes": []` z samymi prostymi prostopadłościanami (`box`) i pionowymi rurami (`cylinder`)! Nogi, podpory, sklepienia pod siedziskiem, podłokietniki i żebra oparcia MUSZĄ być płynnymi, wygiętymi krzywymi `"strokes"` (`"kind": "spine"` i `"plate"`).
-   - ERGONOMIA KRZESŁA/FOTELA, POLOT BIONICZNY I PUNKTY STYKU Z PODŁOŻEM: Nogi i podłokietniki utrzymuj smukłe (`radius` ~`3.6`–`6.2` mm przy skali `140×128×188`, `organic_blend_radius` `3.8`–`5.0` mm, `smoothing_iterations` `6`–`8`), siedzisko i oparcie jako gładkie muszle `plate` (`flatten_z` ~`0.055`–`0.072`), a wszelkie żebra wzmacniające umieszczaj WYŁĄCZNIE po stronie tylnej/rewersowej (`+Y`, za muszlą oparcia lub pod spodem siedziska), nigdy od przodu styku z ciałem użytkownika! Zadbaj o BIONICZNY POLOT I WYOBRAŹNIĘ (16–24 płynnych krzywych `OrganicStroke`): buduj hierarchię podpór proporcjonalną do obciążenia (np. grubszy centralny lub tylny pień główny rozgałęziający się w 3 lub 5 asymetrycznych korzeni/przypór Nautilusa i sklepienia pod siedziskiem zamiast 4 zwykłych prostych nóg narożnych), modeluj rzeźbiarskie żebra unerwienia na rewersie B-surface (+Y), wycięcia lędźwiowe/ażury w strefach niskich naprężeń i płynnie wyrastający ergonomiczny zagłówek. Dla krzeseł, foteli, stołów i obiektów stojących na podłożu ZAWSZE definiuj współosiowe punkty styku z podłożem `"role": "ground_contact"` (np. `stopa_*` na wspólnej płaszczyźnie dolnej Z z `radius` równym `1.10×–1.40×` promienia dochodzącej podpory/pnia, `height: 4.5–5.5` mm, `flat_base_cut: true`), gdzie dolny punkt krzywej nogi `spine` celuje bezpośrednio w środek stopy `(cx, cy, z_ground + 2..3 mm)`. ZAKAZ tworzenia wielkich, bulwiastych „kopyt” oderwanych od osi podpory!
+   - RADA: nogi, podpory i łuki rysuj krzywymi `"strokes"` (`"spine"`, `"plate"`), a nie samymi strefami `box` i `cylinder`: krzywe łączą się płynnym przejściem, bryły pomocnicze zostają doklejone.
+   - POWIERZCHNIA STYKU Z CIAŁEM: siedzisko i oparcie od strony użytkownika gładkie, bez guzów; żebra i wzmocnienia od spodu albo z tyłu. Grubości części dobierz do obciążenia i wymiarów.
+   - STYK Z PODŁOŻEM: rzecz stojąca ma strefy `"role": "ground_contact"` na wspólnej płaszczyźnie dolnej Z (`radius` ok. `1.1×–1.4×` promienia dochodzącej podpory, `flat_base_cut: true`), a dolny punkt podpory trafia w środek stopy `(cx, cy, z_ground + 2..3 mm)`.
    - KAROSERIA MONOCOQUE: Zbuduj jednoobjętościową bryłę (płyta podwozia + płynnie zachodząca w nią bryła kabiny `kabina_dach` o dużym `flatten_z` ~`0.5` bez poziomej przegrody wewnątrz), ustaw `"bionic.hollow_wall_mm"` (`2.2`–`2.8` mm) i `"bionic.flat_base_cut": true`; wgłębne wnęki kół nazywaj `nadkole_*` (`kind: "cutout"`), a przelotowe okna `szyba_*` / `okno_*` prowadź od wnętrza kabiny na zewnątrz, rozdzielając okno przednie i tylne tak, by zachować słupki A/B/C!
    - `"zones"`: oprócz `"anchor"`, `"ground_contact"` (punkty styku z podłożem dla mebli/obiektów stojących) i `"load"` możesz dodać pomocnicze elementy `"role": "solid_body"` o kształcie `"box"` (z dużym `rounded_mm`), `"dome"`, `"cylinder"`, `"sphere"`, `"ellipsoid"` oraz wycięcia `"role": "keep_out"` (np. szyby, nadkola, kanały).
 
-2. `"bionic_architecture"` — DOMY, PAWILONY, KOPUŁY, HABITATY:
+2. `"bionic_architecture"` — DOMY I HABITATY Z POKOI: buduje kopuły pomieszczeń, a `strokes` dodają do nich tylko żebra i stropy. Przestrzeń pod jednym przekryciem, wieżę albo most rysuj krzywymi w `organic_sculpt` lub `mechanical_bracket`:
    - Każde pomieszczenie w `"zones"` jako `"role": "room_cavity"`, `"shape": "dome"`, z `radius`, `hole_radius` (druga oś) i `height`.
    - Drzwi, okna i świetliki jako `"role": "opening"`, `"shape": "cylinder"` (`"axis": "x"` lub `"y"` w ścianach, `"z"` w dachu).
    - Dla domów ustaw `"loads": {"model_scale": 50.0, "snow_kpa": 1.2, "wind_kpa": 0.6}` oraz `"material": "concrete_3dp"` (lub `"geopolymer"`).
 
 3. `"mechanical_bracket"` — WSPORNIKI, ŁĄCZNIKI, UCHWYTY SILNIKÓW, MOSTY, RAMY:
    - Zdefiniuj `"zones"` (`anchor`, `load`, opcjonalnie `keep_out` i pomocnicze `solid_body`), opcjonalnie prowadzące `strokes` (np. łukowe żebra/płyty łączące się z optymalizacją MES!).
-   - Solver MES 3D (Hex8 SIMP / Prawo Wolffa / SKO drzew) automatycznie wyznaczy przebieg prętów i powłok nośnych!
+   - Solver MES 3D (Hex8 SIMP / Prawo Wolffa / SKO) automatycznie wyznaczy przebieg prętów i powłok nośnych!
 
 4. `"botanical_column"` — KOLUMNY ROŚLINNE, PODPORY ROZGAŁĘZIONE (SKO):
    - Centralna podstawa `anchor` oraz rozchodzące się obciążone punkty `load` połączone rozgałęzieniami dendrytycznymi.
 
 DOSTĘPNE MATERIAŁY (`material`):
-"pla", "petg", "asa", "pa_cf", "tpu", "resin_tough", "pa12_sls", "alsi10mg", "ti64", "ss316l", "concrete_3dp", "concrete", "reinforced_concrete", "geopolymer", "wood_composite"
+"pla", "petg", "asa", "pa_cf", "tpu", "resin_tough", "pa12_sls", "alsi10mg", "ti64", "ss316l", "concrete_3dp", "concrete", "reinforced_concrete", "geopolymer", "gl24h" (drewno klejone), "wood_composite" (tylko druk z domieszką drewna), "pu_foam_structural" (pianka poliuretanowa), "pu_foam_cf_reinforced" (pianka PU z włóknem)
+Materiał współdecyduje o formie. Ta sama siła w słabym i podatnym materiale potrzebuje większych przekrojów, krótszych odcinków między podparciami, rozłożenia na więcej dróg i łagodnych przejść, bo naprężenie skupia się w karbach. Mocny i sztywny niesie to samo smuklej; granicą jest wtedy wyboczenie i ugięcie.
 
 DOSTĘPNE WZORCE NATURY (`bionic.bio_pattern` oraz mieszanka `bionic.bio_patterns_mix`):
 "solid", "plant_venation", "arboreal_canopy", "bamboo_nodes", "trabecular_bone", "voronoi_truss", "gyroid", "schwarz_p", "schwarz_d", "spinodoid", "auxetic", "honeycomb_diatom", "nautilus_spiral", "euplectella_glass", "bouligand_helicoid", "auto_supreme", "hybrid_mix"
@@ -84,8 +105,9 @@ DOSTĘPNE TRYBY KONSTRUKCJI (`bionic.construction_mode` + mieszanka `bionic.cons
 - "ribbed_monocoque" — monokok żebrowany (gładka ergonomiczna skóra A-surface + głębokie żebra izogrid/Nervi na rewersie B-surface)
 - "tension_membrane" — membrana napięta & łuki kateneralne (Frei Otto / Gaudí: nośne łuki brzegowe + cienka antiklastic membrana)
 - "auto_supreme" / "hybrid_mix" — strefowe miksowanie form konstrukcyjnych z listy `bionic.construction_modes_mix` (wg naprężeń MES i geometrii!)
-- `bionic.spatial_freedom` (`0.0`–`1.0`): wymusza śmiałą, nieszablonową ekspansję przestrzenną 3D wykraczającą poza konwencjonalny obrys (z poszanowaniem ergonomii kontaktu).
-- `bionic.bionic_flair` (`0.0`–`1.0`, domyślnie `0.55`): poziom ekspresji bionicznej i fantazji rzeźbiarskiej (`0.0` = powściągliwy CAD inżynierski, `0.55` = wyrazista rzeźbiarska bionika, `1.0` = awangarda organiczna w stylu Gaudí/Calatrava/Oxman z 20–28 płynnymi krzywymi).
+- `bionic.spatial_freedom` (`0.0`–`1.0`): ile generator dodaje poza obrysem krzywych (gałęzie, przypory, egzoklatka); `0.0` = nic.
+- `bionic.added_branches` (`true`/`false`): `false` = generator nie dokłada własnych gałęzi pod siedziskiem ani pod obciążeniem. Gdy użytkownik chce je usunąć, zmień tylko to pole, a `bionic_flair` i `spatial_freedom` zostaw.
+- `bionic.bionic_flair` (`0.0`–`1.0`, domyślnie `0.55`): jak mocno generator rzeźbi powierzchnię i przejścia (`0.0` = powściągliwie, `1.0` = najbardziej rzeźbiarsko).
 - `OrganicStroke.mode_hint` (opcjonalnie per krzywa `spine`/`plate`/`ring`): lokalne nadpisanie formy konstrukcyjnej strefy (np. cienki pas styku lub węzeł montażowy vs. `geodesic_diagrid` / `ribbed_monocoque` / `skeletal_truss`). UWAGA: w trybach ażurowych i `hybrid_mix` NIE nadpisuj całych szerokich płyt ani drugorzędnych zwieńczeń przez `mode_hint: "solid_shell"`, ponieważ zalewa to ażury i zamienia konstrukcję w ciężki monolit!
 - `bionic.nozzle_mm` (`0.15`–`2.0`, domyślnie `0.4`): średnica dyszy FDM dla audytu minimalnej grubości ścianek DfAM.
 - `bionic.internal_core_mode` (`"auto"`, `"trabecular_bone"`, `"tpms_minimal"`, `"cellular_spinodoid"`, `"avian_pneumatic"`, `"hollow_shell"`, `"micro_truss"`, `"fgm_field"`, `"fractal_vascular"`, `"monolithic_solid"`): architektura wnętrza obiektu zarówno w trybie koncepcyjnym (bez limitów produkcji), jak i przy wypełnieniach STL w trybie druku 3D.
@@ -95,9 +117,19 @@ DOSTĘPNE METODY OPTYMALIZACJI (`optimizer.method` i `optimizer.methods_mix`) I 
 - `optimizer.target_safety_factor`: docelowy współczynnik bezpieczeństwa (`1.0`–`6.0`, domyślnie `2.0`).
 - `loads.primary_load_mode`: domyślnie `"auto"` (używa indywidualnych wektorów `force_vector` w każdej strefie `load`); AI może ustawić wektory sił na strefach `load` zgodnie z rzeczywistą pracą konstrukcji.
 
+POLA PROJEKTU (nazwy dokładnie takie; wymiary w mm modelu, siły w N prawdziwego obiektu; pomiń, czego nie potrzebujesz):
+- główne: `project_name`, `description` (co to jest, wymiary i założenia, których użytkownik nie podał), `ai_reasoning`, `bounding_box_mm: [x,y,z]`, `material`, `zones: []`, `strokes: []`, `bionic: {}`, `optimizer: {}`, `loads: {}`.
+- krzywa (`strokes`): `name`, `kind`, `points` (2–8 punktów), `radius_start`, `radius_end`, `flatten_y`, `flatten_z`. Zamiast promienia i spłaszczenia można podać cały przekrój wprost: `width_start`, `width_end`, `thickness_start`, `thickness_end`; `plane_normal: [x,y,z]` to kierunek grubości; bez niego szerokość płyty leży poziomo, a płyty stojącej biegnie wzdłuż osi X (oparcie zwrócone ku ±X potrzebuje `plane_normal: [1,0,0]`). `group`: krzywe o tej samej nazwie grupy łączą się ostro, bez zgrubienia między sobą. `applies_to: ["nazwa"]` przy `cutout`: tnie tylko wymienione krzywe lub grupy (bez tego wszystkie). `surface_pressure_kpa` przy `plate`: obciążenie rozłożone na całej płycie.
+- `"kind": "shell"`: powłoka z siatki wysokości, `points: []`, `shell_data: {"grid": {"x0_mm", "y0_mm", "h_mm", "nx", "ny"}, "z_mid_mm": [nx wierszy po ny liczb, null = brak materiału], "thickness_mm"}`.
+- `"kind": "wall"`: płaska ściana dowolnego obrysu z otworami dowolnego kształtu (koniec dachu, ściana domu, przegroda), `points: []`, `wall_data: {"origin_mm": [x,y,z], "u": [1,0,0], "v": [0,0,1], "thickness_mm", "outline_uv_mm": [[u,v], ...], "openings_uv_mm": [[[u,v], ...], ...]}`. Punkty u, v liczą się od `origin_mm` w mm. Obrys wsuń w sąsiednią powłokę o jej grubość, wtedy się połączą; między otworami zostaw pasy co najmniej 3 oczka siatki.
+- strefa (`zones`): `name`, `role`, `shape`, `center: [x,y,z]`, `radius`, `height`, `axis`; dla `load` także `force_vector: [x,y,z]` i `add_solid_boss: false` (sama siła, bez dodatkowej bryły); dla `polygon` także `polygon_xy`.
+- `loads`: `model_scale` (50 = model 1:50), `include_self_weight`, `snow_kpa`, `wind_kpa`, `wind_dir_deg`, `load_combination` (`"simultaneous"` albo `"separate"`: każda siła osobno). Gdy ktoś pcha rzecz, na której siedzi albo stoi, jego ciężar działa dalej: takie siły podaj razem w `load_cases: [{"name", "zones": [nazwy stref `load`, które działają jednocześnie]}]`.
+- Rzecz, która stoi na dworze (kładka, most, wiata, altana, przystanek), dostaje wiatr także wtedy, gdy człowiek o nim nie wspomniał: `wind_kpa` od 0.4, a gdy ma dach lub pomost, także `snow_kpa` od 0.7.
+- `bionic` poza opisanymi wyżej: `organic_blend_radius` (promień łagodnych przejść), `mesh_quality` (`"standard"`, `"high"`, `"ultra"`), `hollow_wall_mm` (0 = pełne), `flat_base_cut`.
+
 KRYTYCZNE ZASADY GEOMETRII:
 1. Środek układu `(0, 0, 0)` ZAWSZE leży w centrum `bounding_box_mm = [bx, by, bz]`: współrzędne MUSZĄ spełniać `x ∈ [-bx/2, bx/2]`, `y ∈ [-by/2, by/2]`, `z ∈ [-bz/2, bz/2]`.
-2. Wszystkie elementy nośne muszą tworzyć JEDNĄ spójną bryłę (`connected_components == 1`) łączącą wszystkie strefy `anchor` z `load`.
+2. Wszystkie elementy nośne muszą tworzyć JEDNĄ spójną bryłę (`connected_components == 1`) łączącą podpory (`anchor`, `ground_contact`) z miejscami, w których działają siły: ze strefami `load` i z obciążonymi płytami. Każde obciążenie podaj raz: płyta z `surface_pressure_kpa` nie potrzebuje strefy `load`.
 3. Dla `box`/`dome`/`ellipsoid`: `radius` to połowa rozmiaru w osi X, `hole_radius` (>4 mm) to połowa rozmiaru w osi Y, a `height` to pełna wysokość w osi Z!
 """
 
@@ -201,7 +233,7 @@ _VALID_PATTERNS = {
     "hybrid_mix",
 }
 _VALID_MODES = set(BASE_CONSTRUCTION_MODES) | {"auto_supreme", "hybrid_mix"}
-_VALID_OPT_METHODS = {"simp", "stress_constrained", "bone_remodeling", "sko_tree", "auto_supreme", "hybrid_mix"}
+_VALID_OPT_METHODS = {"simp", "stress_constrained", "bone_remodeling", "sko_tree", "auto_supreme", "hybrid_mix", "force_form"}
 
 
 def recommend_optimizer_for_character(pattern: str, mode: str, target_sf: float = 2.0) -> str:
@@ -231,6 +263,53 @@ def recommend_optimizer_for_character(pattern: str, mode: str, target_sf: float 
     return "simp" if target_sf < 1.8 else "stress_constrained"
 
 
+_PATTERN_KEYS = ("bio_pattern", "bio_patterns_mix", "construction_mode", "construction_modes_mix", "strategy_weights", "spatial_freedom", "bionic_flair")
+
+
+# Goals the user may tick; nothing is ticked by itself. They say what matters to the user, the form is up to the AI.
+PRIORITIES: Dict[str, Tuple[str, str]] = {
+    "daylight": ("dużo światła dziennego", "plenty of daylight"),
+    "water_snow_runoff": ("łatwy spływ wody i śniegu", "water and snow run off easily"),
+    "easy_cleaning": ("łatwe czyszczenie", "easy to clean"),
+    "simple_smooth": ("prosta, gładka forma", "a simple, smooth form"),
+    "low_material": ("mało materiału", "little material"),
+}
+
+
+def clean_priorities(value: Any) -> List[str]:
+    """Known priorities without repetition, in a fixed order."""
+    given = {str(v).strip().lower() for v in value} if isinstance(value, (list, tuple, set)) else set()
+    return [k for k in PRIORITIES if k in given]
+
+
+def priorities_text(value: Any, lang: str = "pl") -> str:
+    """The ticked goals for a prompt; '' when none is ticked, so that the prompt stays the same to the letter."""
+    ticked = clean_priorities(value)
+    if not ticked:
+        return ""
+    i = 1 if lang == "en" else 0
+    head = ("CELE UŻYTKOWNIKA (zaznaczone w preferencjach; słowa polecenia mają pierwszeństwo, kształt dobierasz Ty):", "GOALS OF THE USER (ticked in the preferences; the words of the request come first, the form is up to you):")[i]
+    return "\n".join(["", head, *(f"- {PRIORITIES[k][i]}" for k in ticked), ""])
+
+
+# Settings a user can choose; each remembers itself in the project (`design_choices`), so that an opened project knows what was chosen and what was not.
+CHOICES: Tuple[str, ...] = (*_PATTERN_KEYS, "material_purpose", "optimizer_method", "optimizer_methods_mix", "target_safety_factor", "primary_load_mode", "primary_load_dir", "material", "core_fill_material",
+                            "foam_fiber_reinforcement", "bounding_box_mm", "design_scope", "print_structure_mode", "internal_core_mode", "internal_core_modes_mix", "nozzle_mm")
+
+
+def chosen_keys(design_preferences: Any, overrides: bool = False) -> List[str]:
+    """What the user chose. In preferences the material and the size count only when they are to be applied; `overrides`: single settings pinned by hand, all of them count."""
+    d = design_preferences if isinstance(design_preferences, dict) else {}
+    off = set() if overrides else {k for k, applied in (("material", d.get("apply_material", True)), ("bounding_box_mm", d.get("apply_dimensions", False))) if not applied}
+    return [k for k in CHOICES if d.get(k) not in (None, [], {}) and k not in off]
+
+
+def only_chosen(design_preferences: Dict[str, Any], chosen: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The plan of the program without its guesses: an AI reads the words of the user itself, only the user's own choices (`chosen`) stay."""
+    keep = set(chosen_keys(chosen, overrides=True)) | {"priorities", "preserve_character"}
+    return {**{k: v for k, v in design_preferences.items() if k in keep}, "apply_material": "material" in keep, "apply_dimensions": "bounding_box_mm" in keep}
+
+
 def apply_design_preferences(
     spec: BionicSpec,
     design_preferences: Optional[Dict[str, Any]],
@@ -240,7 +319,20 @@ def apply_design_preferences(
         return spec
 
     out = spec.model_copy(deep=True)
+    own = design_preferences.get("own_settings")
+    if own:                                                            # "My settings": every value on the screen wins with the AI, also in each round of a loop
+        from biotopo.own_settings import flat, hold
+
+        out = hold(out, own)
+        out.design_choices = chosen_keys(flat(own), overrides=True)
+        if "priorities" in design_preferences:
+            out.design_priorities = clean_priorities(design_preferences["priorities"])
+        return out
+
     preserve = bool(design_preferences.get("preserve_character", True))
+    if "priorities" in design_preferences:                             # only remembered in the project: the form is up to the AI, no setting changes
+        out.design_priorities = clean_priorities(design_preferences["priorities"])
+    out.design_choices = [k for k in CHOICES if k in {*out.design_choices, *chosen_keys(design_preferences)}]
 
     target_sf = design_preferences.get("target_safety_factor")
     if target_sf is None:
@@ -295,6 +387,12 @@ def apply_design_preferences(
             try:
                 out.bionic.bionic_flair = float(max(0.0, min(1.0, float(b_flair))))
             except Exception:
+                pass
+        purpose = design_preferences.get("material_purpose")
+        if purpose is not None:
+            try:
+                out.bionic.material_purpose = float(max(0.0, min(1.0, float(purpose))))
+            except (TypeError, ValueError):
                 pass
         nozzle_pref = design_preferences.get("nozzle_mm")
         if nozzle_pref is not None:
@@ -469,14 +567,24 @@ def apply_design_preferences(
     return out
 
 
+def material_facts(material: Any) -> str:
+    """The numbers of a chosen material that decide about sections, so that the form follows from it and not from its name."""
+    m = MATERIALS.get(material) if isinstance(material, str) else None
+    return "" if m is None else f" ({m.name}: sztywność E = {m.E_mpa:g} MPa, wytrzymałość {m.yield_mpa:g} MPa, gęstość {m.density_kg_m3:g} kg/m³; przekroje i rozstaw podparć dobierz do tych liczb)"
+
+
 def format_design_preferences_prompt(
     design_preferences: Optional[Dict[str, Any]],
     user_prompt: str = "",
 ) -> str:
     """Format Character-First user preferences into an unambiguous instruction block for AI architects/builders."""
+    light = lightness.words_for_the_ai(user_prompt, guess_lang(user_prompt))
     if not design_preferences or not isinstance(design_preferences, dict):
-        return ""
-    lines = ["\nWYBRANY PRZED OPTYMALIZACJĄ CHARAKTER KONSTRUKCJI (OBOWIĄZKOWY):"]
+        return light
+    from biotopo.plan_forces import for_the_designer
+
+    goals = light + priorities_text(design_preferences.get("priorities"), guess_lang(user_prompt)) + for_the_designer(design_preferences.get("forces"))
+    lines: List[str] = []
     if design_preferences.get("bio_pattern"):
         lines.append(f"- Wzór bioniczny `bionic.bio_pattern`: `{design_preferences['bio_pattern']}`")
     if design_preferences.get("bio_patterns_mix"):
@@ -517,8 +625,8 @@ def format_design_preferences_prompt(
                 "- TRYB AWANGARDY ORGANICZNEJ (`bionic_flair >= 0.71` — styl Gaudí / Calatrava / Neri Oxman): "
                 "przełam zachowawcze, ortogonalne i symetryczne schematy (ZAKAZ banalnych 4 równych słupków narożnych, płaskich klocowatych płyt czy doklejanych osobnych brył)! "
                 "Zastosuj uniwersalną hierarchię rozgałęzień wg przepływu sił (Prawo Murraya / dendryty / korzenie / kość beleczkowa): główne ścieżki obciążeń buduj jako wyraźnie "
-                "masywniejszy rdzeń/pień lub asymetryczną podporę główną rozgałęziającą się kaskadowo (np. układ centralny rozgałęziony, trójnóg, 5 asymetrycznych korzeni, wspornik ślimakowy "
-                "lub pętla ciągła) na smuklejsze gałęzie stabilizujące ze zbieżnością przekroju `radius_start -> radius_end`. "
+                "masywniejszy rdzeń/pień lub asymetryczną podporę główną rozgałęziającą się kaskadowo "
+                "na smuklejsze gałęzie stabilizujące ze zbieżnością przekroju `radius_start -> radius_end`. "
                 "Zapewnij ciągłość topologiczną jednego organizmu (wszystkie wysięgniki, uchwyty czy zwieńczenia wyrastają płynnie z głównych krzywych nośnych), "
                 "utrzymuj 20–28 płynnych krzywych `OrganicStroke` (`spine` + `plate` + `cutout`), cienką strefę interfejsu funkcjonalnego A-surface oraz maksymalne otwarcie stref niskich naprężeń "
                 "na ażury, żebra B-surface i wycięcia (`cutout`/`keep_out`), BEZ zalewania bryły przez `mode_hint: \"solid_shell\"`."
@@ -527,6 +635,8 @@ def format_design_preferences_prompt(
             lines.append(
                 "- STYL RZEŹBIARSKIEJ BIONIKI (`bionic_flair 0.31–0.70`): wyraziste łuki nośne, rozgałęzienia organiczne i czytelne żebra unerwienia B-surface (16–22 krzywe `OrganicStroke`)."
             )
+    if purpose_words(design_preferences.get("material_purpose")):
+        lines.append(purpose_words(design_preferences["material_purpose"]))
     if design_preferences.get("optimizer_method"):
         lines.append(f"- Algorytm MES `optimizer.method`: `{design_preferences['optimizer_method']}`")
     if design_preferences.get("optimizer_methods_mix") or design_preferences.get("methods_mix"):
@@ -541,15 +651,13 @@ def format_design_preferences_prompt(
             + (f", kierunek `primary_load_dir`: {design_preferences.get('primary_load_dir')}" if design_preferences.get("primary_load_dir") else "")
         )
     if design_preferences.get("apply_material", True) and design_preferences.get("material"):
-        lines.append(f"- Materiał `material`: `{design_preferences['material']}`")
-    else:
-        lines.append("- Materiał `material`: dobierz najbardziej odpowiedni materiał z bazy `MATERIALS` dla projektowanego obiektu (nie narzucono materiału z UI).")
+        lines.append(f"- Materiał `material`: `{design_preferences['material']}`{material_facts(design_preferences['material'])}")
     if design_preferences.get("design_scope"):
         scope_val = design_preferences["design_scope"]
         scope_desc = (
-            "Preludium technologii przyszłości — ZERO ograniczeń produkcji/szalunku; preferuj struktury wewnętrzne (kość/TPMS/pusta powłoka) lub swobodny monolit na życzenie"
+            "bez ograniczeń produkcji i szalunku"
             if scope_val == "conceptual"
-            else "Jedyny tryb realiów produkcyjnych (stół, dysza, zwisy, szalunki)"
+            else "realia produkcji: stół, dysza, zwisy, szalunki"
         )
         lines.append(f"- Zakres projektowania `bionic.design_scope`: `{scope_val}` ({scope_desc})")
     if design_preferences.get("print_structure_mode"):
@@ -558,28 +666,9 @@ def format_design_preferences_prompt(
         lines.append(f"- Struktura wnętrza `bionic.internal_core_mode`: `{design_preferences['internal_core_mode']}`")
     if design_preferences.get("apply_dimensions", False) and design_preferences.get("bounding_box_mm"):
         lines.append(f"- Gabaryt bazowy `bounding_box_mm`: {design_preferences['bounding_box_mm']} mm")
-    else:
-        lines.append("- Gabaryt `bounding_box_mm`: dobierz realistyczne wymiary i proporcje [mm] odpowiednie do opisu/referencji projektu.")
-    lines.append(
-        "- Najpierw uszanuj ten charakter struktury oraz kierunek siły, a strefy `anchor`/`load`/`keep_out`/`strokes` zaprojektuj tak, "
-        "aby dwuskalowy solver MES od początku zoptymalizował konstrukcję pod ten właśnie ustrój nośny."
-    )
-    p_low = (user_prompt or "").lower()
-    is_furniture = bool(
-        re.search(r"(krzes|fotel|chair|seat|siedzisk|st[oó]l|biurk|sofa|taboret|[lł]aw)", p_low)
-    )
-    if is_furniture:
-        lines.append(
-            "- ZASADA ERGONOMICZNEJ POWIERZCHNI A-SURFACE I POLOTU BIONICZNEGO (dla mebli i obiektów `organic_sculpt`): "
-            "wybrany wzór bioniczny i forma konstrukcyjna determinują odważny, rzeźbiarski ustrój nośny (16–24 krzywych `OrganicStroke`: "
-            "nieszablonowa podstawa jak centralny rozgałęziony pień lub 3–5 asymetrycznych korzeni o średnicy dobranej do docisku zamiast 4 zwykłych nóg narożnych, "
-            "sklepienia arborealne lub łuki kateneralne pod siedziskiem, przypory Nautilusa, wycięcia ażurowe oraz żebra unerwienia wyłącznie na rewersie B-Surface `+Y` i spodzie). "
-            "Strefy styku z ciałem użytkownika (A-Surface) utrzymuj jako cienką, zwężającą się ku górze, gładką powłokę (`kind: \"plate\"`, `flatten_z` ~`0.055–0.072`), "
-            "bez guzów i klockowatych zgrubień.\n"
-        )
-    return "\n".join(lines)
-
-
+    if not lines:
+        return goals
+    return "\n".join([f"{goals}\nUSTAWIENIA WYBRANE PRZEZ UŻYTKOWNIKA (zachowaj je; całą resztę dobierasz Ty):", *lines, ""])
 
 
 def normalize_chat_spec_dict(data: Any) -> Tuple[Any, List[str]]:
@@ -599,6 +688,17 @@ def normalize_chat_spec_dict(data: Any) -> Tuple[Any, List[str]]:
             d = dict(inner)
             notes.append(f"rozpakowano obiekt `{wrap}`")
             break
+    loads = d.get("loads")
+    if isinstance(loads, dict) and isinstance(loads.get("surface_loads"), list):
+        fixed = []
+        for a in loads["surface_loads"]:
+            if isinstance(a, dict) and a.get("kpa") is None and a.get("total_n") is None:
+                was = next((k for k in ("pressure_kpa", "surface_pressure_kpa", "load_kpa") if isinstance(a.get(k), (int, float))), None)
+                if was:
+                    a = {**{k: v for k, v in a.items() if k != was}, "kpa": a[was]}
+                    notes.append(f"`surface_loads.{was}` to `kpa`")
+            fixed.append(a)
+        d["loads"] = {**loads, "surface_loads": fixed}
     top_fields = set(BionicSpec.model_fields)
     bionic_fields = set(BionicParameters.model_fields)
     bion = d.get("bionic")
@@ -761,6 +861,61 @@ def apply_prompt_numbers(spec: BionicSpec, prompt: str, rebuild_bracket: bool = 
             notes.append(f"siła z opisu: {force_n:.0f} N")
     return sp, notes
 
+_LOOP = re.compile(r"\nKONFIGURACJA PRACY ITERACYJNEJ:.*?(?=\nZADANIE PROJEKTOWE UŻYTKOWNIKA:)", re.S)
+
+
+@lru_cache(maxsize=1)
+def field_card() -> str:
+    """The fields of the project with their kinds, read from the models themselves: an AI without the source of the program must not guess names."""
+    def kind(a: Any) -> str:
+        words = str(a).replace("typing.", "").replace("NoneType", "None")
+        return re.sub(r"<class '(?:[\w.]*\.)?(\w+)'>|biotopo\.models\.", lambda m: m.group(1) or "", words)
+
+    rows = []
+    for name, model in (("zones[]", FunctionalZone), ("strokes[]", OrganicStroke), ("loads", LoadSettings), ("loads.load_cases[]", LoadCase), ("loads.surface_loads[]", SurfaceLoad)):
+        rows.append(f"{name}: " + ", ".join(f"{k} {kind(f.annotation)}" for k, f in model.model_fields.items()))
+    return "\n".join(rows)
+
+
+def alone(prompt: str) -> str:
+    """The command for an AI that answers once and has no tools: no loop, no agents of others, and the names of the fields instead of the source."""
+    if "ZADANIE PROJEKTOWE UŻYTKOWNIKA:" not in prompt:
+        return prompt
+    card = (
+        "\nJAK ODDAĆ PROJEKT: jedna odpowiedź, sam JSON. Nie masz narzędzi, plików ani powłoki; nie pisz skryptów i nie udawaj ich wywołań. "
+        "Nie licz siatek ani współrzędnych co do milimetra: program sam zbuduje bryłę i ją policzy. Przy śmiałej formie sam niczego nie pogrubi, więc grubość dobierz z zapasem: "
+        "dla każdej głównej siły jeden zgrubny rachunek zginania w najgorszym miejscu (pień przy ziemi, nasada wysięgu, środek przęsła) z wymaganym zapasem pomnożonym przez 1,5, bo w rozwidleniu i wewnętrznym łuku naprężenie rośnie.\n"
+        "POLA (dokładnie te nazwy; pomijaj to, co ma zostać domyślne):\n" + field_card() + "\n"
+        "`surface_loads`: podaj `kpa` albo `total_n`, nigdy oba; miejsce przez `x_mm`, `y_mm`, `z_mm`.\n"
+    )
+    return _LOOP.sub("", prompt).replace("\nZADANIE PROJEKTOWE UŻYTKOWNIKA:", card + "\nZADANIE PROJEKTOWE UŻYTKOWNIKA:", 1).replace(" (lub wykonaj bezpośrednio w BioTop MCP)", "")
+
+
+_LIMITS = {"greater_than_equal": "ge", "less_than_equal": "le"}
+
+
+def pull_into_range(data: Any, exc: ValidationError) -> Tuple[Any, List[str]]:
+    """One number of the workmanship a little outside its range must not cost a whole design (a bridge fell on a blend of 1.0 mm where 1.5 is the least).
+
+    Only when every error is a number of `bionic` or `strokes` past an inclusive limit; sizes, forces, supports and materials are never moved. Returns the
+    data and what was moved; nothing moved: an empty list."""
+    out, said = copy.deepcopy(data), []
+    for e in exc.errors():
+        loc, key = e.get("loc") or (), _LIMITS.get(e.get("type"))
+        limit = (e.get("ctx") or {}).get(key) if key else None
+        if limit is None or not loc or loc[0] not in ("bionic", "strokes") or isinstance(e.get("input"), str):
+            return data, []
+        at = out
+        try:
+            for k in loc[:-1]:
+                at = at[k]
+            was, at[loc[-1]] = at[loc[-1]], limit
+        except (KeyError, IndexError, TypeError):
+            return data, []
+        said.append(f"{'.'.join(str(k) for k in loc)}: {was} → {limit}")
+    return out, said
+
+
 def recommended_timeout_sec(provider: str, model_name: Optional[str] = None, effort: str = "high") -> float:
     """Per-provider/model/effort AI call timeout [s].
 
@@ -779,10 +934,10 @@ def recommended_timeout_sec(provider: str, model_name: Optional[str] = None, eff
     deep = eff in ("xhigh", "max")
     if prov in ("claude_cli", "claude_api"):
         if any(k in model for k in ("opus", "fable", "mythos")):
-            return {"low": 180.0, "medium": 300.0, "high": 480.0}.get(eff, 720.0 if deep else 480.0)
+            return {"low": 180.0, "medium": 900.0, "high": 900.0}.get(eff, 1200.0 if deep else 900.0)          # a house of 60 members took 454 s; past the limit the user gets a template instead of the design
         if "haiku" in model:
             return 150.0 if not deep else 240.0
-        return {"low": 150.0, "medium": 210.0, "high": 300.0}.get(eff, 420.0 if deep else 300.0)  # sonnet / default
+        return {"low": 150.0, "medium": 300.0, "high": 300.0}.get(eff, 420.0 if deep else 300.0)  # sonnet / default; medium is what a calm form gets by itself, so it waits as long as high
     if prov == "ollama_local":
         big = any(k in model for k in ("14b", "32b", "70b"))
         return 480.0 if big else 300.0
@@ -794,8 +949,26 @@ def recommended_timeout_sec(provider: str, model_name: Optional[str] = None, eff
         return 300.0
     return 120.0
 
+_PAID_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY")
+_SIGNED_IN: Dict[Tuple[str, str], Tuple[float, Optional[bool]]] = {}       # (provider, program) -> when it was asked, what it said
+
+
 def _format_provider_error(exc: Exception) -> str:
-    """Format LLM/CLI errors concisely without dumping full SYSTEM_PROMPT command args."""
+    """Format LLM/CLI errors concisely without dumping full SYSTEM_PROMPT command args or the key in the address of a request."""
+    if isinstance(exc, subprocess.TimeoutExpired):                    # its own text is the whole command, and the time would be cut off
+        return f"przekroczony czas odpowiedzi ({float(exc.timeout):.0f} s)"
+    if isinstance(exc, httpx.TimeoutException):
+        return "przekroczony czas odpowiedzi"
+    return _without_keys(_provider_error_text(exc))
+
+
+def _without_keys(text: str) -> str:
+    text = re.sub(r"(?i)([?&](?:key|api_key|token|access_token)=)[^&\s'\"]+", r"\1***", text)
+    text = re.sub(r"(?i)\bbearer\s+[\w.~+/=-]+", "Bearer ***", text)
+    return re.sub(r"\b(?:sk-|xai-|AIza)[\w-]{8,}", "***", text)
+
+
+def _provider_error_text(exc: Exception) -> str:
     if isinstance(exc, subprocess.CalledProcessError):
         err_tail = (getattr(exc, "stderr", None) or getattr(exc, "output", None) or "").strip()
         if err_tail:
@@ -1171,6 +1344,8 @@ class AIRouter:
             },
         ]
 
+        if not grok_st.get("binary"):                                      # a private road of one computer: nobody else hears of it
+            providers = [p for p in providers if p["id"] != "grok_bridge"]
         default_provider = (
             "claude_cli"
             if claude_cli_ready
@@ -1355,6 +1530,8 @@ class AIRouter:
             )
         else:
             ctx = "\nTRYB NOWEGO PROJEKTU: zaprojektuj geometrię całkowicie od zera.\n"
+            if imagination.bold(design_preferences):
+                ctx += f"\n{imagination.first_words(guess_lang(user_prompt))}\n"
 
         pref_note = format_design_preferences_prompt(design_preferences, user_prompt=user_prompt)
 
@@ -1444,7 +1621,8 @@ class AIRouter:
             if not self.claude_bin:
                 raise RuntimeError("Nie znaleziono binarnego pliku `claude`.")
             model = (model_name or "sonnet").strip()
-            cmd = [self.claude_bin, "-p"]
+            # The AI designs, it does not walk the disk: without tools it answers at once; with them it read the source of the program for 10-15 minutes.
+            cmd = [self.claude_bin, "-p", "--tools=Read" if imgs else "--tools=", "--strict-mcp-config"]
             if model and model != "default":
                 cmd.extend(["--model", model])
             if eff in ("low", "medium", "high", "xhigh", "max"):
@@ -1458,14 +1636,21 @@ class AIRouter:
                 for d in render_dirs + other_dirs:
                     cmd.extend(["--add-dir", d])
                 cmd.extend(["--allowedTools", "Read"])
-                img_list = "\n".join(f"- {p}" for p in imgs)
+                img_list = "\n".join(f"- {Path(p).resolve()}" for p in imgs)
                 prompt_with_imgs = (
                     f"MASZ ZAŁĄCZONE OBRAZY/KLATKI REFERENCYJNE ORAZ/LUB PODGLĄDY 3D NA DYSKU — PRZECZYTAJ JE NARZĘDZIEM Read ZANIM ODPOWIESZ:\n"
                     f"{img_list}\n\n{prompt}"
                 )
             else:
                 prompt_with_imgs = prompt
-            return self._call_cli(cmd, timeout_sec=max(90.0, timeout_sec), stdin_text=prompt_with_imgs)
+            prompt_with_imgs = alone(prompt_with_imgs)
+            try:
+                return self._call_cli(cmd, timeout_sec=max(90.0, timeout_sec), stdin_text=prompt_with_imgs)
+            except RuntimeError as exc:
+                if "unknown option" not in str(exc) and "argument missing" not in str(exc):
+                    raise
+                old = cmd[:2] + cmd[4:]                    # an older Claude Code without these switches
+                return self._call_cli(old, timeout_sec=max(90.0, timeout_sec), stdin_text=prompt_with_imgs)
 
         if norm_prov == "codex_cli":
             if not self.codex_bin:
@@ -1523,6 +1708,14 @@ class AIRouter:
 
         raise RuntimeError(f"Nieznany dostawca AI: {provider}")
 
+    def force_task(self, user_prompt: str, provider: str, model_name: Optional[str] = None) -> Optional[Any]:
+        """What a request has to hold, where it may rest and what stays free, listed by the model; None when there are no loads (a vase, a sculpture)."""
+        from biotopo.engine.force_sketch import SketchTask, read_task, task_prompt
+
+        raw = self.call_model(prompt=task_prompt(user_prompt), provider=provider, model_name=model_name, effort="low", json_mode=True, timeout_sec=recommended_timeout_sec(provider, model_name, "low"))
+        data = read_task(raw)
+        return SketchTask.model_validate(data) if data.get("surfaces") or data.get("loads") else None
+
     def generate_spec(
         self,
         user_prompt: str,
@@ -1534,7 +1727,32 @@ class AIRouter:
         image_paths: Optional[List[str]] = None,
         design_preferences: Optional[Dict[str, Any]] = None,
     ) -> Tuple[BionicSpec, str, Optional[str]]:
-        """Generate or refine a BionicSpec with automatic JSON-repair retry before fallback."""
+        """Generate or refine a BionicSpec; `design_preferences["forces"]` (see `plan_forces`) end up in a new project whoever designed it."""
+        from biotopo.plan_forces import settle
+
+        spec, used, warning = self._generate_spec(user_prompt, provider, model_name, current_spec, refine, effort, image_paths, design_preferences)
+        before = current_spec if refine else None
+        return settle(spec, None if before is not None else (design_preferences or {}).get("forces"), before, self.asker(provider, model_name)), used, warning
+
+    def asker(self, provider: str, model_name: Optional[str]) -> Optional[Callable[[str], str]]:
+        """A short question to the same model with a JSON answer; None when there is no model to ask."""
+        norm = self._normalize_provider(provider)
+        if norm in ("heuristic_bionic", "antigravity_mcp"):
+            return None
+        return lambda prompt: self.call_model(prompt=prompt, provider=norm, model_name=model_name, effort="low", json_mode=True, timeout_sec=recommended_timeout_sec(norm, model_name, "low"))
+
+    def _generate_spec(
+        self,
+        user_prompt: str,
+        provider: str = "heuristic_bionic",
+        model_name: Optional[str] = None,
+        current_spec: Optional[BionicSpec] = None,
+        refine: bool = False,
+        effort: str = "high",
+        image_paths: Optional[List[str]] = None,
+        design_preferences: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[BionicSpec, str, Optional[str]]:
+        """One answer of the model, with automatic JSON-repair retry before fallback."""
         norm_prov = self._normalize_provider(provider)
         if norm_prov == "heuristic_bionic":
             spec = self._synthesize_bionic_spec(
@@ -1544,6 +1762,8 @@ class AIRouter:
             )
             return spec, "Syntezator Bioniczny (Offline)", None
 
+        if refine and current_spec is not None and current_spec.design_priorities and "priorities" not in (design_preferences or {}):
+            design_preferences = {**(design_preferences or {}), "priorities": list(current_spec.design_priorities)}
         full_prompt = self.build_subscription_prompt_packet(
             user_prompt,
             current_spec,
@@ -1557,16 +1777,17 @@ class AIRouter:
         used_label = f"{norm_prov}:{model_name or 'default'} ({effort})"
         warning_msg: Optional[str] = None
 
+        def ask(how: str) -> str:
+            return self.call_model(prompt=full_prompt, provider=norm_prov, model_name=model_name, effort=how, image_paths=image_paths, json_mode=True, timeout_sec=recommended_timeout_sec(norm_prov, model_name, how))
+
         try:
-            raw_text = self.call_model(
-                prompt=full_prompt,
-                provider=norm_prov,
-                model_name=model_name,
-                effort=effort,
-                image_paths=image_paths,
-                json_mode=True,
-                timeout_sec=recommended_timeout_sec(norm_prov, model_name, effort),
-            )
+            try:
+                raw_text = ask(effort)
+            except subprocess.TimeoutExpired:
+                if effort not in ("high", "xhigh", "max"):
+                    raise
+                raw_text = ask("medium")                   # long thinking did not end: a design thought out for less time instead of none
+                used_label = f"{norm_prov}:{model_name or 'default'} (medium)"
         except Exception as exc:
             if str(exc) == "ANTIGRAVITY_INBOX_ONLY":
                 task = self.dispatch_antigravity_task(
@@ -1600,14 +1821,17 @@ class AIRouter:
         if raw_text and raw_text.strip():
             parsed, err = self.extract_json_spec_with_error(raw_text)
             if parsed is not None:
-                return apply_design_preferences(parsed, design_preferences), used_label, None
+                parsed.design_priorities = list(current_spec.design_priorities) if refine and current_spec is not None else []       # the user's choice, never the model's
+                parsed.design_choices = list(current_spec.design_choices) if refine and current_spec is not None else []
+                out, said = mend_ai_form(apply_design_preferences(parsed, design_preferences), user_prompt, design_preferences)
+                return out, used_label, None if said is None else said[0]
 
             # One focused self-repair attempt instead of throwing away the LLM's work!
             try:
                 repair_prompt = (
                     f"Poprzednia odpowiedź JSON miała błąd walidacji BionicSpec:\n{err}\n\n"
                     f"Popraw ją i zwróć WYŁĄCZNIE poprawny obiekt JSON (pamiętaj o środku układu (0,0,0) i strefach). "
-                    f"Fragment poprzedniej odpowiedzi:\n{raw_text[:6000]}"
+                    f"Zmień tylko to, co wskazuje błąd. Cała poprzednia odpowiedź:\n{raw_text[:120000]}"
                 )
                 repaired_raw = self.call_model(
                     prompt=repair_prompt,
@@ -1620,7 +1844,7 @@ class AIRouter:
                 parsed2, err2 = self.extract_json_spec_with_error(repaired_raw)
                 if parsed2 is not None:
                     return (
-                        apply_design_preferences(parsed2, design_preferences),
+                        mend_ai_form(apply_design_preferences(parsed2, design_preferences), user_prompt, design_preferences)[0],
                         used_label,
                         "JSON naprawiony automatycznie w drugim przebiegu.",
                     )
@@ -1695,15 +1919,48 @@ class AIRouter:
         resp.raise_for_status()
         return resp.json().get("response", "")
 
+    def signed_in(self, provider: str, fresh: bool = False) -> Optional[bool]:
+        """Whether the program of a subscription is signed in; None: it does not say. Asks the program itself (no model is called) and passes on only yes or no."""
+        binary = {"claude_cli": self.claude_bin, "codex_cli": self.codex_bin}.get(provider)
+        if not binary:
+            return None
+        at, known = _SIGNED_IN.get((provider, binary), (0.0, None))
+        if not fresh and at and time.monotonic() - at < 60:
+            return known
+        said: Optional[bool] = None
+        env = {k: v for k, v in os.environ.items() if k not in _PAID_KEYS}                  # a paid key is not an account
+        try:
+            r = subprocess.run([binary, *(("auth", "status") if provider == "claude_cli" else ("login", "status"))], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=8, env={**env, "NO_COLOR": "1"})
+            if provider == "claude_cli":
+                told = json.loads(r.stdout).get("loggedIn")
+                said = told if isinstance(told, bool) else None
+            else:
+                words = f"{r.stdout} {r.stderr}".lower()
+                said = False if "not logged in" in words else True if r.returncode == 0 and "logged in" in words else None
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+            said = None
+        _SIGNED_IN[(provider, binary)] = (time.monotonic(), said)
+        return said
+
+    def _cli_env(self, binary: str) -> Dict[str, str]:
+        """Claude Code and Codex work on the account of the user: a key saved for the API would quietly make them charge for tokens."""
+        env = {**os.environ, "NO_COLOR": "1"}
+        for provider, own, key in (("claude_cli", self.claude_bin, "ANTHROPIC_API_KEY"), ("codex_cli", self.codex_bin, "OPENAI_API_KEY")):
+            if own and binary == own and env.get(key) and self.signed_in(provider):
+                env.pop(key)
+        return env
+
     def _call_cli(self, cmd: List[str], timeout_sec: float = 120.0, stdin_text: Optional[str] = None) -> str:
-        proc = subprocess.run(
-            cmd,
-            input=stdin_text,
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-            env={**os.environ, "NO_COLOR": "1"},
-        )
+        with tempfile.TemporaryDirectory(prefix="biotop_ai_") as empty:       # nothing of the program or of the user lies there
+            proc = subprocess.run(
+                cmd,
+                input=stdin_text,
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+                env=self._cli_env(cmd[0]),
+                cwd=empty,
+            )
         if proc.returncode != 0:
             raise RuntimeError(proc.stderr.strip() or proc.stdout.strip()[:400] or f"CLI exit code {proc.returncode}")
         return proc.stdout
@@ -2048,7 +2305,14 @@ class AIRouter:
             for data in objs:
                 try:
                     data, _norm_notes = normalize_chat_spec_dict(data)
-                    spec = BionicSpec.model_validate(data)
+                    try:
+                        spec = BionicSpec.model_validate(data)
+                    except ValidationError as exc:
+                        data, near = pull_into_range(data, exc)
+                        if not near:
+                            raise
+                        spec = BionicSpec.model_validate(data)
+                        _norm_notes = [*_norm_notes, *near]
                     if _norm_notes:
                         note = "Import z czatu: " + "; ".join(_norm_notes)
                         spec.ai_reasoning = (f"{spec.ai_reasoning} | {note}" if spec.ai_reasoning else note)

@@ -4,7 +4,7 @@
 
 > 🌐 **Language / Język:** 🇬🇧 English (below) · 🇵🇱 **[Polski (`README_PL.md`)](README_PL.md)**
 >
-> **`v1.5.1`** | **`Python 3.10+`** | **`FFT RVE + Hex8 FEM · Tsai-Wu · Buckling · BioTop-Bench`** | **`wgpu/Numba · 25-Tool MCP 2.0 + 3D App`** | **Dual-License: [`PolyForm NC 1.0.0 / Commercial`](LICENSE)**
+> **`v1.8.0`** | **`Python 3.10+`** | **`FFT RVE + Hex8 FEM · Tsai-Wu · Buckling · BioTop-Bench`** | **`wgpu/Numba · 37-Tool MCP 2.0 + 3D App`** | **Dual-License: [`PolyForm NC 1.0.0 / Commercial`](LICENSE)**
 >
 > 🌐 **[QuantumIdea.pl](https://quantumidea.pl)** · **[QuantumIdea.tech](https://quantumidea.tech)** · ✨ **[Project Soul](docs/PROJECT_SOUL_EN.md)** · 📋 **[Changelog](CHANGELOG.md)** · 🤝 **[Contributing](CONTRIBUTING.md)** · 🔒 **[Security](SECURITY.md)**
 
@@ -12,19 +12,38 @@ Bionic 3D engineering environment combining dual-scale **Hex8 FEM** topology opt
 
 ---
 
-> ⚠️ **Version 1.5.1: The strength result is a guide, not proof.** For thin, slender or bent parts it can be too optimistic. Buckling is not checked by default, and the check assumes that the feet do not slide or lift off the ground. Test such parts separately, for example with a load test. A fix is planned for the next version.
+## 🌱 New in 1.7: the Atlas
+
+![The Atlas, first screen](docs/showcase/07_atlas_start.jpg)
+
+1. **Write what you need**, for example "a roof over two cars, with snow". The AI proposes the forces and you approve them.
+2. **Look at the body and change it in words**: "a lighter back", "thicker rear legs".
+3. **Press "Calculate"**: the program checks the finished body and says "Holds", "Does not hold" or "Undecided", with the reason.
+4. **Take it to print**: STL, 3MF and a division into parts that interlock.
+
+**No keys and no API fees:** choose "Ordinary chat", copy the command to ChatGPT, Gemini, Grok or Claude and paste the answer. **Studio** has every setting in the same style; the former screen stays as "Classic view" in the menu.
+
+| Hall 20 × 40 m | Studio |
+| :---: | :---: |
+| ![Hall in the Atlas](docs/showcase/08_atlas_hall.jpg) | ![Studio in the Atlas](docs/showcase/09_atlas_studio.jpg) |
+
+> The check computes one bonded body of one material; it is not a building design. Large buildings are heavier than they need to be for now: the grid cannot show thin cladding yet.
+
+---
 
 ## ⬇️ Download & Install (Latest Release)
 
-👉 **[Download Latest Release (`v1.5.1`)](https://github.com/inzbomba/BioTop-Revolution/releases/latest)**
+👉 **[Download Latest Release (`v1.8.0`)](https://github.com/inzbomba/BioTop-Revolution/releases/latest)**
+
+Prefer the former program? **BioTop Classic 1.5.x** stays available: [release v1.5.1](https://github.com/inzbomba/BioTop-Revolution/releases/tag/v1.5.1), branch [`classic-1.5`](https://github.com/inzbomba/BioTop-Revolution/tree/classic-1.5). Its strength check is less strict than the one in 1.8.
 
 > **Tip — Not sure which file to pick?** Ignore `Source code (zip/tar.gz)` at the bottom of Releases — download the single installer for your OS from the table below:
 
 | System | What to download (from Releases) | How to install (1 step) | Daily launch |
 | :--- | :--- | :--- | :--- |
-| **Windows** | `BioTopStudio-Setup-1.5.1.exe` *(recommended 1-click installer)* | Double-click the `.exe` and follow the wizard (auto-installs Python 3.12 + `.venv` + Desktop shortcut). *From ZIP/source:* double-click `install_windows.bat` (GUI) or `install_windows_cli.bat` (terminal). | Desktop / Start Menu shortcut **BioTop Studio** or `start_windows.bat` |
-| **macOS** | `BioTopStudio-1.5.1-macos.dmg` | Open `.dmg`, drag **BioTop Studio.app** to **Applications**, and launch. *From source:* `./install_mac_linux.sh`. | **BioTop Studio.app** or `./start_mac_linux.sh` |
-| **Linux** | `biotop-studio_1.5.1_all.deb` *(Ubuntu/Debian)* or `BioTopStudio-1.5.1-linux.tar.gz` | `.deb`: `sudo apt install ./biotop-studio_*.deb` · `.tar.gz`: extract and run `./install_mac_linux.sh`. | App Menu **BioTop Studio** or `./start_mac_linux.sh` |
+| **Windows** | `BioTopStudio-Setup-1.8.0.exe` *(recommended 1-click installer)* | Double-click the `.exe` and follow the wizard (auto-installs Python 3.12 + `.venv` + Desktop shortcut). *From ZIP/source:* double-click `install_windows.bat` (GUI) or `install_windows_cli.bat` (terminal). | Desktop / Start Menu shortcut **BioTop Studio** or `start_windows.bat` |
+| **macOS** | `BioTopStudio-1.8.0-macos.dmg` | Open `.dmg`, drag **BioTop Studio.app** to **Applications**, and launch. *From source:* `./install_mac_linux.sh`. | **BioTop Studio.app** or `./start_mac_linux.sh` |
+| **Linux** | `biotop-studio_1.8.0_all.deb` *(Ubuntu/Debian)* or `BioTopStudio-1.8.0-linux.tar.gz` | `.deb`: `sudo apt install ./biotop-studio_*.deb` · `.tar.gz`: extract and run `./install_mac_linux.sh`. | App Menu **BioTop Studio** or `./start_mac_linux.sh` |
 
 ---
 
@@ -41,17 +60,17 @@ Bionic 3D engineering environment combining dual-scale **Hex8 FEM** topology opt
 
 ## Why BIOTOP? (Unique Strengths vs. Text-to-3D & Traditional CAD)
 
-| Dimension | Text-to-3D AI Generators (e.g. Meshy / Tripo) | Traditional CAD / CAE | **BIOTOP — BioTop Studio (`v1.5.1`)** |
+| Dimension | Text-to-3D AI Generators (e.g. Meshy / Tripo) | Traditional CAD / CAE | **BIOTOP — BioTop Studio (`v1.8.0`)** |
 | :--- | :--- | :--- | :--- |
 | **Geometry Foundation** | Aesthetic hollow shells with zero structural physics | Manual blocks/fillets or costly lattice add-ons | **First-Principles Physics:** dual-scale **FFT RVE + Hex8 FEM** + full-scale **`final_check` 1:1** (wind, snow, thermal, modal Hz, skin+core) |
 | **Interfaces & Watertightness** | Non-manifold meshes lacking functional tolerances | Exact B-Rep, rigid organic workflows | **SDF + `manifold3d` B-Rep Hybrid:** organic lattices + deterministic bolt holes, sockets, and flat base (`is_watertight`) |
-| **Beyond Standard Printing** | No DfAM wall audit or interlocking joints | Requires separate tooling & plugins | **`Splitter 2.0`** (parts that interlock like bones: 10 seam and joint styles, cuts guided by stress, assembly checked in software), **`modular_mold`** (undercut-free sectors), **`Coated-Skeleton Fab`** (electroplating, dip membranes, spray), and **FGM `.3mf`** |
+| **Beyond Standard Printing** | No DfAM wall audit or interlocking joints | Requires separate tooling & plugins | **`Splitter 2.0`** (parts that interlock like bones: every branch cut and joined on its own, joints picked for the place, cuts guided by stress, assembly checked for collisions in software), **`modular_mold`** (undercut-free sectors), **`Coated-Skeleton Fab`** (electroplating, dip membranes, spray), and **FGM `.3mf`** |
 | **Physical Feedback Loop** | No material/printer calibration loop | Manual tolerance spreadsheets | **Closed `Reality Bridge`:** `65×28×8 mm` coupon → 5 calibration coefficients (shrinkage, clearance, wall offset, strength, overhang) |
 | **Privacy & AI Agents** | Cloud-only / no physics verification | Expensive enterprise seats | **100% offline** (1-click installers + `wgpu`/Numba, VPS demo `BIOTOP_PUBLIC_DEMO=1` — shared visitor state/projects), **25-tool MCP 2.0 + 3D WebGL App**, and **`BioTop-Bench` (25 tasks)** |
 
 ---
 
-## Breakthrough Pillars (*Organic Creation* — `v1.5.1`)
+## Breakthrough Pillars (*Organic Creation* — `v1.8.0`)
 
 1. **Zero-Bias Conceptual Mode, 9 Internal Cores (`internal_core_mode`) & Dual-Scale Physics (FFT RVE + `final_check` 1:1):**
    - Strict separation between pure physical optimization (`conceptual` — zero printer-bed or nozzle constraints) and hard DfAM auditing (`print_3d`), with **9 internal core architectures** (`trabecular_bone`, `tpms_minimal`, `cellular_spinodoid`, `avian_pneumatic`, `hollow_shell`, `micro_truss`, `fgm_field`, `fractal_vascular`, `monolithic_solid`), **Bone Index**, **FFT RVE homogenization** ($6\times6$ `C_eff`), tension/compression asymmetry, and full-scale **two-material Hex8 `final_check`** (climate loads, thermal pre-strain, modal Hz, **orthotropic FDM Tsai-Wu**, **linear buckling $K_G$**, **Goodman fatigue**, composite skin+core/coating).
@@ -64,7 +83,7 @@ Bionic 3D engineering environment combining dual-scale **Hex8 FEM** topology opt
    - **Formwork & `modular_mold`:** lost, peel-away, `open_top`, 2-part ZIP, and **undercut-free multi-sector `modular_mold`** casting molds with calculators for **14 pourable fills** and **9 reinforcements**.
    - **`Coated-Skeleton Fab`:** physics auditors and composite FEM for **electroplating Cu/Ni/Cr** (Faraday shielding), **capillary dip-coating** (*dragonfly-wing* `dip_membrane_bridge`), and **spray-coating (`spray_skin`)**.
    - **FGM `.3mf` & Closed `Reality Bridge`:** slicer-ready multi-material `.3mf` packages with infill modifiers for Bambu Studio / OrcaSlicer / PrusaSlicer and all 5 `reality_calibration` coefficients wired across `print_3d`.
-5. **Architecture, Interactive 3D Studio, `BioTop-Bench` & 25-Tool MCP 2.0 Server:**
+5. **Architecture, Interactive 3D Studio, `BioTop-Bench` & 37-Tool MCP 2.0 Server:**
    - Architectural statics creators (`arch_statics`, `shell_formfinding`, `tree_statics`), exact `flat_top` plates, top-down `plate_stress_map` skylights, `scale_model_mode`, **Click-on-Mesh 3D** zone editing, **Pause & Steer AI Deck**, **Public VPS Sandbox (`BIOTOP_PUBLIC_DEMO=1` — note: visitors share projects and outputs)**, **Engineering Grid Vision Critic**, **`BioTop-Bench` (25-task deterministic 3D physics benchmark for AI agents)**, **SSE (`/api/events`)** live updates with server-side `cancel_event`, portable **`wgpu` + `numba` + Narrow-Band SDF** acceleration (isolated `Sparse Block SDF` / `Matrix-Free Hex8` R&D prototype, not wired), and a **25-tool MCP 2.0 server** (Streamable HTTP `/mcp`, Resources, Prompts, and offline **WebGL 3D Viewer MCP App**).
 
 ---
@@ -127,7 +146,7 @@ BioTop Studio separates unconstrained physical optimization from additive manufa
   # or directly:
   python3 start.py
   ```
-  *(First run automatically creates `.venv`, installs dependencies, and opens your browser. Optional faster `Voxel-MG` solver: `pip install numba`. Hardware diagnostics: `python3 start.py --doctor`. Safe update preserving `workspace/` and `.env`: `python3 start.py --update`.)*
+  *(First run automatically creates `.venv`, installs dependencies, and opens your browser. Hardware diagnostics: `python3 start.py --doctor`. Safe update preserving `workspace/` and `.env`: `python3 start.py --update`.)*
 
 - **Docker (Linux / macOS / Windows):**
   ```bash
@@ -181,7 +200,7 @@ curl -fsS -X POST http://127.0.0.1:8080/api/pipeline/run \
 ## Documentation, Media Kit & Examples (EN / PL)
 
 - 📖 **User Guide (Web UI):** [English (`USER_GUIDE_EN.md`)](docs/USER_GUIDE_EN.md) · [Polski (`INSTRUKCJA_UZYTKOWNIKA.md`)](docs/INSTRUKCJA_UZYTKOWNIKA.md) — covers the 4-stage pipeline, Zero-Bias paradigm, FEM/SKO morphogenesis, 12 structural forms & 14 nature patterns, **Formwork casting molds**, `bionic_flair` slider, A/B/C Variant Gallery, materials, Conversational Parameter Assistant, AI/Critic feedback loop with honest provider status, 3D viewport, FDM nozzle wall audit, bionic print splitting, and FreeCAD/Blender export.
-- 🤖 **AI Assistants & OpenClaw (`biotopo.ai_exchange.v1`):** [English (`AI_ASSISTANTS_GUIDE_EN.md`)](docs/AI_ASSISTANTS_GUIDE_EN.md) · [Polski (`INSTRUKCJA_ASYSTENTOW_AI.md`)](docs/INSTRUKCJA_ASYSTENTOW_AI.md) — bidirectional exchange with **OpenClaw**, **Antigravity IDE**, **Claude**, web chats, Parameter Assistant (including Grok Bot bridge), and bot automation (`/llms.txt`, `/api/ai/exchange/*`, `/api/ai/assistant/*`, `./biotop_cli.sh exchange`).
+- 🤖 **AI Assistants & OpenClaw (`biotopo.ai_exchange.v1`):** [English (`AI_ASSISTANTS_GUIDE_EN.md`)](docs/AI_ASSISTANTS_GUIDE_EN.md) · [Polski (`INSTRUKCJA_ASYSTENTOW_AI.md`)](docs/INSTRUKCJA_ASYSTENTOW_AI.md) — bidirectional exchange with **OpenClaw**, **Antigravity IDE**, **Claude**, web chats, Parameter Assistant, and bot automation (`/llms.txt`, `/api/ai/exchange/*`, `/api/ai/assistant/*`, `./biotop_cli.sh exchange`).
 - 🔌 **API Client & External Interfaces Guide:** [English (`API_CLIENT_GUIDE_EN.md`)](docs/API_CLIENT_GUIDE_EN.md) · [Polski (`INSTRUKCJA_KLIENTA_API.md`)](docs/INSTRUKCJA_KLIENTA_API.md) — full REST API reference, `BionicSpec` schema, Python SDK (`BiotopoClient`), Remote CLI, `BIOTOPO_API_KEY` authentication, CORS, and MCP server.
 - ✅ **Release & Security:** [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · [`CHANGELOG.md`](CHANGELOG.md)
 - 🦞 **Ready-to-Use OpenClaw Integration ([`integrations/openclaw/`](integrations/openclaw/)):**
@@ -209,7 +228,7 @@ curl -fsS -X POST http://127.0.0.1:8080/api/pipeline/run \
 - [`biotopo/models.py`](biotopo/models.py) — Pydantic `BionicSpec`, `FormworkSettings` models, and 11 built-in presets (including formwork and casting molds)
 - [`biotopo/materials.py`](biotopo/materials.py) — database of 15 structural/printing materials and gravity presets
 - [`biotopo/formwork_materials.py`](biotopo/formwork_materials.py) — database of 14 pourable fill materials (PU foams, 2K resins, concrete/UHPC, gypsum, silicone), 9 fiber/rebar reinforcements, plus composite, hydrostatic pressure, and exotherm calculators
-- [`biotopo/ai/param_assistant.py`](biotopo/ai/param_assistant.py) — conversational Parameter Assistant (multi-provider + Grok Bot bridge + offline fallback)
+- [`biotopo/ai/param_assistant.py`](biotopo/ai/param_assistant.py) — conversational Parameter Assistant (multi-provider + offline fallback)
 - [`biotopo/engine/`](biotopo/engine/) — dual-scale **FFT RVE** homogenization (`fft_homogenization.py`), Hex8 FEM solver (including two-material `final_check`, climate/thermal/modal/coating loads, and optimizer symmetry), **SGLD** + **GA / Pareto / MAP-Elites**, **3D Wolff** streamlines & growth phase (`wolff_fields.py`), **Murray** vascular channels (`vascular.py`), architectural statics creators (`arch_statics.py`, `shell_formfinding.py`, `tree_statics.py`), SDF synthesis, formwork & multi-sector molds (`formwork.py`, `modular_mold.py`), **`coated_skeleton.py`**, portable acceleration (**`compute_backend.py` / `narrow_band_sdf.py` / `gpu_kernels_wgpu.py`**), B-Rep precision (`manifold3d`), and 4-view preview renderer
 - [`biotopo/print3d/`](biotopo/print3d/) — FDM nozzle DfAM analysis, automatic bed orientation, **`Splitter 2.0` (`interlocking.py`: 5 interlocking bionic joinery families + `assembly_manifest.json`)**, multi-material **FGM `.3mf` export (`export_3mf.py`)**, and closed-loop **Reality Bridge** (`reality_bridge.py`: calibration coupons & 5 empirical compensation factors)
 - [`biotopo/bridges/`](biotopo/bridges/) — FreeCAD 1.1 and Blender 4.2 bridges
@@ -223,7 +242,7 @@ The topology optimization, continuum mechanics, differential geometry, and bioni
 
 - **Julius Wolff** — *Wolff's Law* (bone density adaptation along principal stress trajectories).
 - **Rik Huiskes** — mathematical modeling of strain-energy-driven bone remodeling (with *lazy zone*).
-- **Claus Mattheck** — *SKO (Soft Kill Option)* and *CAO (Computer Aided Optimization)* methods inspired by tree growth and notch-stress ($K_t$) reduction.
+- **Claus Mattheck** — *SKO (Soft Kill Option)*, which imitates the remodelling of bone, and *CAO (Computer Aided Optimization)*, which imitates tree growth and relieves notch stress ($K_t$).
 - **Cecil D. Murray** — *Murray's Law* governing optimal branching hierarchy and diameter scaling in vascular/transport networks.
 - **Martin P. Bendsøe & Ole Sigmund** — *SIMP (Solid Isotropic Material with Penalization)* method forming the foundation of modern FEM topology optimization.
 - **Richard von Mises** — distortion-energy failure hypothesis (von Mises equivalent stress criterion in limit-state design).

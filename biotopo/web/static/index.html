@@ -13,7 +13,7 @@
       }
     }
   </script>
-  <link rel="stylesheet" href="/static/css/studio.css?v=20261223a" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=20261231a" />
 </head>
 <body>
   <header>
@@ -25,9 +25,10 @@
       </svg>
       <span class="brand-badge">BIOTOP</span>
       <span id="appVersionBadge" class="brand-version" title="Wersja BioTop Studio"></span>
-      <span class="brand-sub" data-i18n="brandSub">Stwarzanie Organiczne — Projektowanie AI, Bionika</span>
+      <span class="brand-sub" data-i18n="brandSub">Widok klasyczny</span>
     </div>
     <div class="top-actions">
+      <a class="btn btn-sm btn-primary" id="btnAtlas" href="/#body" data-i18n="atlasBtn" data-i18n-title="atlasBtnTitle" title="Ten sam projekt w nowym, prostszym widoku">← Nowy widok</a>
       <div class="pill-switch" title="Język interfejsu / UI Language">
         <button type="button" class="pill-opt active" id="btnLangPl" onclick="setLanguage('pl')">PL</button>
         <button type="button" class="pill-opt" id="btnLangEn" onclick="setLanguage('en')">EN</button>
@@ -46,9 +47,9 @@
         <kbd class="ag-kbd">Ctrl+K</kbd>
       </button>
       <button type="button" class="btn btn-sm" id="btnOnboardingTour" onclick="openOnboardingTour()" title="Przewodnik po nowościach i skrótach 3D">
-        <span data-i18n="onboardingTourBtn">✨ Przewodnik</span>
+        <span data-i18n="onboardingTourBtn">✨ Przewodnik</span><span id="guideNewDot" class="guide-new-dot" style="display:none;" data-i18n="guideNew">nowe</span>
       </button>
-      <button type="button" class="btn btn-sm" id="btnAiSettings" onclick="openAiSettingsModal()" data-i18n="aiModelsBtn" data-i18n-title="aiModelsBtnTitle" title="Konfiguruj modele AI, abonamentowe CLI/mosty (Claude, Codex, Grok Bot) i klucze API (.env)">⚙️ Modele AI</button>
+      <button type="button" class="btn btn-sm" id="btnAiSettings" onclick="openAiSettingsModal()" data-i18n="aiModelsBtn" data-i18n-title="aiModelsBtnTitle" title="Konfiguruj modele AI, abonamenty (Claude, ChatGPT) i klucze API">⚙️ Modele AI</button>
       <button type="button" class="btn btn-sm" id="btnAiIntegration" onclick="openAiIntegrationModal()" title="Połącz własnego AI Agenta (Ścieżka instrukcji / Prompt / MCP / llms.txt)" data-i18n="aiConnectBtn">🤖 Połącz AI</button>
       <div class="header-dropdown">
         <button type="button" class="btn btn-sm header-dropdown-trigger" id="btnMenuExport" onclick="toggleHeaderMenu('menuExportDropdown', event)" aria-expanded="false" aria-haspopup="true" data-i18n="menuExportBtn">⬇️ Eksport &amp; Mosty ▾</button>
@@ -97,6 +98,7 @@
         <span id="projDirtyDot" class="dirty-dot" style="display:none;" title="Niezapisane zmiany">●</span>
       </div>
       <button type="button" class="btn btn-sm" onclick="clearProjectModel()" title="Nowy czysty projekt" data-i18n="newProjectBtn">✨ Nowy</button>
+      <button type="button" class="btn btn-sm" id="btnExamples" onclick="openExamples()" title="Gotowe przykłady: krzesło, lampa, stojak na słuchawki i inne" data-i18n="examplesBtn">🪑 Przykłady</button>
       <button type="button" class="btn btn-sm" id="btnOpenProjects" onclick="openProjectsModal()" data-i18n="projectsBtn">📁 Otwórz / Projekty</button>
       <button type="button" class="btn btn-primary btn-sm" onclick="saveCurrentProject()" title="Zapisz bieżący projekt (Ctrl+S)" data-i18n="saveBtn">💾 Zapisz</button>
       <button type="button" class="btn btn-sm" onclick="saveProjectAs()" title="Zapisz jako nową kopię (Ctrl+Shift+S)" data-i18n="saveAsBtn">Zapisz jako</button>
@@ -173,7 +175,7 @@
             <input type="checkbox" id="chkAutoDirectorMode" checked style="display:none;" />
             <div id="createModeSwitcher" class="create-mode-switcher" role="group" aria-label="Tryb stwarzania">
               <button type="button" id="btnCreateModeAuto" class="create-mode-pill active" title="AI automatycznie dobiera strategię, materiał, wymiary i parametry z promptu">✨ AI Auto-Parametry</button>
-              <button type="button" id="btnCreateModeManual" class="create-mode-pill" title="Tworzenie przy pełnym poszanowaniu Twoich ustawień z zakładek Fizyka, Morfologia i Wytwarzanie">🎛️ Moje Ustawienia</button>
+              <button type="button" id="btnCreateModeManual" class="create-mode-pill" title="Dokładnie Twoje ustawienia ze wszystkich zakładek. AI robi tylko kształt.">🎛️ Moje Ustawienia</button>
             </div>
             <button type="button" id="btnToggleWizardMode" class="btn btn-sm wizard-toggle-btn" title="Przełącz między kreatorem 3-krokowym a widokiem eksperckim">🧭 Kreator 3-krokowy</button>
           </div>
@@ -204,7 +206,7 @@
 
           <div id="wizStep1QuickBar" class="wiz-step1-quick-bar">
             <select id="wizStep1ProviderSelect" class="wiz-mini-select" data-i18n-title="aiEngineShortTitle" title="Silnik AI"></select>
-            <button type="button" id="btnQuickAiSettings" class="wiz-mini-pill" onclick="openAiSettingsModal()" data-i18n="aiModelsBtn" data-i18n-title="aiModelsQuickTitle" title="Konfiguruj modele AI, abonamentowe CLI/mosty i klucze API">⚙️ Modele AI</button>
+            <button type="button" id="btnQuickAiSettings" class="wiz-mini-pill" onclick="openAiSettingsModal()" data-i18n="aiModelsBtn" data-i18n-title="aiModelsQuickTitle" title="Konfiguruj modele AI, abonamenty (Claude, ChatGPT) i klucze API">⚙️ Modele AI</button>
             <button type="button" id="btnWizAddRef" class="wiz-mini-pill" title="Dodaj zdjęcie lub wideo referencyjne">📷 Referencja <span id="wizRefCountBadge"></span></button>
           </div>
 
@@ -212,8 +214,20 @@
             <textarea id="aiPromptInput" rows="3" placeholder="Wpisz dowolny przedmiot lub konstrukcję (Ctrl+Enter aby wygenerować), np.:&#10;• Rzeźbiarski wazon kielichowy łączący spiralę Nautilusa i Gyroid TPMS&#10;• Geometryczna podstawka z kratownicy Voronoi do druku 3D z PETG&#10;• Organiczna lampka / osłona stołowa o płynnych żebrach koralowca"></textarea>
           </div>
 
+          <details id="priorityDetails" class="priority-details">
+            <summary data-i18n="prioritiesSummary">Priorytety (opcjonalnie)</summary>
+            <div class="priority-row" id="priorityRow" title="Zaznaczone trafiają do AI jako Twoje cele. Kształt dobiera AI, a słowa polecenia są ważniejsze.">
+              <label><input type="checkbox" value="daylight"> <span>Dużo światła</span></label>
+              <label><input type="checkbox" value="water_snow_runoff"> <span>Spływ wody i śniegu</span></label>
+              <label><input type="checkbox" value="easy_cleaning"> <span>Łatwe czyszczenie</span></label>
+              <label><input type="checkbox" value="simple_smooth"> <span>Prosta, gładka forma</span></label>
+              <label><input type="checkbox" value="low_material"> <span>Mało materiału</span></label>
+            </div>
+          </details>
+
           <div class="prompt-hero-actions api-only-control">
             <button type="button" class="btn btn-primary prompt-gen-btn" id="btnAutoGenerate" title="Uruchamia stwarzanie zgodnie z wybranym trybem powyżej (Ctrl+Enter)">✨ Stwórz z AI (Auto-Parametry) <span class="kbd-hint">Ctrl+↵</span></button>
+            <button type="button" class="btn btn-sm" id="btnForceSketch" title="Pokazuje, którędy siły płyną do podłoża. Pomoc przy projektowaniu, nie gotowa forma">🌱 Drogi sił</button>
             <button type="button" class="btn btn-sm" id="btnPreviewAutoPlan" title="Pokaż proponowane przez AI strategie natury i parametry przed budową geometrii">🧠 Decyzje AI</button>
           </div>
           <div id="createModeSummaryStrip" class="create-mode-summary-strip api-only-control">
@@ -356,6 +370,7 @@
           </div>
 
           <div id="aiDecisionParamChips" class="ai-decision-param-chips"></div>
+          <div id="aiForcesList" class="plan-forces"></div>
           <div id="aiDecisionRationale" class="ai-decision-rationale"></div>
 
           <div id="generationStagesStrip" class="generation-stages-strip" style="display:none;"></div>
@@ -564,7 +579,7 @@
               </div>
             </div>
 
-            <div class="card-subblock">
+            <div class="card-subblock" id="examplesBlock" tabindex="-1">
               <div class="card-title"><span>Szybkie Wzorce Startowe (Presety)</span></div>
               <div id="presetCatalogContainer">
                 <div class="preset-pills">
@@ -584,9 +599,9 @@
             <span>Pętla Projektowa: Wytwórz → Oceń → Popraw</span>
             <div style="display:flex; align-items:center; gap:6px;">
               <span class="status-pill" id="aiJobStatusPill">Gotowy</span>
-              <button type="button" id="btnPauseAiJob" class="btn btn-sm" style="padding:2px 7px; font-size:0.69rem;" onclick="pauseActiveAiJob()" title="Wstrzymaj pętlę i doprecyzuj kierunek">⏸ Pauza</button>
+              <button type="button" id="btnPauseAiJob" class="btn btn-sm" style="display:none; padding:2px 7px; font-size:0.69rem;" onclick="pauseActiveAiJob()" title="Wstrzymaj pętlę i doprecyzuj kierunek">⏸ Pauza</button>
               <button type="button" id="btnResumeAiJob" class="btn btn-sm" style="display:none; padding:2px 7px; font-size:0.69rem; border-color:var(--green); color:var(--green);" onclick="resumeActiveAiJob()">▶ Wznów</button>
-              <button type="button" id="btnRestoreBestAiJob" class="btn btn-sm" style="padding:2px 7px; font-size:0.69rem;" onclick="restoreBestAiJob()" title="Przywróć najlepszą iterację">⭐ Best</button>
+              <button type="button" id="btnRestoreBestAiJob" class="btn btn-sm" style="display:none; padding:2px 7px; font-size:0.69rem;" onclick="restoreBestAiJob()" title="Przywróć najlepszą iterację">⭐ Najlepsza</button>
               <button type="button" id="btnOpenAnnotator2D" class="btn btn-sm" style="padding:2px 7px; font-size:0.69rem;" onclick="openRefAnnotatorModal()" title="Szkicownik adnotacji 2D dla Vision">🎨 Szkic 2D</button>
               <button type="button" id="btnCancelAiJob" class="btn btn-sm" style="display:none; padding:2px 7px; font-size:0.69rem; border-color:var(--red); color:var(--red);" onclick="cancelActiveProcess()" data-i18n="cancelBtn">⛔ Anuluj</button>
             </div>
@@ -730,7 +745,7 @@
             <input type="checkbox" id="chkGravLiveLoad" checked onchange="updateLoadBudgetPreview(); scheduleRebuild()" /> Skaluj ciężar użytkowy z grawitacją (F = m·g)
           </label>
           <div id="loadBudgetSummaryBar" style="margin-top:6px; padding:6px 8px; background:var(--input-bg); border:1px solid var(--border-soft); border-radius:6px; font-size:0.71rem; color:var(--muted); line-height:1.4;">
-            Ciężar własny: <strong style="color:var(--text);">-</strong> | Ciężar użytkowy: <strong style="color:var(--text);">-</strong>
+            Ciężar własny: <strong>jeszcze nie policzono</strong>
           </div>
           <div class="control-row" style="margin-top:6px;">
             <label>Kierunek głównego obciążenia</label>
@@ -803,7 +818,8 @@
               <option value="simp">⚙️ SIMP (Minimalizacja podatności / Klasyczny MES)</option>
               <option value="stress_constrained">🛡️ Optymalizacja wg naprężeń (Von Mises ≤ σ_dop)</option>
               <option value="bone_remodeling">🦴 Prawo Wolffa (Przebudowa kości wg energii)</option>
-              <option value="sko_tree">🌳 SKO Matthecka (Biologiczny wzrost drzew)</option>
+              <option value="sko_tree">🦴 SKO Matthecka (jak przebudowa kości)</option>
+              <option value="force_form">🌿 Forma z sił (najsztywniejsza lita część)</option>
             </select>
             <button type="button" class="bio-ms-trigger" onclick="toggleMultiSelectMenu('opt', event)">
               <span class="bio-ms-label" id="msLabelOpt">🌟 Auto-Fuzja MES</span>
@@ -818,7 +834,7 @@
               <div class="bio-ms-list">
                 <label class="bio-mix-chip"><input type="checkbox" class="chk-opt-mix" data-opt="stress_constrained" onchange="onOptMixCheckboxesChanged(this)" /><span>🛡️ Von Mises ≤ σ</span></label>
                 <label class="bio-mix-chip"><input type="checkbox" class="chk-opt-mix" data-opt="bone_remodeling" onchange="onOptMixCheckboxesChanged(this)" /><span>🦴 Prawo Wolffa</span></label>
-                <label class="bio-mix-chip"><input type="checkbox" class="chk-opt-mix" data-opt="sko_tree" onchange="onOptMixCheckboxesChanged(this)" /><span>🌳 SKO Mattheck</span></label>
+                <label class="bio-mix-chip"><input type="checkbox" class="chk-opt-mix" data-opt="sko_tree" onchange="onOptMixCheckboxesChanged(this)" /><span>🦴 SKO Mattheck</span></label>
                 <label class="bio-mix-chip"><input type="checkbox" class="chk-opt-mix" data-opt="simp" onchange="onOptMixCheckboxesChanged(this)" /><span>⚙️ SIMP</span></label>
               </div>
             </div>
@@ -1307,8 +1323,8 @@
                   <option value="stay_in_place">Szalunek tracony (powłoka zostaje na stałe)</option>
                   <option value="peel_away">Szalunek zrywalny (bruzda V-groove)</option>
                   <option value="removable_mold">Forma rozbieralna 2-częściowa (odlew + kołki)</option>
-                  <option value="open_top">Forma otwarta od góry (open_top)</option>
-                  <option value="modular_mold">Forma wieloczęściowa samoklinująca (modular_mold)</option>
+                  <option value="open_top">Forma otwarta od góry</option>
+                  <option value="modular_mold">Forma wieloczęściowa samoklinująca</option>
                 </select>
               </div>
               <div>
@@ -1401,54 +1417,101 @@
           <div class="card">
             <div class="card-title"><span data-new-in="1.3.0">C. Podział pod Stół Drukarki (Etap 4)</span></div>
             <div>
-              <label>Styl szwu podziału:</label>
-              <select id="splitStyleSelect">
-                <optgroup label="Szwy standardowe">
-                  <option value="bio_wave_2d" selected>🌊 Fala Bioniczna 2D (płaska na stole)</option>
-                  <option value="organic_dovetail">🧩 Organiczny Jaskółczy Ogon</option>
-                  <option value="cranial_suture">🧬 Szew Czaszkowy 3D (Suture)</option>
-                  <option value="scarf_wave">📐 Skośny Szew Falisty (Scarf 35°)</option>
-                  <option value="flat">➖ Płaskie cięcie CAD</option>
-                </optgroup>
-                <optgroup label="🦴 Splitter 2.0 — Samoklinujące (D8)">
-                  <option value="voussoir_wedge">🏛️ Zworniki Łukowe + Keystone (voussoir_wedge)</option>
-                  <option value="osteomorphic_tia">🧱 Zazębienie Osteomorficzne TIA (osteomorphic_tia)</option>
-                  <option value="condyle_tendon">🦴 Staw Kłykciowy + Cięgno (condyle_tendon)</option>
-                  <option value="tapered_dovetail">🔒 Stożkowy Jaskółczy Ogon z Zatrzaskiem (tapered_dovetail)</option>
-                  <option value="branch_bayonet">🌿 Bagnet Gałęziowy Twist-Lock (branch_bayonet)</option>
-                </optgroup>
+              <label for="splitModeSelect"><span data-new-in="1.6.0">Łączenie części:</span></label>
+              <select id="splitModeSelect" onchange="onSplitModeChanged()">
+                <option value="auto" selected>Auto: program dobiera do każdego miejsca</option>
+                <option value="manual">Wybieram sam: jedno łączenie wszędzie</option>
+                <option value="mix">Mix: kilka moich ulubionych</option>
+                <option value="whole">Jeden styl na całą bryłę (łuki, szalunki)</option>
               </select>
             </div>
+            <div id="splitStyleRow" style="display:none;">
+              <label for="splitStyleSelect"><span>Rodzaj łączenia:</span></label>
+              <select id="splitStyleSelect">
+                <optgroup label="Wyrastają z formy">
+                  <option value="grown_bud">Pąk: wkręcany, zaczepia (od 10 mm)</option>
+                  <option value="grown_liana">Liana: dwa długie skręcone płatki (od 10 mm)</option>
+                  <option value="grown_calyx">Kielich: wsuwany prosto, na klej (od 5,5 mm; rura: korona)</option>
+                  <option value="grown_suture">Szew pancerza: wsuwany z boku, zaczepia (płyta od 6 mm)</option>
+                </optgroup>
+                <optgroup label="Pasują prawie wszędzie, na klej">
+                  <option value="bio_wave_2d" selected>Fala bioniczna: jedna przez całe cięcie</option>
+                  <option value="flat">Płaskie cięcie</option>
+                </optgroup>
+                <optgroup label="Do miejsc ściskanych i płyt">
+                  <option value="osteomorphic_tia">Zazębienie osteomorficzne</option>
+                </optgroup>
+                <optgroup label="Klasyczne: proste zamki z poprzednich wersji">
+                  <option value="tapered_dovetail">Stożkowy jaskółczy ogon (od 16 mm)</option>
+                  <option value="branch_bayonet">Bagnet: wsuń i obróć (od 10 mm)</option>
+                  <option value="locking_suture">Szew z zamkami (ścianka od 4 mm)</option>
+                  <option value="voussoir_wedge">Klin</option>
+                </optgroup>
+                <optgroup label="Pozostałe, na klej">
+                  <option value="organic_dovetail">Zaokrąglone zęby (ustawiają, nie zaczepiają)</option>
+                  <option value="cranial_suture">Fala czaszkowa 3D (ustawia, nie zaczepia)</option>
+                  <option value="scarf_wave">Skośny szew falisty</option>
+                  <option value="condyle_tendon">Kłykieć z cięgnem (tylko na całą bryłę)</option>
+                </optgroup>
+              </select>
+              <div id="splitJointAbout" class="joint-about" style="display:none;"></div>
+            </div>
+            <div id="splitMixRow" style="display:none;">
+              <label><span>Zaznacz co najmniej dwa:</span></label>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:2px 8px; font-size:0.74rem;">
+                <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;"><input type="checkbox" class="split-mix" value="grown_bud" checked /> <span data-joint="grown_bud"><span>Pąk</span></span></label>
+                <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;"><input type="checkbox" class="split-mix" value="grown_liana" checked /> <span data-joint="grown_liana"><span>Liana</span></span></label>
+                <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;"><input type="checkbox" class="split-mix" value="grown_calyx" checked /> <span data-joint="grown_calyx"><span>Kielich</span></span></label>
+                <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;"><input type="checkbox" class="split-mix" value="grown_suture" checked /> <span data-joint="grown_suture"><span>Szew pancerza</span></span></label>
+                <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;"><input type="checkbox" class="split-mix" value="bio_wave_2d" checked /> <span data-joint="bio_wave_2d"><span>Fala bioniczna</span></span></label>
+                <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;"><input type="checkbox" class="split-mix" value="osteomorphic_tia" /> <span data-joint="osteomorphic_tia"><span>Osteomorficzne</span></span></label>
+                <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;"><input type="checkbox" class="split-mix" value="organic_dovetail" /> <span data-joint="organic_dovetail"><span>Zaokrąglone zęby</span></span></label>
+                <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;"><input type="checkbox" class="split-mix" value="cranial_suture" /> <span data-joint="cranial_suture"><span>Fala czaszkowa</span></span></label>
+              </div>
+            </div>
+            <div id="seamLookRow">
+              <label for="seamLookSelect"><span data-new-in="1.6.0">Wygląd szwów:</span></label>
+              <select id="seamLookSelect">
+                <option value="visible" selected>Widoczne: płatki widać na skórze</option>
+                <option value="hidden">Schowane: płatki w środku, na zewnątrz jedna linia</option>
+              </select>
+              <div id="seamLookNote" data-i18n="seamLookNote" style="display:none; font-size:0.72rem; color:var(--muted); line-height:1.35;">Dotyczy pąka, liany i kielicha. Zaczepiają wtedy słabiej, więc sklej je. Gdzie gałąź jest za cienka, szew zostaje widoczny i program poda powód.</div>
+            </div>
+            <div id="splitModeHint" style="font-size:0.72rem; color:var(--muted); line-height:1.35;"></div>
             <div class="grid-2 wow-engineer-only" style="gap:6px;">
               <div>
-                <label for="splitTriggerSelect">Wyzwalacz:</label>
+                <label for="splitTriggerSelect"><span>Wyzwalacz:</span></label>
                 <select id="splitTriggerSelect">
                   <option value="bed_overflow" selected>Gdy przekroczy stół</option>
                   <option value="intentional_modular">Celowy podział modułowy</option>
                 </select>
               </div>
               <div>
-                <label for="inpTargetModules">Liczba modułów:</label>
+                <label for="inpTargetModules"><span>Liczba modułów:</span></label>
                 <input type="number" id="inpTargetModules" min="3" max="15" step="1" value="5" />
               </div>
             </div>
-            <div class="wow-engineer-only">
-              <label for="joineryTargetSelect">Cel złącza D8:</label>
+            <div class="wow-engineer-only" id="joineryTargetRow" style="display:none;">
+              <label for="joineryTargetSelect"><span>Do czego podział:</span></label>
               <select id="joineryTargetSelect">
-                <option value="direct_print" selected>🖨️ Bezpośredni wydruk (Epiphysis)</option>
+                <option value="direct_print" selected>🖨️ Wydruk gotowych części</option>
                 <option value="segmented_formwork">🧪 Szalunek segmentowy (uszczelka)</option>
               </select>
             </div>
             <div class="wow-engineer-only">
-              <label><span>Luz montażowy szwu</span><span id="valSeamClearance">0.20 mm</span></label>
-              <input type="range" id="inpSeamClearance" min="0" max="0.5" step="0.05" value="0.20"
-                oninput="document.getElementById('valSeamClearance').innerText = parseFloat(this.value).toFixed(2) + ' mm'" />
+              <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;"><input type="checkbox" id="chkSeamGapAuto" checked /> <span>Luz w szwach dobiera program</span></label>
+              <div id="seamGapOwn" style="display:none;">
+                <label for="inpSeamClearance"><span>Luz montażowy szwu</span><span id="valSeamClearance">0.10 mm</span></label>
+                <input type="range" id="inpSeamClearance" min="0" max="0.6" step="0.01" value="0.10"
+                  oninput="document.getElementById('valSeamClearance').innerText = parseFloat(this.value).toFixed(2) + ' mm'" />
+              </div>
+              <div id="seamGapNote" data-i18n="seamGapNote" style="font-size:0.7rem; color:var(--muted); line-height:1.4;">0,10 mm w płatkach i szwie pancerza, 0,20 mm w fali i płaskim cięciu. Kalibracja drukarki ma pierwszeństwo. 0,10 pasowało w jednej próbie: PLA, szwy ok. 10 mm. Dla innej drukarki lub materiału najpierw wydrukuj małą próbę.</div>
             </div>
-            <label class="wow-engineer-only" style="margin:0; gap:6px; align-items:center; cursor:pointer;"><input type="checkbox" id="chkStressGuided" checked /> 🎯 Unikaj szczytów naprężeń MES (Stress-Guided Cut)</label>
+            <label class="wow-engineer-only" style="margin:0; gap:6px; align-items:center; cursor:pointer;"><input type="checkbox" id="chkStressGuided" checked /> 🎯 Unikaj szczytów naprężeń MES</label>
             <label class="wow-engineer-only" style="margin:0; gap:6px; align-items:center; cursor:pointer;"><input type="checkbox" id="chkDowelPins" checked /> Gniazda pod kołki Ø4.2 mm</label>
             <div class="wow-engineer-only" style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
               <div>
-                <label for="customCutAxisSelect">Własne cięcie (oś):</label>
+                <label for="customCutAxisSelect"><span>Własne cięcie (oś):</span></label>
                 <select id="customCutAxisSelect">
                   <option value="">Auto</option>
                   <option value="x">Oś X</option>
@@ -1457,12 +1520,37 @@
                 </select>
               </div>
               <div>
-                <label for="inpCustomCutOffsetMm">Offset cięcia (mm):</label>
+                <label for="inpCustomCutOffsetMm"><span>Offset cięcia (mm):</span></label>
                 <input type="number" id="inpCustomCutOffsetMm" step="1" placeholder="np. 0" />
               </div>
             </div>
+            <div id="splitPlacesRow">
+              <button type="button" class="btn btn-sm" id="btnPointBranch" aria-pressed="false" style="justify-content:center; width:100%;">Wskaż gałąź do przecięcia</button>
+              <div id="splitPlacesList" style="display:none;"></div>
+            </div>
+            <label id="swellSeamsRow" style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;"><input type="checkbox" id="chkSwellSeams" /> <span>Zgrubienie przy szwie, jak nasada kości (dodaje trochę materiału)</span></label>
+            <div id="boneCoreRow" style="display:flex; flex-direction:column; gap:6px;">
+              <label style="margin:0; gap:6px; align-items:center; justify-content:flex-start; cursor:pointer;"><input type="checkbox" id="chkBoneCore" /> <span data-new-in="1.6.0" data-i18n="boneCoreLbl">Środek jak w kości</span></label>
+              <div id="boneCoreOwn" style="display:none; flex-direction:column; gap:6px;">
+                <div>
+                  <div style="display:flex; justify-content:space-between; font-size:0.72rem; color:var(--muted);"><span id="boneLighter" data-i18n="boneLighter">lżej</span><span id="boneStronger" data-i18n="boneStronger">mocniej</span></div>
+                  <input type="range" id="rngBoneStrength" min="0" max="1" step="0.05" value="0.5" aria-labelledby="boneLighter boneStronger" />
+                </div>
+                <div data-i18n="boneCoreNote" style="font-size:0.72rem; color:var(--muted); line-height:1.4;">Pusto tam, gdzie siły są małe; pełno przy łączeniach, śrubach i w cienkich szyjkach. Drukuj ze 100% wypełnienia, bo pustki są już w pliku. Małe i cienkie części zostają pełne.</div>
+                <details id="boneCoreMore" style="font-size:0.74rem;">
+                  <summary data-i18n="boneMore" style="cursor:pointer;">Więcej</summary>
+                  <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; margin-top:4px;">
+                    <div><label for="inpBoneCortical"><span data-i18n="boneSkin">Skóra [mm]</span></label><input type="number" id="inpBoneCortical" min="0.8" max="20" step="0.2" placeholder="auto" /></div>
+                    <div><label for="inpBonePorosity"><span data-i18n="bonePores">Pustego do [%]</span></label><input type="number" id="inpBonePorosity" min="10" max="80" step="5" placeholder="auto" /></div>
+                    <div><label for="inpBoneScale"><span data-i18n="boneMesh">Oczka [mm]</span></label><input type="number" id="inpBoneScale" min="2" max="60" step="0.5" placeholder="auto" /></div>
+                  </div>
+                  <div data-i18n="boneMoreNote" style="font-size:0.7rem; color:var(--muted); line-height:1.4; margin-top:4px;">Puste pole: program dobiera do grubości części i dyszy. Suwaki wnętrza bryły z generatora kształtują całą bryłę przed podziałem; te działają tylko na gotowe części do druku.</div>
+                </details>
+              </div>
+            </div>
             <button class="btn btn-primary btn-sm" style="justify-content:center;" onclick="runSplitForBed()">✂️ Podziel na Części Pod Stół (Etap 4)</button>
-            <a class="btn btn-blue btn-sm" id="btnDownloadSplitZip" href="/api/download/split_zip" style="display:none; justify-content:center;">📦 Pobierz Paczkę Części (.ZIP)</a>
+            <a class="btn btn-blue btn-sm" id="btnDownloadSplitZip" href="/api/download/split_zip" style="display:none; justify-content:center;">📦 Pobierz paczkę: części, stoły, instrukcja</a>
+            <div id="splitMessage" role="status" style="display:none; font-size:0.74rem; line-height:1.4; color:var(--warn-text);"></div>
             <div id="splitPartsList" style="display:flex; flex-direction:column; gap:4px;"></div>
           </div>
         </div>
@@ -1514,7 +1602,7 @@
             </div>
             <div>
               <label><span data-i18n="calSeamFitLbl">Najlepszy luz szwu [mm]</span></label>
-              <input type="number" id="inpCalSeamFitMm" min="0" max="2.0" step="0.05" value="0.20" />
+              <input type="number" id="inpCalSeamFitMm" min="0" max="2.0" step="0.05" value="" data-i18n-placeholder="notMeasuredPh" placeholder="nie mierzono" />
             </div>
             <div>
               <label><span data-i18n="calOverhangMaxLbl">Czysty nawis maks. [°]</span></label>
@@ -1536,7 +1624,7 @@
             <span data-new-in="1.3.0">🧪 Powłoki &amp; Coated-Skeleton Fab (D10)</span>
           </div>
           <div style="font-size:0.72rem; color:var(--muted); line-height:1.35;">
-            Audyt galwanizacji (Faraday, R<sub>min</sub>, pułapki H<sub>2</sub>), kąpieli zanurzeniowej (błony skrzydła ważki, spływ) oraz natrysku (cień dyszy) + kompozytowy MES powłoka-na-rdzeniu.
+            Audyt galwanizacji (ostre krawędzie, zamknięte kieszenie), kąpieli zanurzeniowej (błony, spływ) i natrysku (cień dyszy) oraz MES powłoki na rdzeniu.
           </div>
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
             <div>
@@ -1839,8 +1927,8 @@
               </div>
               <div class="vp-popover-row">
                 <label for="renderBackdropSelect">Tło sceny:</label>
-                <select id="renderBackdropSelect" class="render-preset-select" title="Tło sceny 3D (Auto wg promptu lub ręczne)" onchange="setRenderBackdrop(this.value)">
-                  <option value="auto">✨ Auto Tło</option>
+                <select id="renderBackdropSelect" class="render-preset-select" title="Tło sceny 3D: granatowe albo wybrane ręcznie" onchange="setRenderBackdrop(this.value)">
+                  <option value="auto">🌌 Granatowe</option>
                   <option value="christmas_room">🎄 Święta</option>
                   <option value="garden_outdoor">🌿 Ogród</option>
                   <option value="modern_interior">🛋️ Pokój</option>
@@ -1961,7 +2049,7 @@
                 </div>
               </details>
               <div class="vp-popover-row wow-range-row" data-new-in="1.3.0">
-                <label for="wowAssemblySlider">Rozstrzelenie D8/D9: <strong id="lblWowAssembly">0%</strong></label>
+                <label for="wowAssemblySlider">Rozstrzelenie części: <strong id="lblWowAssembly">0%</strong></label>
                 <input type="range" id="wowAssemblySlider" min="0" max="100" step="1" value="0" oninput="onWowAssemblySlider(this.value)" />
               </div>
               <div class="vp-popover-actions" style="flex-wrap:wrap; gap:4px;">
@@ -2099,12 +2187,14 @@
             <button type="button" class="btn-legend-toggle" id="btnToggleLegend" onclick="toggleLegendBox()" title="Zwiń / Rozwiń legendę" aria-expanded="true">▾</button>
             <span class="legend-collapsed-pill" id="legendCollapsedLabel" onclick="toggleLegendBox()">Legenda</span>
             <div class="legend-body" id="legendBody">
+              <div id="partColoursNote" class="stress-source" style="display:none;"></div>
               <div id="stressLegendWrap">
                 <div><strong>Naprężenia Von Misesa (MES)</strong></div>
                 <div class="stress-bar" id="stressGradBar" style="display:block;"></div>
                 <div style="display:flex; justify-content:space-between; font-size:0.66rem; color:var(--muted);">
                   <span>0 MPa</span><span id="stressMaxLbl">Max</span>
                 </div>
+                <div id="stressSourceLbl" class="stress-source"></div>
               </div>
               <div><span class="dot" style="background:#10b981;"></span>Podpora / Uchwyt</div>
               <div><span class="dot" style="background:#06b6d4;"></span>Styk z podłożem</div>
@@ -2112,6 +2202,7 @@
             </div>
           </div>
         </div>
+        <div id="splitBar" class="split-bar" style="display:none;"></div>
         <div id="growthTimelineBar" style="display:none;">
           <button type="button" class="btn btn-primary btn-sm" id="btnGrowthPlayPause" onclick="playPauseGrowth()">▶</button>
           <span style="font-size:0.72rem; font-weight:700; color:var(--text); white-space:nowrap;" data-i18n="growthScrubberLbl">Morfogeneza</span>
@@ -2137,8 +2228,39 @@
       <div class="card">
         <div class="card-title">
           <span>Wytrzymałość MES 3D</span>
-          <span class="status-pill" id="safetyBadge">SF = -</span>
+          <span class="status-pill" id="safetyBadge">-</span>
         </div>
+        <div id="finalCheckBox" class="final-check-box wow-engineer-only">
+          <div id="strengthAdvice" class="strength-advice" style="display:none;"></div>
+          <div class="fc-row">
+            <button type="button" id="btnFinalCheck" class="btn btn-sm" onclick="runFinalCheck()" data-i18n="fcBtn">🧪 Sprawdź gotową bryłę</button>
+            <label class="fc-auto wow-engineer-only" for="chkFinalCheckAuto">
+              <input type="checkbox" id="chkFinalCheckAuto" onchange="onToggleFinalCheckAuto(this.checked)" />
+              <span data-i18n="fcAuto">sprawdzaj po każdym przeliczeniu</span>
+            </label>
+          </div>
+          <div id="checkLive" class="check-live" role="status" style="display:none;"><span id="checkStep"></span><button type="button" id="btnStopCheck" class="btn btn-sm" onclick="stopCheck()" data-i18n="stopCheckBtn">⛔ Przerwij</button></div>
+          <div class="fc-row wow-engineer-only" data-new-in="1.4.0" style="margin-top:5px; gap:6px;">
+            <select id="selFcPrintAxis" class="btn btn-sm" style="padding:2px 6px; font-size:0.71rem;" title="Anizotropia warstw FDM (Tsai-Wu)">
+              <option value="" data-i18n="fcPrintAxisIso">Izotropowy — domyślny</option>
+              <option value="z" data-i18n="fcPrintAxisZ">Oś druku Z</option>
+              <option value="x" data-i18n="fcPrintAxisX">Oś druku X</option>
+              <option value="y" data-i18n="fcPrintAxisY">Oś druku Y</option>
+            </select>
+            <label class="fc-auto" for="chkFcBuckling">
+              <input type="checkbox" id="chkFcBuckling" />
+              <span data-i18n="fcBucklingOpt">Dokładne liczenie wyboczenia</span>
+            </label>
+            <select id="selFcFatigue" class="btn btn-sm" style="padding:2px 6px; font-size:0.71rem;" title="Zmęczenie Goodmana / Basquina">
+              <option value="" data-i18n="fcFatigueNone">Bez zmęczenia</option>
+              <option value="10000" data-i18n="fcFatigue1e4">10⁴ cykli</option>
+              <option value="100000" data-i18n="fcFatigue1e5">10⁵ cykli</option>
+              <option value="1000000" data-i18n="fcFatigue1e6">10⁶ cykli</option>
+            </select>
+          </div>
+          <div id="finalCheckResult" class="fc-result" style="display:none;"></div>
+        </div>
+        <div id="programNotices" class="program-notices" style="display:none;"></div>
         <div id="rightFemMaterialPill" class="right-fem-mat-pill">🧪 MES: -</div>
         <div id="rightEngineSwitch" class="engine-switch-bar engine-switch-compact">
           <div class="engine-switch-head">
@@ -2161,7 +2283,8 @@
           <div id="rightEngineComputedStatus" class="engine-computed-status" style="display:none;"></div>
         </div>
         <div id="rightEngineFallbackBadge" class="status-pill" style="display:none; margin-bottom:6px; font-size:10.5px; padding:2px 8px; background:rgba(245,158,11,0.22); color:var(--warn-text); white-space:normal;"></div>
-        <div class="metric-grid">
+        <div id="estimateNote" class="estimate-note" style="display:none;"></div>
+        <div class="metric-grid" id="femTiles">
           <div class="metric-tile"><div class="metric-val" id="femVmStress">- MPa</div><div class="metric-lbl">Naprężenie Von Misesa</div></div>
           <div class="metric-tile"><div class="metric-val" id="femAllowable">- MPa</div><div class="metric-lbl">Dopuszczalne Materiału</div></div>
           <div class="metric-tile"><div class="metric-val" id="femDisp">- mm</div><div class="metric-lbl">Ugięcie Maksymalne</div></div>
@@ -2180,34 +2303,6 @@
           <div>Siatka STL: <strong style="color:var(--text);" id="sGrid">-</strong> (<span id="sFaces">-</span> trójk.)</div>
           <div>Czas obliczeń: <strong style="color:var(--accent);" id="sTime">-</strong></div>
         </div>
-        <div id="finalCheckBox" class="final-check-box wow-engineer-only">
-          <div class="fc-row">
-            <button type="button" id="btnFinalCheck" class="btn btn-sm" onclick="runFinalCheck()" data-i18n="fcBtn">🧪 Sprawdź gotową bryłę</button>
-            <label class="fc-auto wow-engineer-only" for="chkFinalCheckAuto">
-              <input type="checkbox" id="chkFinalCheckAuto" onchange="onToggleFinalCheckAuto(this.checked)" />
-              <span data-i18n="fcAuto">sprawdzaj po każdym przeliczeniu</span>
-            </label>
-          </div>
-          <div class="fc-row wow-engineer-only" data-new-in="1.4.0" style="margin-top:5px; gap:6px;">
-            <select id="selFcPrintAxis" class="btn btn-sm" style="padding:2px 6px; font-size:0.71rem;" title="Anizotropia warstw FDM (Tsai-Wu)">
-              <option value="" data-i18n="fcPrintAxisIso">Izotropowy — domyślny</option>
-              <option value="z" data-i18n="fcPrintAxisZ">Oś druku Z</option>
-              <option value="x" data-i18n="fcPrintAxisX">Oś druku X</option>
-              <option value="y" data-i18n="fcPrintAxisY">Oś druku Y</option>
-            </select>
-            <label class="fc-auto" for="chkFcBuckling">
-              <input type="checkbox" id="chkFcBuckling" />
-              <span data-i18n="fcBucklingOpt">Wyboczenie (k=3)</span>
-            </label>
-            <select id="selFcFatigue" class="btn btn-sm" style="padding:2px 6px; font-size:0.71rem;" title="Zmęczenie Goodmana / Basquina">
-              <option value="" data-i18n="fcFatigueNone">Bez zmęczenia</option>
-              <option value="10000" data-i18n="fcFatigue1e4">10⁴ cykli</option>
-              <option value="100000" data-i18n="fcFatigue1e5">10⁵ cykli</option>
-              <option value="1000000" data-i18n="fcFatigue1e6">10⁶ cykli</option>
-            </select>
-          </div>
-          <div id="finalCheckResult" class="fc-result" style="display:none;"></div>
-        </div>
         <div id="groundContactBox" style="display:none; margin-top:6px; padding-top:6px; border-top:1px solid var(--border-soft); font-size:0.72rem;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
             <strong style="color:var(--cyan-text);">🦶 Styk z podłożem (Rozkład sił)</strong>
@@ -2222,6 +2317,9 @@
           <span data-i18n="diagnoseFemAiBtn">🤖 Zdiagnozuj z AI</span>
         </button>
       </div>
+
+      <div id="conceptCardLink" style="display:none; margin-bottom:8px;"></div>
+      <div class="card" id="externalBodyCard" style="display:none;"></div>
 
       <div class="card" id="conceptualReportCard">
         <div class="card-title">
@@ -2247,7 +2345,7 @@
       <div class="card" id="dfamReportCard" style="display:none;">
         <div class="card-title">
           <span>Druk 3D (DfAM)</span>
-          <span class="status-pill" id="watertightBadge">Manifold OK</span>
+          <span class="status-pill" id="watertightBadge">Oczekuje</span>
         </div>
         <div class="metric-grid">
           <div class="metric-tile"><div class="metric-val" id="mRedBlock">-78%</div><div class="metric-lbl">Redukcja masy</div></div>
@@ -2302,10 +2400,10 @@
         <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap; margin-bottom:4px;">
           <button type="button" class="btn btn-sm" onclick="addNewZoneInline()" title="Dodaj nową strefę">➕ Strefa</button>
           <select id="clickOnMeshRoleSelect" style="width:94px; padding:2px 4px; font-size:0.7rem;" title="Rola nowego punktu klikniętego na bryle">
-            <option value="anchor">anchor</option>
-            <option value="load">load</option>
-            <option value="keep_out">keep_out</option>
-            <option value="membrane">membrane</option>
+            <option value="anchor">podpora</option>
+            <option value="load">siła</option>
+            <option value="keep_out">puste miejsce</option>
+            <option value="membrane">membrana</option>
             <option value="custom_cut">cięcie</option>
           </select>
           <button type="button" class="btn btn-sm" id="btnClickOnMeshZone" onclick="toggleClickOnMeshMode()" title="Kliknij na modelu 3D, aby dodać strefę lub płaszczyznę cięcia">📍 Klik 3D</button>
@@ -2314,6 +2412,14 @@
       </div>
     </aside>
   </main>
+
+  <!-- BODY BUILT OUTSIDE THE PROGRAM -->
+  <div class="modal-backdrop" id="forceSketchModal" style="display:none;">
+    <div class="modal force-sketch" id="forceSketchDialog" role="dialog" aria-modal="true" style="max-width:920px; width:94vw;"></div>
+  </div>
+  <div class="modal-backdrop" id="externalBodyModal" style="display:none;">
+    <div class="modal" id="externalBodyDialog" role="dialog" aria-modal="true"></div>
+  </div>
 
   <!-- PROJECT MANAGER MODAL -->
   <div class="modal-backdrop" id="projectsModal" onclick="closeProjectsModal()">
@@ -2328,11 +2434,12 @@
         <button class="btn btn-sm" onclick="saveProjectAs()">📑 Zapisz jako</button>
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        <button type="button" class="btn btn-sm" id="btnImportBody" onclick="openExternalBodyDialog()" data-i18n="importBodyBtn">📥 Wczytaj bryłę (STL, OBJ, GLB, 3MF)</button>
         <button class="btn btn-sm" onclick="exportProjectJsonFile()" data-i18n="exportJsonBtn">⬇️ Eksport .biotop.json</button>
         <button class="btn btn-sm" onclick="exportProjectBundleZip()">📦 Paczka .biotop.zip</button>
         <label class="btn btn-sm" style="margin:0; cursor:pointer;">
-          <span data-i18n="importJsonBtn">⬆️ Wczytaj (.json)</span>
-          <input type="file" id="inpImportProjectFile" accept=".json,.biotop.json" style="display:none;" onchange="importProjectJsonFile(this)" />
+          <span data-i18n="importJsonBtn">⬆️ Wczytaj (.json, .zip)</span>
+          <input type="file" id="inpImportProjectFile" accept=".json,.biotop.json,.zip,.biotop.zip" style="display:none;" onchange="importProjectJsonFile(this)" />
         </label>
       </div>
       <input type="text" id="inpProjectSearch" data-i18n-placeholder="projectSearchPlaceholder" placeholder="🔍 Filtruj zapisane projekty po nazwie, materiale lub wzorcu..." style="font-size:0.75rem;" />
@@ -2595,7 +2702,7 @@
       <div class="card-title">
         <span id="aiSettingsTitle" data-i18n="aiSettingsModalTitle">⚙️ Modele AI, Abonamenty CLI i Klucze API</span>
         <div style="display:flex; gap:6px; align-items:center;">
-          <button type="button" class="btn btn-sm" onclick="refreshAiSettingsModal()" data-i18n="aiRefreshBtn" data-i18n-title="aiRefreshTitle" title="Odśwież wykrywanie CLI i mostów">🔄 Odśwież</button>
+          <button type="button" class="btn btn-sm" onclick="refreshAiSettingsModal()" data-i18n="aiRefreshBtn" data-i18n-title="aiRefreshTitle" title="Sprawdź jeszcze raz, które AI działają">🔄 Odśwież</button>
           <button type="button" class="btn btn-sm" onclick="closeAiSettingsModal()" data-i18n="aiCloseBtn" aria-label="Zamknij">✕ Zamknij</button>
         </div>
       </div>
@@ -2656,7 +2763,7 @@
                 <button type="button" class="btn btn-sm" onclick="clearAiSettingsKey('OPENAI_API_KEY')" title="Usuń klucz z .env" data-i18n-title="aiSetKeyClear">✕</button>
               </div>
             </div>
-            <div class="ai-settings-key-row" id="aiSettingsBridgeRow">
+            <div class="ai-settings-key-row" id="aiSettingsBridgeRow" style="display:none;">
               <div class="ai-settings-key-meta">
                 <label for="inpKey_GROK_BRIDGE_DIR"><span data-i18n="aiSetBridgeLbl">Katalog mostu Grok Bot</span> (<code>GROK_BRIDGE_DIR</code>)</label>
                 <span id="keyStat_GROK_BRIDGE_DIR" class="ai-settings-status-pill">Domyślny</span>
@@ -2791,18 +2898,7 @@
     </div>
   </div>
 
-  <!-- WELCOME ONBOARDING STRIP (NON-BLOCKING FLOATING) -->
-  <div id="welcomeTourBanner" class="welcome-tour-banner" style="display:none;" role="region" aria-label="Przewodnik po nowościach">
-    <div class="welcome-tour-inner">
-      <span class="welcome-tour-msg" data-i18n="welcomeBannerText">✨ Nowe w BioTop Studio: Linie Wolffa 3D, Morfogeneza 0→100%, Tryb Kino, Nawigator Kamery i Szybkie Skróty.</span>
-      <div class="welcome-tour-actions">
-        <button type="button" class="btn btn-primary btn-sm" onclick="openOnboardingTour()" data-i18n="welcomeBannerStart">✨ Uruchom Przewodnik</button>
-        <button type="button" class="btn btn-sm" onclick="dismissWelcomeBanner()" title="Zamknij baner" aria-label="Zamknij">✕</button>
-      </div>
-    </div>
-  </div>
-
-  <script type="module" src="/static/js/studio_app.js?v=20261223a"></script>
+  <script type="module" src="/static/js/studio_app.js?v=20261231a"></script>
   <div id="agToast" class="ag-toast" role="status" aria-live="polite" onclick="this.classList.remove('show')"></div>
 </body>
 </html>

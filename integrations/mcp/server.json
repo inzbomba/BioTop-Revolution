@@ -3,7 +3,7 @@
   "name": "io.github.inzbomba/biotopo-studio",
   "title": "BIOTOP — BioTop Studio (CAD, FEM & 3D Print)",
   "description": "Verifiable physics-based 3D design MCP 2.0 server: two-scale FFT+Hex8 FEM topology optimization, final_check 1:1, DfAM/splitters, 4-view PNG renders, and an interactive WebGL 3D MCP App with CT Scan & Wolff stress lines.",
-  "version": "1.5.1",
+  "version": "1.8.0",
   "repository": {
     "url": "https://github.com/inzbomba/BioTop-Revolution",
     "source": "github"

@@ -21,13 +21,14 @@ BIOTOPO_MCP_TOKEN="change-me-strong-token" \
 
 ## 3. MCP 2.0 Primitives Exposed
 
-- **Tools (22 total, with `ToolAnnotations`)**: 20 pipeline/critic/DfAM/CAD tools + `biotopo_open_3d_viewer` (MCP App launcher) + `biotopo_viewer_get_mesh` (`visibility: ["app"]`).
-- **Resources (7 total)**:
+- **Tools (36 total, with `ToolAnnotations`)**: 34 knowledge/generator/pipeline/critic/DfAM/CAD tools (design with `biotopo_get_design_knowledge`, build and correct with `biotopo_build_form`) + `biotopo_open_3d_viewer` (MCP App launcher) + `biotopo_viewer_get_mesh` (`visibility: ["app"]`).
+- **Resources (8 total)**:
   - `biotopo://state` (`application/json`)
   - `biotopo://metrics` (`application/json`)
   - `biotopo://spec` (`application/json`)
   - `biotopo://materials` (`application/json`)
   - `biotopo://presets` (`application/json`)
+  - `biotopo://design-knowledge` (`text/markdown`)
   - `biotopo://stl` (`model/stl`)
   - `ui://biotopo/viewer.html` (`text/html;profile=mcp-app`) — self-contained WebGL 3D Viewer with CT Scan clipping plane, RTG Fresnel mode, Wireframe mode, and Wolff stress trajectories.
 - **Prompts (3 total)**:

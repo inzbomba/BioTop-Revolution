@@ -34,20 +34,25 @@ from biotopo.engine.formwork import (
     compute_exact_euclidean_sdf,
 )
 from biotopo.print3d.profiles import compute_wall_from_perimeters
+from biotopo.engine import memory_room
+from biotopo.engine.cancel import check_cancelled
 from biotopo.engine.precision import (
     apply_precision_cad_finish,
     resolve_architecture_zones,
+    zone_to_manifold,
 )
 from biotopo.formwork_materials import compute_formwork_engineering_report
 from biotopo.engine.topo_solver import (
     _capsule_arch_sdf,
     _deflect_midpoint_around_obstacles,
     _eval_segment_capsules,
+    _eval_stroke_direct,
     _grid_axes_if_regular,
     _is_exact_thickness_solid_body,
     _is_pocket_cutout_stroke,
     _load_zone_adds_boss,
     _point_hits_keepout,
+    _stroke_aabb_bounds,
     _stroke_passes_above_flat_top,
     _stroke_samples,
     _stroke_sdf_single,
@@ -56,16 +61,20 @@ from biotopo.engine.topo_solver import (
     build_bionic_member_gussets_sdf,
     build_fem_metrics,
     build_ground_contact_pads_sdf,
+    shrinking_smoothing,
     build_skeletal_truss_sdf,
     compute_clip_envelope,
     compute_fem_domain_bounds,
     compute_tight_active_bounds,
+    added_branches,
     effective_spatial_freedom,
     evaluate_ground_contact_stress_grid,
     evaluate_strokes_sdf,
+    joint_blend,
     get_effective_structural_material,
     get_grid_resolution,
     has_explicit_stroke_skeleton,
+    inset_explicit_plate,
     is_architectural_or_room_spec,
     resolve_active_construction_modes,
     run_fem_analysis_and_optimization,
@@ -82,6 +91,7 @@ from biotopo.models import (
     get_ground_contact_zones,
     get_ground_plane_z,
 )
+from biotopo.notices import attach, names, notice, pl_num, voxel_limit_notice
 
 
 def _eval_arch_union_narrow_band(
@@ -517,17 +527,10 @@ def _schwarz_d_field(
     return np.clip(1.0 - np.abs(d) / 0.95, 0.0, 1.0).astype(np.float32)
 
 
-def _spinodoid_wave_field(
-    X: np.ndarray,
-    Y: np.ndarray,
-    Z: np.ndarray,
-    eff_scale: float,
-    load_dir: Optional[Tuple[float, float, float]] = None,
-    n_waves: int = 24,
-    periodic_domain_mm: Optional[float] = None,
-    principal_dir_field: Optional[np.ndarray] = None,
-) -> np.ndarray:
-    """Anisotropic Gaussian random wave field (spinodoid) aligned with primary load trajectory."""
+def spinodoid_waves(
+    load_dir: Optional[Tuple[float, float, float]] = None, n_waves: int = 24, lean: float = 0.45, seed: int = 4219
+) -> Tuple[np.ndarray, np.ndarray, np.random.Generator]:
+    """(unit wave vectors, load axis, generator for the phases) of a spinodoid whose walls run along `load_dir`; `lean`: how far they may lean from it (sine)."""
     if load_dir is not None:
         u3 = np.asarray(load_dir, dtype=np.float64)
         n3 = float(np.linalg.norm(u3))
@@ -540,14 +543,29 @@ def _spinodoid_wave_field(
     u2 = np.cross(u3, u1)
     u2 /= max(float(np.linalg.norm(u2)), 1e-8)
 
-    rng = np.random.default_rng(4219)
+    rng = np.random.default_rng(seed)
     theta = rng.uniform(0.0, 2.0 * np.pi, size=n_waves)
-    z_comp = rng.uniform(-0.45, 0.45, size=n_waves)
+    z_comp = rng.uniform(-lean, lean, size=n_waves)
     r_eq = np.sqrt(np.maximum(1.0 - z_comp * z_comp, 0.0))
     dirs = (
         r_eq[:, None] * (np.cos(theta)[:, None] * u1[None, :] + np.sin(theta)[:, None] * u2[None, :])
         + z_comp[:, None] * u3[None, :]
     )
+    return dirs, u3, rng
+
+
+def _spinodoid_wave_field(
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    eff_scale: float,
+    load_dir: Optional[Tuple[float, float, float]] = None,
+    n_waves: int = 24,
+    periodic_domain_mm: Optional[float] = None,
+    principal_dir_field: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Anisotropic Gaussian random wave field (spinodoid) aligned with primary load trajectory."""
+    dirs, u3, rng = spinodoid_waves(load_dir, n_waves)
 
     k_vecs: List[Tuple[float, float, float]] = []
     if periodic_domain_mm is not None and periodic_domain_mm > 1e-6:
@@ -2151,6 +2169,7 @@ def _build_sculpt_frame_sdf(
                 upd["flatten_z"] = fz_inner
             else:
                 upd["flatten_y"] = fz_inner
+            upd.update(inset_explicit_plate(st, rim_w, thicken=2.2))
             st_inner = st.model_copy(update=upd)
             d_inner = _stroke_sdf_single(X, Y, Z, st_inner)
             plate_frame = np.maximum(d_full, -d_inner)
@@ -3668,6 +3687,14 @@ def _apply_mechanical_or_organic_sdf(
                 exo_amp = max(voxel_mm * 0.85, min(eff_wall * 0.45, max(1.4, voxel_mm * 1.2)))
                 exo_mask = (np.abs(outer_skin) < max(voxel_mm * 2.8, eff_wall * 1.2)).astype(np.float32)
                 base_env = (base_env - np.clip(rib_pat - 0.35, 0.0, 1.0) * exo_amp * (0.4 + 0.6 * struct_drive) * exo_mask).astype(np.float32)
+        elif (                                       # a plain solid body never reads the shield: skip minutes of work on large models
+            body_modes == ["solid_shell"]
+            and not is_mix_or_auto
+            and (pattern == "solid" or porosity <= 0.05)
+            and not any(getattr(st, "mode_hint", None) for st in spec_eff.strokes)      # any hint, even 'solid_shell', reads it
+            and effective_spatial_freedom(spec_eff, active_modes) <= 0.12
+        ):
+            pass
         else:
             ergo_contact_shield, protect_sdf, all_plate_sdf, occupant_air_mask = _compute_ergo_clear_shield(
                 spec_eff, X, Y, Z, base_env, voxel_mm, shell_mm, max_dim
@@ -4130,6 +4157,8 @@ def _apply_mechanical_or_organic_sdf(
         if z.role in ("anchor", "load"):
             # On organic_sculpt parts, only cylinder zones with a true internal bolt hole are physical bosses
             if is_sculpt and not (z.shape == "cylinder" and 0.2 < z.hole_radius < z.radius - 0.5):
+                continue
+            if z.role == "anchor" and getattr(z, "add_solid_boss", None) is False:
                 continue
             if z.role == "load":
                 add_boss_flag = getattr(z, "add_solid_boss", None)
@@ -4966,6 +4995,198 @@ def _clamp_flat_top_mesh_vertices(
         mesh.vertices = verts
 
 
+def _touches_from_inside(mesh: trimesh.Trimesh, sdf_fn: Any, bounds: np.ndarray, tol_mm: float) -> bool:
+    """True when part of the body surface lies on the surface of a cutter and faces into it, so the cutter shaped the body."""
+    centers = np.asarray(mesh.triangles_center, dtype=np.float32)
+    near = np.flatnonzero(np.all((centers >= bounds[0] - 2 * tol_mm) & (centers <= bounds[1] + 2 * tol_mm), axis=1))
+    if len(near) == 0:
+        return False
+    c = centers[near]
+    on = np.abs(sdf_fn(c[:, 0], c[:, 1], c[:, 2])) <= tol_mm
+    if np.count_nonzero(on) < 3:
+        return False
+    c, n = c[on], np.asarray(mesh.face_normals, dtype=np.float32)[near[on]]
+    step = max(0.5 * tol_mm, 1e-2)
+    grad = np.stack([
+        sdf_fn(*(c + step * e).T) - sdf_fn(*(c - step * e).T) for e in np.eye(3, dtype=np.float32)
+    ], axis=1)
+    grad /= np.maximum(np.linalg.norm(grad, axis=1, keepdims=True), 1e-9)
+    return int(np.count_nonzero(np.einsum("ij,ij->i", n, grad) < -0.6)) >= 3
+
+
+def idle_cutters(mesh: trimesh.Trimesh, spec: BionicSpec, voxel_mm: float) -> Tuple[List[str], List[str]]:
+    """(cutout strokes, keep_out zones) that removed no material from the finished body."""
+    if mesh is None or len(mesh.faces) == 0:
+        return [], []
+    strokes: List[str] = []
+    zones: List[str] = []
+    for st in spec.strokes:
+        if st.kind != "cutout" or not st.points:
+            continue
+        samples = _stroke_samples(st)
+        b = np.asarray(_stroke_aabb_bounds(st, samples), dtype=np.float64).reshape(3, 2).T
+        if not _touches_from_inside(mesh, lambda x, y, z: _eval_stroke_direct(x, y, z, st, samples), b, 0.9 * voxel_mm):
+            strokes.append(st.name)
+    for zn in spec.zones:
+        if zn.role != "keep_out":
+            continue
+        cutter = zone_to_manifold(zn)
+        if cutter is None:
+            continue
+        b = np.asarray(cutter.bounding_box(), dtype=np.float64).reshape(2, 3)
+        if not _touches_from_inside(mesh, lambda x, y, z: zone_sdf(x, y, z, zn), b, 0.9 * voxel_mm):
+            zones.append(zn.name)
+    return strokes, zones
+
+
+_FENESTRATION_REASONS = {
+    "no_stress_field": ("brak pola naprężeń", "there is no stress field"),
+    "no_plate_solid": ("w miejscu płyt nie ma materiału", "there is no material where the plates are"),
+    "no_low_stress_web": ("nie ma dość dużej, słabo obciążonej ściany", "there is no low-stress wall that is large enough"),
+    "would_remove_over_45pct": ("usunęłyby ponad 45% bryły", "they would remove over 45% of the body"),
+}
+
+
+def _round_feet(st: OrganicStroke, grid: Sequence[np.ndarray], base: float) -> np.ndarray:
+    """Cells of the round ends of a rod, beyond an end point that stands on or above the floor `base`."""
+    out = np.zeros(grid[0].shape, dtype=bool)
+    if st.kind != "spine" or len(st.points) < 2:
+        return out
+    pts = np.array([np.asarray(q[0], dtype=np.float64) for q in _stroke_samples(st)])
+    wide = max(1.0, float(st.flatten_z), float(st.flatten_y))
+    for end, before, r in ((pts[0], pts[1], st.radius_start), (pts[-1], pts[-2], st.radius_end)):
+        away = end - before
+        if float(end[2]) >= base and float(np.linalg.norm(away)) > 1e-9:
+            off = [g - float(e) for g, e in zip(grid, end)]
+            near = sum(q * q for q in off) <= (1.05 * float(r) * wide) ** 2           # the round end itself, not another stretch of a bent rod behind it
+            out |= near & (sum(q * float(a) for q, a in zip(off, away)) > 0.0)
+    return out
+
+
+def _parts_cut_at_base(spec: BionicSpec, mesh: trimesh.Trimesh, voxel_mm: float) -> List[Tuple[str, float, float]]:
+    """Strokes that reach below the flat bottom of the finished body: [(name, cut depth mm, share of its volume %)].
+
+    Supports on the ground set one flat bottom (with or without `flat_base_cut`) and everything lower is trimmed. The
+    lost share is measured on the stroke's own exact SDF, so fillets and joints do not matter.
+
+    A rod is drawn with round ends that reach one radius beyond its last point. When that point stands above the floor, the
+    leg has its full length and the trimmed round end is its foot: nothing that was asked for is missing, so it does not count.
+    """
+    ground = get_ground_contact_zones(spec)
+    if len(mesh.vertices) == 0 or not (ground or spec.bionic.flat_base_cut):
+        return []
+    base = float(mesh.bounds[0][2])
+    plane = get_ground_plane_z(spec, ground) if ground else None
+    if plane is not None and abs(base - plane) > max(1.0, 1.5 * voxel_mm):
+        return []                                                            # the bottom is somewhere else: something else removed the material
+    out: List[Tuple[str, float, float]] = []
+    sketched = any(z.role == "keep_out" and str(z.name).startswith("za licem") for z in spec.zones)
+    for st in spec.strokes:
+        if st.kind == "cutout" or (sketched and str(st.name).startswith(("nasada_", "ramie_"))):         # a sketched limb runs on under the floor on purpose, to end flat
+            continue
+        x0, x1, y0, y1, z0, z1 = _stroke_aabb_bounds(st, _stroke_samples(st))
+        if z0 >= base - max(1.0, voxel_mm):
+            continue
+        ext = [max(b - a, 1e-3) for a, b in ((x0, x1), (y0, y1), (z0, z1))]
+        step = (ext[0] * ext[1] * ext[2] / 250_000.0) ** (1.0 / 3.0)
+        nums = [max(8, int(np.ceil(e / step))) for e in ext]
+        while float(np.prod(nums)) > 400_000.0:                                # thin plates and long rods: the minimum of 8 across must not blow up the rest
+            nums = [max(8, int(0.8 * n)) for n in nums]
+        axes = [a + (np.arange(n) + 0.5) * e / n for a, e, n in zip((x0, y0, z0), ext, nums)]
+        grid = np.meshgrid(*axes, indexing="ij")
+        inside = _stroke_sdf_single(*grid, st, allow_dish=False) <= 0.0
+        total = float(inside.sum())
+        lost = inside & (grid[2] < base) & ~_round_feet(st, grid, base)
+        per_z = lost.sum(axis=(0, 1))
+        if not per_z.any():
+            continue
+        depth = base - float(axes[2][int(np.argmax(per_z > 0))]) + 0.5 * float(axes[2][1] - axes[2][0])
+        share = 100.0 * float(per_z.sum()) / total
+        if depth > max(1.0, voxel_mm) and share >= 2.0:
+            out.append((str(st.name), depth, share))
+    return sorted(out, key=lambda r: -r[2])
+
+
+def _build_notices(
+    spec: BionicSpec,
+    mesh: trimesh.Trimesh,
+    meta: Dict[str, Any],
+    voxel_mm: float,
+) -> List[Dict[str, str]]:
+    """What the finished shape does differently than the spec says."""
+    out: List[Dict[str, str]] = []
+    asked = float(getattr(spec.bionic, "voxel_size_mm", 0.0) or 0.0)
+    short = meta.get("coarser_for_memory")
+    if short:
+        out.append(memory_room.body_notice(**short))
+    if asked > 0.0 and (short["wanted_mm"] if short else voxel_mm) > 1.02 * asked:
+        out.append(voxel_limit_notice(asked, float(voxel_mm)))
+    from biotopo.engine.finish import finish_notices
+
+    out += finish_notices(spec, float(voxel_mm))
+    own = added_branches(spec, float(voxel_mm))
+    arches = spec.bionic.archetype == "organic_sculpt" and effective_spatial_freedom(spec) > 0.12
+    if own or arches:
+        what = [t for t, on in (((f"gałęzie między podporami a siedziskiem lub obciążeniem ({own})", f"branches between the supports and the seat or load ({own})"), own),
+                                (("łuki i przypory ekspansji (`spatial_freedom`)", "arches and props of the expansion (`spatial_freedom`)"), arches)) if on]
+        note = notice("branches_added",
+                      f"Program dołożył od siebie {' oraz '.join(t[0] for t in what)}. Nie ma ich w projekcie.",
+                      f"The program added {' and '.join(t[1] for t in what)}. They are not in the design.", level="info")
+        out.append({**note, "fix": {"pl": "Usuń dołożone części", "en": "Remove the added parts", "patch": {"bionic": {"added_branches": False}}}})
+    cut_names: set = set()                                    # their thickness is wrong because of the cut: one notice is enough
+    fw = getattr(spec.bionic, "formwork", None)
+    if not (fw is not None and fw.enabled):
+        cuts, keeps = idle_cutters(mesh, spec, float(voxel_mm))
+        if cuts:
+            out.append(notice(
+                "cutout_removed_nothing",
+                f"W gotowej bryle nie ma śladu wycięcia: {names(cuts)}. Pewnie nie usunęło materiału; sprawdź położenie, width, thickness i applies_to.",
+                f"The finished body shows no trace of this cutout: {names(cuts)}. It probably removed no material; check its position, width, thickness and applies_to."))
+        if keeps:
+            out.append(notice(
+                "keep_out_removed_nothing",
+                f"Strefa keep_out nie dotyka bryły, więc niczego nie wycięła: {names(keeps)}. To w porządku, jeśli miała tylko zostawić wolne miejsce.",
+                f"This keep_out zone does not touch the body, so it cut nothing: {names(keeps)}. That is fine if it only had to keep the space free.",
+                level="info"))
+        trimmed = _parts_cut_at_base(spec, mesh, float(voxel_mm))
+        if trimmed:
+            name, depth, share = trimmed[0]
+            z_base = float(mesh.bounds[0][2])
+            more = [t[0] for t in trimmed[1:]]
+            out.append(notice(
+                "part_cut_at_base",
+                f"Płaski spód bryły uciął część „{name}”: brakuje dolnych {pl_num(f'{depth:.1f}')} mm, czyli {share:.0f}% jej objętości"
+                + (f" (ucięte są też: {names(more)})" if more else "") +
+                f". Spód leży na z = {pl_num(f'{z_base:.1f}')} mm, bo tak ustawiają go strefy podparcia albo flat_base_cut. "
+                f"Żeby zachować zadany wymiar, obniż spód stref podparcia do z = {pl_num(f'{z_base - depth:.1f}')} mm albo podnieś tę część.",
+                f"The flat bottom of the body cut the part “{name}”: its lowest {depth:.1f} mm are missing, {share:.0f}% of its volume"
+                + (f" (also cut: {names(more)})" if more else "") +
+                f". The bottom lies at z = {z_base:.1f} mm, set by the support zones or flat_base_cut. "
+                f"To keep the requested size, lower the underside of the support zones to z = {z_base - depth:.1f} mm or raise this part."))
+            cut_names = {t[0] for t in trimmed}
+    adv = meta.get("bionic_advanced") or {}
+    if float(adv.get("bionic_fenestration") or 0.0) > 0.01 and not adv.get("fenestration_applied"):
+        why = _FENESTRATION_REASONS.get(str(adv.get("fenestration_skip_reason")), ("brak odpowiedniego miejsca", "there is no suitable place"))
+        out.append(notice("fenestration_skipped", f"Okna bioniczne nie powstały: {why[0]}.", f"No bionic windows were made: {why[1]}."))
+    if meta.get("engine_fallback_used"):
+        out.append(notice(
+            "engine_fallback", f"Silnik v2 nie obsłużył tej bryły, użyto klasycznego: {meta.get('engine_fallback_reason')}.",
+            f"Engine v2 could not handle this body, the classic one was used: {meta.get('engine_fallback_reason_en')}."))
+    from biotopo.engine.wall_plates import against_the_wall
+
+    thick = [
+        f"{a['name']} ({pl_num(format(float(a['target_thickness_mm']), '.1f'))} → {pl_num(format(float(a['measured_thickness_mm']), '.1f'))} mm)"
+        for a, st in ((a, next((s for s in spec.strokes if s.name == a.get("name")), None)) for a in meta.get("stroke_radius_audit") or [])
+        if st is not None and st.kind == "plate" and st.name not in cut_names and not against_the_wall(spec, st) and (st.thickness_start is not None or st.thickness_end is not None)
+        and abs(float(a["measured_thickness_mm"]) - float(a["target_thickness_mm"])) > max(0.15 * float(a["target_thickness_mm"]), 0.8 * voxel_mm)
+    ]
+    if thick:
+        out.append(notice(
+            "plate_thickness_differs", f"Płyta ma inną grubość niż zadana (żebra i łączenia też się liczą): {names(thick)}.",
+            f"A plate has a different thickness than requested (ribs and joints count too): {names(thick)}."))
+    return out
+
+
 def _measure_stroke_radius_audit(
     mesh: trimesh.Trimesh,
     spec: BionicSpec,
@@ -5515,7 +5736,7 @@ def _build_pointwise_v2_sdf_evaluator(
     pos_strokes_all = [st for st in spec_eff.strokes if st.kind != "cutout"]
     cut_strokes_global = [st for st in spec_eff.strokes if st.kind == "cutout" and not getattr(st, "applies_to", None)]
     plate_sts_boss = [st for st in spec_eff.strokes if st.kind == "plate" and len(st.points) >= 1]
-    smooth_iters_spec = int(getattr(spec_eff.bionic, "smoothing_iterations", 0) or 0)
+    smooth_iters_spec = shrinking_smoothing(spec_eff)
     blend_sb_k = max(1.2 * float(voxel_mm), float(spec_eff.bionic.organic_blend_radius) * 0.85)
     flair = float(np.clip(getattr(spec_eff.bionic, "bionic_flair", 0.55), 0.0, 1.0))
 
@@ -5667,6 +5888,8 @@ def _build_pointwise_v2_sdf_evaluator(
     boss_zones: List[FunctionalZone] = []
     for z in spec_eff.zones:
         if z.role in ("anchor", "load"):
+            if z.role == "anchor" and getattr(z, "add_solid_boss", None) is False:
+                continue
             if z.role == "load":
                 flag = getattr(z, "add_solid_boss", None)
                 if flag is False:
@@ -5710,9 +5933,7 @@ def _build_pointwise_v2_sdf_evaluator(
 
     def _eval_envelope(px: np.ndarray, py: np.ndarray, pz: np.ndarray, struct_drive: np.ndarray) -> np.ndarray:
         if has_stroke_skel:
-            stroke_blend_k = float(
-                np.clip(spec_eff.bionic.organic_blend_radius * (0.45 + 0.35 * flair), max(1.2, voxel_mm * 0.9), 4.2)
-            )
+            stroke_blend_k = joint_blend(spec_eff, voxel_mm)
             targeted_cuts = [st for st in spec_eff.strokes if st.kind == "cutout" and getattr(st, "applies_to", None)]
             env = (
                 evaluate_strokes_sdf(
@@ -5881,6 +6102,23 @@ def _build_pointwise_v2_sdf_evaluator(
     return fine_eval_fn, fem_metrics, vm_3d, fem_bounds, fnx, fny, fnz
 
 
+def _back_on_surface(v: np.ndarray, field: np.ndarray, origin: Sequence[float], step: Sequence[float]) -> np.ndarray:
+    """Points that smoothing has carried off, on the surface of the distance field again: the triangles stay even, the form is the drawn one."""
+    o, h = np.asarray(origin, float), np.asarray(step, float)
+    at = lambda q: map_coordinates(field, ((q - o) / h).T, order=1, mode="nearest").astype(float)  # noqa: E731
+    out = v.copy()
+    for _ in range(4):
+        d = at(out)
+        g = np.stack([at(out + 0.6 * h[c] * np.eye(3)[c]) - at(out - 0.6 * h[c] * np.eye(3)[c]) for c in range(3)], 1) / (1.2 * h)
+        size = np.maximum((g * g).sum(1), 0.05)
+        go = -(d / size)[:, None] * g
+        far = np.linalg.norm(go, axis=1, keepdims=True)
+        out += go * np.minimum(1.0, 0.5 * float(h.min()) / np.maximum(far, 1e-9))
+    lost = np.linalg.norm(out - v, axis=1) > 1.5 * float(h.max())
+    out[lost] = v[lost]
+    return out
+
+
 def generate_bionic_mesh(
     spec: BionicSpec,
     output_dir: Path,
@@ -5906,7 +6144,22 @@ def generate_bionic_mesh(
         thickened_items: List[Dict[str, Any]] = []
         new_strokes: List[OrganicStroke] = []
         for st in work_spec.strokes:
-            if st.kind == "plate":
+            explicit = {k: float(getattr(st, k)) for k in ("width_start", "width_end", "thickness_start", "thickness_end")
+                        if getattr(st, k) is not None} if st.kind in ("plate", "spine") else {}
+            for field_name in ("thickness", "width"):               # explicit numbers rule, not radius x flatten
+                low = {k: v for k, v in explicit.items() if k.startswith(field_name) and v < min_wall_mm - 1e-4}
+                if low:
+                    thin = min(low.values())
+                    st = st.model_copy(update={k: min_wall_mm for k in low})
+                    thickened_items.append({
+                        "name": st.name, "kind": st.kind, "field": field_name, "original_thickness_mm": round(thin, 3),
+                        "thickened_to_mm": round(min_wall_mm, 3), "delta_model_mm": round(min_wall_mm - thin, 3),
+                        "delta_full_scale_mm": round((min_wall_mm - thin) * model_scale, 2),
+                        "delta_full_scale_m": round((min_wall_mm - thin) * model_scale / 1000.0, 4),
+                    })
+            if any(k.startswith("thickness") for k in explicit):
+                pass
+            elif st.kind == "plate":
                 fz = max(0.04, float(st.flatten_z))
                 r_min = min(float(st.radius_start), float(st.radius_end))
                 cur_thick_mm = 2.0 * r_min * fz
@@ -6079,6 +6332,11 @@ def generate_bionic_mesh(
 
     xphys_3d = fem_res.xphys.reshape(fem_dims).astype(np.float32)
     bounds = compute_tight_active_bounds(work_spec, xphys_3d)
+    from biotopo.engine import thin_skin
+
+    whole_spec, skins = work_spec, thin_skin.thin_sheets(spec)       # sheets thinner than this grid can draw: the body is made another way below
+    if skins:
+        work_spec = thin_skin.stand_in(work_spec)
     orig_core_expansion = float(np.clip(getattr(work_spec.bionic, "internal_core_expansion", 0.0) or 0.0, 0.0, 1.0))
     orig_core_exp_mode = str(getattr(work_spec.bionic, "core_expansion_mode", "stress_adaptive") or "stress_adaptive")
     orig_avian_reinf = float(np.clip(getattr(work_spec.bionic, "avian_core_reinforcement", 0.0) or 0.0, 0.0, 1.0))
@@ -6114,6 +6372,10 @@ def generate_bionic_mesh(
     extents = (xmax - xmin, ymax - ymin, zmax - zmin)
 
     nx, ny, nz, voxel_mm = get_grid_resolution(work_spec, extents=extents)
+    voxel_wanted, room = voxel_mm, memory_room.most_cells()
+    if nx * ny * nz > room:                                          # a coarser body and a word about it instead of a program that the system kills
+        voxel_mm *= (nx * ny * nz / room) ** (1.0 / 3.0)
+        nx, ny, nz = (max(16, int(round(e / voxel_mm))) for e in extents)
     xs = np.linspace(xmin, xmax, nx, dtype=np.float32)
     ys = np.linspace(ymin, ymax, ny, dtype=np.float32)
     zs = np.linspace(zmin, zmax, nz, dtype=np.float32)
@@ -6135,6 +6397,7 @@ def generate_bionic_mesh(
     engine_sdf_guard: Optional[Dict[str, Any]] = None
     engine_sdf_guard_time_s: Optional[float] = None
     v2_mesh_ready = False
+    true_field: Optional[np.ndarray] = None                          # kept until the smoothing when the surface has to come back to it
     v2_vm_3d: Optional[np.ndarray] = None
     v2_fem_bounds: Optional[Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]] = None
     v2_fem_dims: Optional[Tuple[int, int, int]] = None
@@ -6165,7 +6428,9 @@ def generate_bionic_mesh(
     arch_openings: Optional[List[FunctionalZone]] = None
     arch_floor_z: Optional[float] = None
 
-    if engine_requested == "v2":
+    if engine_requested == "v2" and work_spec.optimizer.method == "force_form":
+        engine_sdf_fallback_reason, engine_sdf_fallback_reason_en = "forma z sił ma własną drogę", "the form from forces has its own road"
+    elif engine_requested == "v2":
         max_xphys_val = float(np.max(xphys_3d)) if xphys_3d.size > 0 else 0.0
         eligible, decl_l, band_v, r_pl, r_en = _classify_sdf_v2_eligibility(
             work_spec,
@@ -6370,6 +6635,29 @@ def generate_bionic_mesh(
                 engine_sdf_fallback_reason = f"błąd v2 SDF ({type(exc).__name__})"
                 engine_sdf_fallback_reason_en = f"v2 SDF error ({type(exc).__name__})"
 
+    check_cancelled()
+    force_body: Optional[trimesh.Trimesh] = None
+    force_notices: List[Dict[str, Any]] = []
+    if work_spec.optimizer.method == "force_form":                    # the body follows the found density; nothing below reshapes it
+        from biotopo.engine import force_form
+
+        if getattr(fem_res, "force_form", None) is None:
+            fem_res, fem_dims = force_form.optimise(work_spec)
+        force_body, force_info = force_form.body_from_design(work_spec, fem_res.force_form)
+        verts, faces = force_body.vertices, force_body.faces
+        fem_metrics = build_fem_metrics(work_spec, fem_res, *fem_dims, sdf_solid_volume_mm3=float(force_info["volume_mm3"]))
+        fem_metrics["force_form"] = force_form.report(fem_res.force_form, force_info)
+        force_notices = force_form.notices(work_spec, fem_res.force_form, force_info)
+        v2_mesh_ready, v2_fem_dims, v2_fem_bounds = True, fem_dims, fem_res.solver_stats["fem_bounds"]
+        v2_vm_3d = force_form.stress_field(fem_res, fem_dims)
+        nozzle_mm, min_wall_target_mm = _compute_target_min_wall_mm(work_spec)
+        f_sdf, f_step = force_info.pop("sdf"), force_info.pop("step")
+        wall_audit = _measure_voxel_wall_thickness(f_sdf, *[float(v) for v in f_step], min_wall_target_mm)
+        percolation_audit = _measure_void_percolation(f_sdf, *[float(v) for v in f_step])
+        full = max(1, int(np.count_nonzero(f_sdf < 0.0)))
+        effective_core_mode = "monolithic_solid"
+        core_efficiency = _compute_core_efficiency(effective_core_mode, full, full, eff_print_wall_mm, extents, design_scope, bool(getattr(work_spec.bionic, "wolff_field_align", True)))
+        del f_sdf
     if not v2_mesh_ready:
         X, Y, Z = np.meshgrid(xs, ys, zs, indexing="ij")
         rho_fem, envelope_sdf, vm_highres, fem_metrics, principal_dir_field = solve_bionic_topology(
@@ -6391,6 +6679,7 @@ def generate_bionic_mesh(
                 load_shares=load_shares, meta_out=sdf_extra_meta, principal_dir_field=principal_dir_field,
             )
 
+        check_cancelled()
         if bool(getattr(work_spec.bionic, "murray_vascular_channels", False)):
             from biotopo.engine.vascular import build_murray_vascular_sdf
 
@@ -6429,6 +6718,7 @@ def generate_bionic_mesh(
                 )
                 _fen_reason = getattr(apply_bionic_fenestration, "last_reason", None)
 
+        check_cancelled()
         pre_core_solid_voxels = max(1, int(np.count_nonzero(sdf < 0.0)))
 
         if fw_cfg is not None and fw_cfg.enabled:
@@ -6616,11 +6906,13 @@ def generate_bionic_mesh(
         sdf[:, :, 0] = np.maximum(sdf[:, :, 0], border_eps)
         sdf[:, :, -1] = np.maximum(sdf[:, :, -1], border_eps)
 
+        check_cancelled()
         nozzle_mm, min_wall_target_mm = _compute_target_min_wall_mm(work_spec)
         wall_audit = _measure_voxel_wall_thickness(sdf, dx, dy, dz, min_wall_target_mm)
         percolation_audit = _measure_void_percolation(sdf, dx, dy, dz)
 
         verts, faces, _normals, _values = marching_cubes(sdf, level=0.0, spacing=(dx, dy, dz), allow_degenerate=False)
+        true_field = sdf if work_spec.bionic.even_smoothing else None
         del sdf
         verts = verts + np.array([xs[0], ys[0], zs[0]], dtype=np.float32)
 
@@ -6628,9 +6920,10 @@ def generate_bionic_mesh(
     active_modes_mesh = resolve_active_construction_modes(work_spec)
     open_modes = ("openwork_lattice", "skeletal_truss", "double_skin", "hyper_spatial", "graded_cellular", "geodesic_diagrid", "tension_membrane")
     has_open_mode = any(m in open_modes for m in active_modes_mesh)
-    dropped_islands_warning: Optional[str] = None
-    mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=True)
-    if len(mesh.faces) > 0:
+    dropped_islands_notice: Optional[Dict[str, str]] = None
+    build_notices: List[Dict[str, str]] = list(force_notices)
+    mesh = force_body if force_body is not None else trimesh.Trimesh(vertices=verts, faces=faces, process=True)
+    if force_body is None and len(mesh.faces) > 0:
         comps = mesh.split(only_watertight=False)
         if len(comps) > 1:
             comps.sort(key=lambda c: len(c.faces), reverse=True)
@@ -6652,15 +6945,18 @@ def generate_bionic_mesh(
                     drop_frac = drop_faces / tot_faces
                 if drop_frac > 0.005:
                     has_cutouts = any(st.kind == "cutout" for st in work_spec.strokes)
-                    hint = " — sprawdź zasięg cutout (applies_to)." if has_cutouts else "."
-                    dropped_islands_warning = (
-                        f"Po wycięciu/marching cubes usunięto {len(dropped)} mniejszych brył o łącznym udziale "
-                        f"{100.0 * drop_frac:.1f}% (> 0.5%){hint}"
+                    pct = f"{100.0 * drop_frac:.1f}"
+                    dropped_islands_notice = notice(
+                        "islands_removed",
+                        f"Usunięto {len(dropped)} mniejszych brył oderwanych od głównej ({pl_num(pct)}% całości)."
+                        + (" Sprawdź zasięg wycięć (applies_to)." if has_cutouts else ""),
+                        f"{len(dropped)} smaller pieces detached from the main body were removed ({pct}% of the whole)."
+                        + (" Check the reach of the cutouts (applies_to)." if has_cutouts else ""),
                     )
             mesh = trimesh.util.concatenate(kept) if len(kept) > 1 else comps[0]
 
     base_smooth = int(getattr(work_spec.bionic, "smoothing_iterations", 0) or 0)
-    smooth_iters = int(np.clip(base_smooth, 0, 20))
+    smooth_iters = int(np.clip(base_smooth, 0, 20)) if force_body is None else 0
     exact_sb_zones = [
         z for z in work_spec.zones
         if z.role == "solid_body" and bool(getattr(z, "preserve_exact_thickness", False))
@@ -6669,7 +6965,12 @@ def generate_bionic_mesh(
         has_gc = bool(get_ground_contact_zones(work_spec)) or bool(getattr(work_spec.bionic, "flat_base_cut", False))
         need_protect = has_gc or bool(exact_sb_zones)
         orig_verts = mesh.vertices.copy() if need_protect else None
-        trimesh.smoothing.filter_taubin(mesh, lamb=0.5, nu=-0.52, iterations=smooth_iters)
+        if true_field is None:                                       # with a negative `nu` both steps pull inwards, unevenly: rods get thinner and waves of the grid; older projects keep it
+            trimesh.smoothing.filter_taubin(mesh, lamb=0.5, nu=-0.52, iterations=smooth_iters)
+        else:
+            trimesh.smoothing.filter_taubin(mesh, lamb=0.5, nu=0.52, iterations=smooth_iters)
+            mesh.vertices = _back_on_surface(np.asarray(mesh.vertices, float), true_field, (xs[0], ys[0], zs[0]), (dx, dy, dz))
+            true_field = None
         if need_protect and orig_verts is not None and len(orig_verts) == len(mesh.vertices):
             w_keep = np.zeros(len(orig_verts), dtype=np.float64)
             if has_gc:
@@ -6698,18 +6999,26 @@ def generate_bionic_mesh(
             w_keep_col = w_keep[:, None]
             mesh.vertices = (w_keep_col * orig_verts + (1.0 - w_keep_col) * np.asarray(mesh.vertices)).astype(orig_verts.dtype)
 
-    _clamp_flat_top_mesh_vertices(mesh, work_spec, voxel_mm)
+    check_cancelled()
+    if force_body is None:
+        _clamp_flat_top_mesh_vertices(mesh, work_spec, voxel_mm)
 
-    # Exact CAD Precision Boolean Interfaces (bolt holes, arches, flat foundation, keep-outs)
-    mesh, cad_stats = apply_precision_cad_finish(
-        mesh,
-        work_spec,
-        is_arch=use_arch_shell,
-        wall_mm=arch_wall_mm,
-        openings=arch_openings,
-        common_floor_z=arch_floor_z,
-        voxel_mm=voxel_mm,
-    )
+        # Exact CAD Precision Boolean Interfaces (bolt holes, arches, flat foundation, keep-outs)
+        mesh, cad_stats = apply_precision_cad_finish(
+            mesh,
+            work_spec,
+            is_arch=use_arch_shell,
+            wall_mm=arch_wall_mm,
+            openings=arch_openings,
+            common_floor_z=arch_floor_z,
+            voxel_mm=voxel_mm,
+        )
+    else:
+        cad_stats = force_form.cad_stats(work_spec)
+    if skins:
+        work_spec = whole_spec
+        mesh = thin_skin.body(work_spec, voxel_mm)
+        dropped_islands_notice = thin_skin.pieces_notice(work_spec, mesh)      # the grid saw only the bars, so what it called loose is not
     ground_mesh_stats = finalize_ground_contact_mesh_report(mesh, work_spec, fem_metrics)
     if ground_mesh_stats:
         fem_metrics = {**fem_metrics, **ground_mesh_stats}
@@ -6806,6 +7115,7 @@ def generate_bionic_mesh(
                 undercut_report=demold_rep,
             )
 
+    check_cancelled()
     # Map high-res FEM Von Mises stress onto final post-CAD vertices
     if len(mesh.vertices) > 0:
         verts_np = np.asarray(mesh.vertices, dtype=np.float32)
@@ -7079,6 +7389,14 @@ def generate_bionic_mesh(
         if any(p > 1.0 for p in excess_pct):
             solver_meta["bbox_exceeded"] = True
             solver_meta["bbox_excess_pct"] = excess_pct
+            over = max(range(3), key=lambda i: excess_mm[i])
+            build_notices.append({**notice(
+                "bbox_exceeded",
+                f"Bryła wychodzi poza zadany gabaryt, najwięcej o {pl_num(f'{excess_mm[over]:.1f}')} mm w osi {'XYZ'[over]}. "
+                "Jeśli gabaryt jest twardym limitem, przytnij ją (w API: bionic.clip_to_bounding_box).",
+                f"The body is larger than the requested envelope, by up to {excess_mm[over]:.1f} mm along {'XYZ'[over]}. "
+                "If the envelope is a hard limit, clip it (in the API: bionic.clip_to_bounding_box).", level="info"),
+                "fix": {"pl": "Przytnij do gabarytu", "en": "Clip to the envelope", "patch": {"bionic": {"clip_to_bounding_box": True}}}})
             warns = list(solver_meta.get("warnings") or [])
             warns.append(
                 f"Wynikowa bryła ({ext_vals[0]:.1f}×{ext_vals[1]:.1f}×{ext_vals[2]:.1f} mm; "
@@ -7094,13 +7412,6 @@ def generate_bionic_mesh(
             solver_meta["bbox_excess_pct"] = [0.0, 0.0, 0.0]
 
     extra_phase2_warns: List[str] = []
-    _req_voxel = float(getattr(spec.bionic, "voxel_size_mm", 0.0) or 0.0)
-    if _req_voxel > 0.0 and float(voxel_mm) > 1.02 * _req_voxel:
-        extra_phase2_warns.append(
-            f"Zadane oczko siatki {_req_voxel:.2f} mm zwiększono do {float(voxel_mm):.2f} mm (limit liczby wokseli)."
-        )
-    if dropped_islands_warning:
-        extra_phase2_warns.append(dropped_islands_warning)
     deviating_strokes = [
         f"{a['name']} ({a['delta_pct']:+.1f}%)"
         for a in stroke_radius_audit
@@ -7118,4 +7429,10 @@ def generate_bionic_mesh(
         solver_meta["warnings"] = warns
     if rc_cal.get("active"):
         solver_meta["reality_calibration_applied"] = rc_cal
+    check_cancelled()
+    attach(solver_meta, [
+        *build_notices,
+        dropped_islands_notice,
+        *_build_notices(spec, audit_mesh, solver_meta if voxel_mm <= 1.02 * voxel_wanted else {**solver_meta, "coarser_for_memory": {"wanted_mm": float(voxel_wanted), "used_mm": float(voxel_mm)}}, float(voxel_mm)),
+    ])
     return mesh, solver_meta

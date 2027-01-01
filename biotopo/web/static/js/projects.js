@@ -2,6 +2,19 @@
  * Active Project Manager: Open, Save (overwrite), Save As, Thumbnails, .biotop.zip Export.
  */
 
+/** Text of an error from the server: plain, or in both languages. */
+export function wordsOf(detail, isEn) {
+  if (detail && typeof detail === 'object') return String((isEn ? detail.en : detail.pl) || detail.message || JSON.stringify(detail));
+  return detail ? String(detail) : '';
+}
+
+/** A project file holds only the fingerprint of an imported body. */
+export function noBodyInside(isEn) {
+  return isEn
+    ? 'This .biotop.json file does not contain the body from a file, only its fingerprint. To open the project on another computer, take the .biotop.zip package: the body is inside.'
+    : 'Ten plik .biotop.json nie zawiera bryły z pliku, tylko jej odcisk. Żeby otworzyć projekt na innym komputerze, weź paczkę .biotop.zip: bryła jest w środku.';
+}
+
 export function createProjectManager({
   apiFetch,
   postJson,
@@ -19,13 +32,16 @@ export function createProjectManager({
   let isDirty = false;
   let cachedProjects = [];
 
+  const state = () => getCurrentState();
+
   function updateProjectBarUI() {
     const state = getCurrentState();
     const specName = state?.spec?.project_name || 'Nowy projekt';
     const labelEl = document.getElementById('activeProjectLabel');
     const dotEl = document.getElementById('projDirtyDot');
     if (labelEl) {
-      labelEl.innerText = activeProjectName || specName;
+      const name = activeProjectName || specName;
+      labelEl.innerText = name === 'Nowy projekt' && window.currentLang === 'en' ? 'New project' : name;      // the name the program gives, not the user
       labelEl.title = activeProjectId ? `ID: ${activeProjectId}` : 'Niezapisany projekt roboczy';
     }
     if (dotEl) {
@@ -87,10 +103,11 @@ export function createProjectManager({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          split: state?.split_settings || window.rememberedSplit?.() || undefined,
           name: targetName,
           spec: specPayload,
           project_id: asNew ? null : activeProjectId,
-          overwrite: !asNew,
+          overwrite: !asNew && Boolean(activeProjectId),              // without a number a saved project of the same name would be written over
           thumbnail_data_url: thumb,
         }),
       });
@@ -133,7 +150,7 @@ export function createProjectManager({
 
     listEl.innerHTML = filtered.map(p => {
       const b = Array.isArray(p.bounds_mm) ? p.bounds_mm.map(v => Math.round(v)).join('×') : '-';
-      const scopeTag = p.design_scope === 'print_3d' ? '🖨️ Druk 3D' : '🌌 Koncepcja';
+      const scopeTag = p.design_scope === 'print_3d' ? (isEn ? '🖨️ 3D print' : '🖨️ Druk 3D') : (isEn ? '🌌 Concept' : '🌌 Koncepcja');
       const isActive = activeProjectId && p.id === activeProjectId;
       const thumbHtml = p.thumbnail_url
         ? `<img class="project-card-thumb" src="${escapeHtml(p.thumbnail_url)}?t=${encodeURIComponent(p.saved_at || '')}" alt="${escapeHtml(p.name)}" />`
@@ -143,10 +160,10 @@ export function createProjectManager({
           ${thumbHtml}
           <div style="min-width:0;">
             <div style="font-weight:700; font-size:0.8rem; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
-              ${escapeHtml(p.name)} ${isActive ? '<span class="status-pill" style="font-size:0.62rem; margin-left:4px;">Aktywny</span>' : ''}
+              ${escapeHtml(p.name)} ${isActive ? `<span class="status-pill" style="font-size:0.62rem; margin-left:4px;">${isEn ? 'Open now' : 'Otwarty'}</span>` : ''}
             </div>
-            <div style="font-size:0.68rem; color:var(--muted);">${escapeHtml(p.saved_at || '')} • ${scopeTag} • ${escapeHtml(p.bio_pattern)}</div>
-            <div style="font-size:0.67rem; color:var(--text-soft);">${escapeHtml(b)} mm • ${escapeHtml(p.material)}</div>
+            <div style="font-size:0.68rem; color:var(--muted);">${escapeHtml(p.saved_at || '')} • ${scopeTag} • ${escapeHtml(window.nameOfChoice ? window.nameOfChoice(p.bio_pattern, 'bioPattern') : p.bio_pattern)}</div>
+            <div style="font-size:0.67rem; color:var(--text-soft);">${escapeHtml(b)} mm • ${escapeHtml(state()?.materials?.[p.material]?.name || p.material)}</div>
           </div>
         </div>
         <div style="display:flex; gap:5px; flex-shrink:0;">
@@ -213,15 +230,18 @@ export function createProjectManager({
     try {
       const res = await apiFetch(`/api/projects/${encodeURIComponent(projectId)}/open`, { method: 'POST' });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Open error');
+      if (!res.ok) throw new Error(wordsOf(data.detail, isEn) || 'Open error');
       activeProjectId = data.active_project_id || projectId;
       activeProjectName = data.active_project_name || data.spec?.project_name || null;
       isDirty = false;
       applyStateToUI(data, true);
+      window.restoreSplitSettings?.(data.split_settings);
       updateProjectBarUI();
       logActivity(isEn ? `Opened project: ${data.spec?.project_name}` : `Otwarto projekt: ${data.spec?.project_name}`, 'ready');
     } catch (e) {
-      logActivity(`Błąd otwierania: ${e.message || e}`, 'error');
+      const said = `${isEn ? 'The project was not opened' : 'Nie otwarto projektu'}: ${e.message || e}`;
+      logActivity(said, 'error');
+      alert(said);
     } finally {
       hideLoading();
     }
@@ -248,6 +268,7 @@ export function createProjectManager({
       saved_at: new Date().toISOString(),
       active_stage: state.active_stage || 4,
       spec: state.spec,
+      ...((state.split_settings || window.rememberedSplit?.()) ? { split: state.split_settings || window.rememberedSplit() } : {}),
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
@@ -255,7 +276,9 @@ export function createProjectManager({
     a.download = `${payload.name}.biotop.json`;
     a.click();
     URL.revokeObjectURL(a.href);
-    logActivity(window.currentLang === 'en' ? `Exported ${a.download}` : `Wyeksportowano ${a.download}`, 'ready');
+    const isEn = window.currentLang === 'en';
+    logActivity(isEn ? `Exported ${a.download}` : `Wyeksportowano ${a.download}`, 'ready');
+    if (state.spec.external_body) alert(noBodyInside(isEn));
   }
 
   function exportBundleZip() {
@@ -263,12 +286,41 @@ export function createProjectManager({
     logActivity(window.currentLang === 'en' ? 'Downloading .biotop.zip bundle...' : 'Pobieranie paczki .biotop.zip...', 'ready');
   }
 
+  async function importProjectBundle(file) {
+    const isEn = window.currentLang === 'en';
+    closeProjectsModal();
+    showLoading(isEn ? 'Opening the package...' : 'Otwieranie paczki...');
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const res = await apiFetch('/api/project/import_bundle', { method: 'POST', body: form });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(wordsOf(data.detail, isEn) || `HTTP ${res.status}`);
+      activeProjectId = null;
+      activeProjectName = data.spec?.project_name || null;
+      isDirty = false;
+      applyStateToUI(data, true);
+      updateProjectBarUI();
+    } catch (e) {
+      alert(e.message || String(e));
+    } finally {
+      hideLoading();
+    }
+  }
+
   async function importProjectJsonFile(input) {
     const file = input?.files?.[0];
     if (!file) return;
+    if (/\.zip$/i.test(file.name)) { await importProjectBundle(file); input.value = ''; return; }
     try {
       const txt = await file.text();
-      const parsed = JSON.parse(txt);
+      const parsed = (() => { try { return JSON.parse(txt); } catch (_e) { return null; } })();
+      if (!parsed || typeof parsed !== 'object' || !(parsed.spec || parsed.zones || parsed.strokes || parsed.bounding_box_mm)) {
+        const isBody = /\.(stl|obj|glb|3mf)$/i.test(file.name);
+        throw new Error(window.currentLang === 'en'
+          ? `“${file.name}” is not a BioTop project. A project is a .biotop.json or .biotop.zip file.${isBody ? ' A body from another program is opened with “Import a body”.' : ''}`
+          : `„${file.name}” to nie jest projekt BioTopu. Projekt to plik .biotop.json albo .biotop.zip.${isBody ? ' Bryłę z innego programu otwiera przycisk „Wczytaj bryłę”.' : ''}`);
+      }
       const specObj = parsed.spec ? parsed.spec : parsed;
       closeProjectsModal();
       showLoading(window.currentLang === 'en' ? 'Importing project...' : 'Importowanie projektu z pliku...');
@@ -276,14 +328,16 @@ export function createProjectManager({
         json_text: JSON.stringify(specObj),
         stop_at_stage: parsed.active_stage || 4,
         provider_label: `Plik: ${file.name}`,
+        from_file: true,
       }, 'Błąd importu pliku projektu');
       activeProjectId = null;
       activeProjectName = data.spec?.project_name || null;
       isDirty = false;
       applyStateToUI(data, true);
+      window.restoreSplitSettings?.(parsed.spec ? parsed.split : null);
       updateProjectBarUI();
     } catch (e) {
-      alert(`Import error: ${e.message || e}`);
+      alert(e.message || String(e));
     } finally {
       hideLoading();
       input.value = '';

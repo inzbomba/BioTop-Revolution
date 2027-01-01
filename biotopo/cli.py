@@ -159,6 +159,7 @@ def build_parser() -> argparse.ArgumentParser:
     pj_start.add_argument("--ref", dest="reference_ids", action="append", default=[], help="ID referencji obraz/wideo (można powtarzać)")
     pj_start.add_argument("--critic-provider", default=None, help="Dostawca Krytyka AI")
     pj_start.add_argument("--critic-model", default=None, help="Model Krytyka AI")
+    pj_start.add_argument("--critic-effort", default=None, help="Poziom myślenia Krytyka AI (bez podania: taki jak budowniczego)")
     pj_start.add_argument("--architect-provider", default=None, help="Dostawca Architekta AI")
     pj_start.add_argument("--architect-model", default=None, help="Model Architekta AI")
     pj_start.add_argument("--wait", action="store_true", help="Czekaj na zakończenie zadania")
@@ -330,6 +331,9 @@ def _dispatch(args: argparse.Namespace, client: BiotopoClient) -> Any:
         res = client.final_check(h_mm=args.h)
         if not args.json:
             fc = res.get("final_check") or {}
+            verdict = fc.get("verdict") or {}
+            if verdict.get("pl"):
+                print(f"{verdict.get('icon', '')} {verdict['pl']}")
             print(
                 f"Gotowa bryła: zapas p98 {fc.get('sf_p98')} | p99.9 {fc.get('sf_p999')} | najgorszy punkt "
                 f"{fc.get('sf_max_excl')} w {fc.get('hotspot_mm')} | szacunek {fc.get('safety_factor_coarse')} | "
@@ -393,6 +397,7 @@ def _dispatch(args: argparse.Namespace, client: BiotopoClient) -> Any:
                 reference_ids=list(args.reference_ids),
                 critic_provider=args.critic_provider,
                 critic_model=args.critic_model,
+                critic_effort=args.critic_effort,
                 architect_provider=args.architect_provider,
                 architect_model=args.architect_model,
             )

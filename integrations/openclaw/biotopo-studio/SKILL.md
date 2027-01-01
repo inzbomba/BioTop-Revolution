@@ -19,6 +19,20 @@ Ten skill uczy asystenta **OpenClaw** dwukierunkowej wymiany danych z działają
 
 ---
 
+## 0. Ty projektujesz, generator robi bryłę
+
+1. Pobierz polecenie projektowe i zasady dla zadania (to samo dostaje AI na ekranie):
+```bash
+curl -fsS --get http://127.0.0.1:8080/api/ai/knowledge --data-urlencode 'task=polecenie użytkownika' -d prompt=1
+```
+2. Pomyśl, którędy siły płyną do podłoża, wyprowadź z tego całą formę i napisz pełny projekt `BionicSpec`. Charakter formy wynika ze słów użytkownika; cele, które wymienił (np. dużo światła), podaj w `design_preferences.priorities`. Zbuduj go generatorem: `./biotop_cli.sh exchange import model.json --assistant openclaw --stage 3 --json`.
+3. Obejrzyj obraz, nazwij 1–3 konkretne wady i popraw tylko je (`patch`), co najmniej raz.
+4. Sprawdź gotową bryłę (`POST /api/final_check`) i oddaj STL z generatora bez przeróbek. Nie buduj bryły własnym kodem: użytkownik nie mógłby jej zmieniać.
+
+W MCP: `biotopo_get_design_knowledge`, `biotopo_build_form(project=…)`, poprawki `biotopo_build_form(changes=…)`, `biotopo_final_check`. `POST /api/sketch` (`biotopo_force_sketch`) to tylko podgląd dróg sił: pręty i płyty, bez powłok i żeber.
+
+---
+
 ## 1. Sprawdzenie połączenia i autoryzacji
 
 1. Sprawdź czy serwer działa:
@@ -83,7 +97,7 @@ Jeśli `has_pending` jest `true`, przeczytaj `task.prompt`, `task.design_prefere
    - `metrics.solver_meta.connected_components == 1`
    - `metrics.print_report.is_watertight == true`
    - `metrics.solver_meta.safety_factor >= target_safety_factor`
-   - `metrics.bed_fit.fits_on_bed == true` (lub podziel pod stół z bionicznym podziałem: `POST /api/stage/print_prep` z `split_for_bed=true`, `split_style="bio_wave_2d"`, `seam_clearance_mm=0.20`, `stress_guided=true`, albo `./biotop_cli.sh stage 4 --split --printer creality_k1`)
+   - `metrics.bed_fit.fits_on_bed == true` (lub podziel pod stół z bionicznym podziałem: `POST /api/stage/print_prep` z `split_for_bed=true`, `split_mode="auto"`, `stress_guided=true`, albo `./biotop_cli.sh stage 4 --split --printer creality_k1`)
   - Do równoległego porównania do 3 koncepcji użyj Galerii Wariantów A/B/C: `POST /api/variants/generate` → `GET /api/variants/latest` → `POST /api/variants/select`.
 5. **Jeśli realizowałeś zadanie ze skrzynki**, zamknij je przy ostatnim imporcie flagą `--complete-task --notes "..."` lub osobnym poleceniem:
    ```bash

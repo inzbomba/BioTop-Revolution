@@ -254,6 +254,19 @@ const PARAM_LABELS_EN = {
   printer_profile: 'Printer Profile',
 };
 
+const RESULT_LABELS = {
+  clip_to_bounding_box: ['Przytnij do gabarytu', 'Clip to the bounding box'], added_branches: ['dołożone gałęzie', 'added branches'], voxel_size_mm: ['oczko siatki [mm]', 'grid cell [mm]'],
+  safety_factor: ['zapas (szacunek)', 'safety factor (estimate)'], max_von_mises_mpa: ['największe naprężenie [MPa]', 'highest stress [MPa]'], max_displacement_mm: ['ugięcie [mm]', 'deflection [mm]'],
+  mass_g: ['masa [g]', 'mass [g]'], selected_mass_g: ['masa [g]', 'mass [g]'], volume_cm3: ['objętość [cm³]', 'volume [cm³]'], faces: ['trójkąty siatki', 'mesh triangles'], smoothing_iterations: ['wygładzanie', 'smoothing'], organic_blend_radius: ['promień przejść [mm]', 'blend radius [mm]'],
+  strokes: ['ramiona i płyty', 'limbs and plates'], zones: ['strefy', 'zones'],
+};
+
+/** A parameter or a result in the words of the page. */
+export function paramLabel(key, isEn) {
+  const own = RESULT_LABELS[key];
+  return own ? own[isEn ? 1 : 0] : (isEn ? PARAM_LABELS_EN : PARAM_LABELS_PL)[key] || String(key).replaceAll('_', ' ');
+}
+
 function defaultEscapeHtml(val) {
   return String(val ?? '')
     .replace(/&/g, '&amp;')
@@ -935,12 +948,12 @@ export function createAiCopilotController(ctx = {}) {
     return true;
   }
 
-  function renderParamsSection(paramsObj, designPrompt = '') {
+  function renderParamsSection(paramsObj, designPrompt = '', forces = null) {
     const paramsEl = document.getElementById('copilotOmniParams');
     if (!paramsEl) return;
 
     const entries = (paramsObj && typeof paramsObj === 'object') ? Object.entries(paramsObj) : [];
-    if (entries.length === 0 && !designPrompt) {
+    if (entries.length === 0 && !designPrompt && !forces) {
       paramsEl.innerHTML = '';
       paramsEl.style.display = 'none';
       return;
@@ -975,13 +988,18 @@ export function createAiCopilotController(ctx = {}) {
     const btnRow = document.createElement('div');
     btnRow.className = 'copilot-param-actions';
 
-    if (entries.length > 0) {
+    if (entries.length > 0 || forces) {
       const btnApply = document.createElement('button');
       btnApply.type = 'button';
       btnApply.className = 'btn btn-primary btn-sm';
       btnApply.dataset.copilotApplyParams = '1';
-      btnApply.textContent = en ? '✅ Apply parameters' : '✅ Zastosuj parametry';
+      btnApply.textContent = forces ? (en ? '✅ Use these forces' : '✅ Użyj tych sił') : (en ? '✅ Apply parameters' : '✅ Zastosuj parametry');
       btnApply.addEventListener('click', () => {
+        if (forces && ctx.useForces?.(forces)) {
+          btnApply.textContent = en ? '✓ They are on the “AI decisions” card' : '✓ Są na karcie „Decyzje AI”';
+          btnApply.disabled = true;
+          if (!entries.length) return;
+        }
         if (applyPendingParams(paramsObj)) {
           btnApply.textContent = en ? '✓ Applied (Ctrl+Z undo)' : '✓ Zastosowano (Ctrl+Z cofa)';
           btnApply.disabled = true;
@@ -1267,6 +1285,8 @@ export function createAiCopilotController(ctx = {}) {
         current_diagnostics: gatherExtendedDiagnostics(),
         viewport_snapshot_base64: snapshotB64,
         allow_llm_fallback: options.allowLlmFallback !== false,
+        description: document.getElementById('aiPromptInput')?.value.trim() || '',
+        forces: ctx.shownForces?.() || null,
       };
 
       let data = await postJson(
@@ -1318,7 +1338,7 @@ export function createAiCopilotController(ctx = {}) {
       lastActions = Array.isArray(data?.actions) ? data.actions : [];
 
       renderReplySection(data, elapsedMs);
-      renderParamsSection(lastPendingParams, lastPendingDesignPrompt);
+      renderParamsSection(lastPendingParams, lastPendingDesignPrompt, data?.forces || null);
 
       const autoExecChecked = Boolean(document.getElementById('chkCopilotAutoExec')?.checked);
       const autoExecutedIndexes = new Set();

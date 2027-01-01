@@ -82,9 +82,9 @@
       "axis": "z",
       "rounded_mm": 0.0,
       "force_vector": [
-        15.0,
         0.0,
-        -45.0
+        0.0,
+        -9.81
       ]
     }
   ],
@@ -96,7 +96,7 @@
         [
           0.0,
           0.0,
-          -90.0
+          -88.8
         ],
         [
           0.0,
@@ -930,7 +930,63 @@
     "include_self_weight": true,
     "self_weight_factor": 1.0,
     "live_load_mass_kg": null,
-    "gravity_scales_live_load": true
+    "gravity_scales_live_load": true,
+    "load_cases": [
+      {
+        "name": "full"
+      },
+      {
+        "name": "push_x+",
+        "pattern": "push_x+",
+        "push_n": 1.0
+      },
+      {
+        "name": "push_x-",
+        "pattern": "push_x-",
+        "push_n": 1.0
+      },
+      {
+        "name": "push_y+",
+        "pattern": "push_y+",
+        "push_n": 1.0
+      },
+      {
+        "name": "push_y-",
+        "pattern": "push_y-",
+        "push_n": 1.0
+      }
+    ],
+    "forces": [
+      {
+        "id": "F1",
+        "label": {
+          "pl": "Oprawka, żarówka i kabel",
+          "en": "Holder, bulb and cable"
+        },
+        "value": 1.0,
+        "why": {
+          "pl": "Z zapasem na cięższą żarówkę.",
+          "en": "With room for a heavier bulb."
+        },
+        "carried_by": [
+          "obciazenie_korony"
+        ]
+      },
+      {
+        "id": "side",
+        "label": {
+          "pl": "Pchnięcie z boku",
+          "en": "Push from the side"
+        },
+        "value": 1.0,
+        "unit": "N",
+        "direction": "any_side",
+        "why": {
+          "pl": "10% ciężaru, który rzecz niesie: przybliżenie, nie norma.",
+          "en": "10% of the weight the thing carries: a rule of thumb, not a standard."
+        }
+      }
+    ]
   },
   "optimizer": {
     "method": "sko_tree",

@@ -879,10 +879,7 @@ export function createRenderStudio({ THREE, renderer, scene, camera, controls, o
     const mode = activeBackdropMode;
     let targetId = mode;
     if (mode === 'auto') {
-      targetId = detectBackdropFromContext(lastContextInfo);
-      if (targetId === 'studio_dark' && activeTheme === 'light') {
-        targetId = 'studio_light';
-      }
+      targetId = 'engineering_lab';                                  // the calm navy blue for every project; rooms and gardens are there to be chosen
     }
     if (targetId === 'custom_image' && !customBackdropImg) {
       targetId = activeTheme === 'light' ? 'studio_light' : 'studio_dark';
@@ -1155,23 +1152,30 @@ export function createRenderStudio({ THREE, renderer, scene, camera, controls, o
     }
   }
 
-  function captureStudioPng({ filename = 'biotop_render.png', theme = activeTheme } = {}) {
+  /** The view as a canvas, with the backdrop; `draw` replaces the plain render (e.g. the split curtain). */
+  function composeStudioCanvas({ theme = activeTheme, draw = null } = {}) {
     if (backdropDome.visible) {
       backdropDome.position.copy(camera.position);
     }
-    renderer.render(scene, camera);
+    if (draw) draw();
+    else renderer.render(scene, camera);
     const src = renderer.domElement;
-    if (!src || src.width === 0 || src.height === 0) return false;
+    if (!src || src.width === 0 || src.height === 0) return null;
 
     const out = document.createElement('canvas');
     out.width = src.width;
     out.height = src.height;
     const ctx = out.getContext('2d');
-    if (!ctx) return false;
+    if (!ctx) return null;
 
     drawBackdropTo2D(ctx, out.width, out.height, { theme });
     ctx.drawImage(src, 0, 0);
+    return out;
+  }
 
+  function captureStudioPng({ filename = 'biotop_render.png', theme = activeTheme } = {}) {
+    const out = composeStudioCanvas({ theme });
+    if (!out) return false;
     const dataUrl = out.toDataURL('image/png');
     const a = document.createElement('a');
     a.href = dataUrl;
@@ -1233,6 +1237,7 @@ export function createRenderStudio({ THREE, renderer, scene, camera, controls, o
     cancelCameraAnimation,
     tick,
     captureStudioPng,
+    composeStudioCanvas,
     getState,
     dispose,
   };

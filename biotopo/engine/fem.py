@@ -5,7 +5,7 @@ Methods
 simp            : compliance minimisation, SIMP + density filter + Heaviside projection, OC update.
 bone_remodeling : Huiskes-type adaptive bone remodeling (Wolff's law). Stimulus = strain-energy density
                   per unit mass, with a 'lazy zone' where bone neither grows nor resorbs.
-sko_tree        : Mattheck's Soft-Kill-Option (derived from tree & bone growth). Stimulus = von Mises
+sko_tree        : Mattheck's Soft Kill Option (imitates the remodelling of bone; tree growth is his CAO). Stimulus = von Mises
                   stress; material grows where stress is high and is killed where it is low.
 
 All methods share the same FEM, filter and volume constraint, and include design-dependent

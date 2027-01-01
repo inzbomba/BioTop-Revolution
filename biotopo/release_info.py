@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import re
 import subprocess
 from importlib import metadata as importlib_metadata
@@ -15,7 +16,7 @@ APP_NAME = "BioTop Studio"
 APP_ID = "BioTopStudio"
 BUNDLE_ID = "tech.quantumidea.biotopstudio"
 DEFAULT_GITHUB_REPO = "inzbomba/BioTop-Revolution"
-FALLBACK_VERSION = "1.5.1"
+FALLBACK_VERSION = "1.8.0"
 
 ALLOWED_UI_ENV_KEYS: Tuple[str, ...] = (
     "GEMINI_API_KEY",
@@ -69,7 +70,7 @@ def load_env_file(env_path: Path) -> Dict[str, str]:
     if not env_path.is_file():
         return loaded
     try:
-        raw_lines = env_path.read_text(encoding="utf-8").splitlines()
+        raw_lines = env_path.read_text(encoding="utf-8-sig").splitlines()
     except Exception:
         return loaded
 
@@ -104,10 +105,29 @@ def find_install_manifest(app_root: Path) -> Optional[Path]:
 def read_install_manifest(manifest_path: Path) -> Dict[str, Any]:
     """Safely load install_manifest.json."""
     try:
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        data = json.loads(manifest_path.read_text(encoding="utf-8-sig"))      # PowerShell 5.1 writes it with a BOM
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
+
+
+def rescue_projects(app_root: Path, workspace: Path) -> int:
+    """Up to 1.5.1 the program on Windows did not read its manifest and kept the projects inside its own folder, which an uninstall deletes.
+    Copies them once to the folder of the user; a file that is already there stays. Returns how many files were copied."""
+    old, new = app_root / "workspace", workspace / "workspace"
+    done = new / ".projects_from_app_folder"
+    if not old.is_dir() or done.exists() or new.resolve() == old.resolve():
+        return 0
+    copied = 0
+    for src in old.rglob("*"):
+        dst = new / src.relative_to(old)
+        if src.is_file() and not src.is_symlink() and not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            copied += 1
+    new.mkdir(parents=True, exist_ok=True)
+    done.write_text(str(copied), encoding="utf-8")
+    return copied
 
 
 def bootstrap_runtime_env(app_root: Optional[Path] = None) -> Dict[str, Any]:
@@ -129,6 +149,10 @@ def bootstrap_runtime_env(app_root: Optional[Path] = None) -> Dict[str, Any]:
     ws_from_manifest = str(manifest.get("workspace_dir", "")).strip()
     if ws_from_manifest:
         os.environ.setdefault("BIOTOPO_WORKSPACE_DIR", ws_from_manifest)
+        try:
+            rescue_projects(root, Path(os.environ["BIOTOPO_WORKSPACE_DIR"]))
+        except OSError:                                              # nothing is lost: the old folder stays and the next start tries again
+            pass
 
     return manifest
 
@@ -169,13 +193,8 @@ def get_env_file_path(root_dir: Optional[Path] = None) -> Path:
 
 
 def mask_secret_value(val: str) -> str:
-    """Return a masked preview of a secret or env value without exposing full text."""
-    s = (val or "").strip()
-    if not s:
-        return ""
-    if len(s) <= 8:
-        return "••••" + s[-2:] if len(s) >= 2 else "••••"
-    return f"{s[:4]}...{s[-4:]}"
+    """Says only that a secret is there: no part of it goes back to the browser, not even its ends."""
+    return "••••" if (val or "").strip() else ""
 
 
 def _format_env_value(val: str) -> str:
@@ -230,18 +249,13 @@ def save_env_keys(updates: Dict[str, Optional[str]], root_dir: Optional[Path] = 
 
     content = "\n".join(new_lines).rstrip() + ("\n" if new_lines else "")
     tmp_path = env_path.with_name(f".{env_path.name}.tmp.{os.getpid()}")
-    tmp_path.write_text(content, encoding="utf-8")
-    if not existed and os.name == "posix":
-        try:
-            os.chmod(tmp_path, 0o600)
-        except OSError:
-            pass
-    tmp_path.replace(env_path)
-    if not existed and os.name == "posix":
-        try:
-            os.chmod(env_path, 0o600)
-        except OSError:
-            pass
+    tmp_path.unlink(missing_ok=True)
+    try:                                                             # only the owner reads it, from its first byte, also when it replaces an older file
+        with os.fdopen(os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+            f.write(content)
+        tmp_path.replace(env_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
     for k, val in normalized.items():
         if val:

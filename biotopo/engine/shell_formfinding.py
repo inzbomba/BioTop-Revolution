@@ -155,6 +155,7 @@ class ShellForm:
     outline: List[XY]
     holes: List[Dict[str, Any]]
     info: Dict[str, Any] = field(default_factory=dict)
+    spring_z: Union[float, Sequence[float]] = 0.0
 
     @property
     def h(self) -> float:
@@ -194,6 +195,143 @@ class ShellForm:
         d.update(n0_kN_m=round(self.n0, 4), thickness_m=self.thickness, grid_h_m=self.h,
                  nx=int(len(self.xs)), ny=int(len(self.ys)), nodes=int(self.inside.sum()))
         return d
+
+
+# ------------------------------------------------------------------------------------------- the flattest place
+FLAT_LIMIT, KNOCK_DOWN = 3.0, 0.2                 # wanted factor against buckling; share of the ideal value left by small errors of shape
+
+
+def flat_place(xs: np.ndarray, ys: np.ndarray, Z: np.ndarray, inside: np.ndarray, p_kpa: np.ndarray, thickness: float, e_mpa: float = 11000.0,
+               nu: float = 0.2) -> Optional[Dict[str, Any]]:
+    """Factor against buckling where the shell is flattest for its load (m, kPa, MPa); None for a grid too small to tell.
+
+    Doubly curved: p_cr = 0.2 * 2E / sqrt(3(1 - nu2)) * t2 / (R1 R2). Nearly a cylinder: the bending stiffness of the strip still
+    holds it, p_cr = 3 E t3 / (12 (1 - nu2) R3). Curvature and load are taken at the same place, over about a fifth of the span:
+    "flattest times heaviest" of different places gave a false alarm in a finished project. `e_mpa`: default is concrete in the long run.
+    """
+    from scipy.ndimage import distance_transform_edt, gaussian_filter
+
+    h = float(xs[1] - xs[0])
+    window = max(4.0 * h, 0.2 * float(min(np.ptp(xs[inside.any(1)]), np.ptp(ys[inside.any(0)]))))
+    away = distance_transform_edt(inside) * h
+    calm = away >= max(3.0 * h, 0.25 * window)
+    if int(calm.sum()) < 9:
+        return None
+    filled = Z[tuple(distance_transform_edt(~inside, return_indices=True)[1])]
+    load = np.where(inside, p_kpa, 0.0)
+
+    def smooth(q: np.ndarray) -> np.ndarray:
+        s = 0.25 * window / h
+        return gaussian_filter(np.where(inside, q, 0.0), s) / np.maximum(gaussian_filter(inside.astype(float), s), 1e-9)
+
+    zx, zy = np.gradient(filled, h)
+    zxx, zxy = np.gradient(zx, h)
+    zyx, zyy = np.gradient(zy, h)
+    core = away > 2.9 * h                                                         # second differences next to the edge mix in the filled values
+    zxx, zyy, zxy = (np.where(core, q, 0.0) for q in (zxx, zyy, 0.5 * (zxy + zyx)))
+    share = np.maximum(smooth(core.astype(float)), 1e-9)
+    zxx, zyy, zxy, q = smooth(zxx) / share, smooth(zyy) / share, smooth(zxy) / share, smooth(load)
+    w2 = 1.0 + zx ** 2 + zy ** 2
+    gauss = (zxx * zyy - zxy ** 2) / w2 ** 2
+    mean = ((1.0 + zy ** 2) * zxx - 2.0 * zx * zy * zxy + (1.0 + zx ** 2) * zyy) / (2.0 * w2 ** 1.5)
+    k1 = np.abs(mean) + np.sqrt(np.maximum(mean ** 2 - gauss, 0.0))               # the stronger curvature
+    e = e_mpa * 1e3
+    double = KNOCK_DOWN * 2.0 * e / math.sqrt(3.0 * (1.0 - nu ** 2)) * thickness ** 2 * np.abs(gauss)
+    strip = 3.0 * e * thickness ** 3 / (12.0 * (1.0 - nu ** 2)) * k1 ** 3
+    factor = np.where(calm, np.maximum(double, strip) / np.maximum(q, 1e-9), np.inf)
+    i, j = np.unravel_index(int(np.argmin(factor)), factor.shape)
+    return {"factor": round(float(np.quantile(factor[calm], 0.05)), 2), "at_m": [round(float(xs[i]), 2), round(float(ys[j]), 2)],
+            "radius_m": round(float(1.0 / math.sqrt(max(abs(float(gauss[i, j])), 1e-9))), 1), "limit": FLAT_LIMIT, "e_mpa": e_mpa}
+
+
+def flat_notice(flat: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    from biotopo.notices import below, notice, pl_num
+
+    if flat is None or flat["factor"] >= flat["limit"]:
+        return None
+    k, at = below(float(flat["factor"]), float(flat["limit"])), f"x = {flat['at_m'][0]:g} m, y = {flat['at_m'][1]:g} m"
+    return notice(
+        "shell_too_flat",
+        f"Powłoka jest za płaska koło {pl_num(at.replace(', y', '; y'))}: zapas na wyboczenie ze wzoru ok. {pl_num(k)}, a potrzeba co najmniej {flat['limit']:g}. Ugięcie tego nie pokaże. "
+        "Podnieś szczyt, obniż łuki otworów (szczyt otworu wyraźnie niżej niż szczyt powłoki), pogrub powłokę albo dodaj żebra.",
+        f"The shell is too flat near {at}: the factor against buckling from the formula is about {k}, at least {flat['limit']:g} is needed. The deflection does not show it. "
+        "Raise the crown, lower the arches of the openings (their top well below the top of the shell), thicken the shell or add ribs.")
+
+
+# ------------------------------------------------------------------------------------------- a project from the form
+def shell_spec(form: "ShellForm", project_name: str = "Powloka_Z_Rownowagi", material_id: str = "reinforced_concrete", model_scale: float = 50.0, live_kpa: float = 1.0):
+    """BionicSpec of a found form: the shell, a rim that stands on the ground, an arch along each opening, supports along the rim and
+    a load on the whole surface and on each half. Model mm = m * 1000 / model_scale, moved to the middle of the envelope."""
+    from biotopo.models import BionicParameters, BionicSpec, FunctionalZone, LoadSettings, OrganicStroke
+
+    k = 1000.0 / float(model_scale)
+    outline = np.asarray(form.outline, float)
+    z_in = form.Z[form.inside]
+    edge = _rim_heights(form, outline)
+    rim = max(0.75 * form.thickness, 0.010 * float(np.ptp(outline, axis=0).max()))                 # radius [m]
+    lo = np.array([*outline.min(0), min(float(edge.min()), float(z_in.min()))]) - rim
+    hi = np.array([*outline.max(0), float(z_in.max()) + 0.5 * form.thickness]) + np.array([rim, rim, 0.0])
+    mid = 0.5 * (lo + hi)
+
+    def mm(pts: np.ndarray) -> List[Tuple[float, float, float]]:
+        return [tuple(round(float(v), 3) for v in q) for q in (np.asarray(pts, float) - mid) * k]
+
+    sd = form.primitive(model_scale=model_scale)
+    g = sd["grid"]
+    g["x0_mm"], g["y0_mm"] = round(g["x0_mm"] - mid[0] * k, 4), round(g["y0_mm"] - mid[1] * k, 4)
+    sd["z_mid_mm"] = [[None if v is None else round(v - mid[2] * k, 4) for v in row] for row in sd["z_mid_mm"]]
+    sd["openings"] = [{**o, "polygon_mm": [(round(a - mid[0] * k, 3), round(b - mid[1] * k, 3)) for a, b in o["polygon_mm"]]} for o in sd["openings"]]
+    strokes = [OrganicStroke(name="powloka", kind="shell", points=[], shell_data={q: sd[q] for q in ("grid", "z_mid_mm", "thickness_mm", "openings")})]
+
+    def line(name: str, pts: np.ndarray, r: float) -> None:
+        for n, i in enumerate(range(0, len(pts) - 1, 5), 1):
+            strokes.append(OrganicStroke(name=f"{name}_{n}", kind="spine", points=mm(pts[i:i + 6]), radius_start=round(r * k, 3), radius_end=round(r * k, 3)))
+
+    holes = [np.asarray(q["polygon"], float) for q in form.holes]
+    ring = np.column_stack([outline, edge])
+    ring = _even(np.vstack([ring, ring[:1]]), 48)
+    free = np.zeros(len(ring), bool)
+    for poly in holes:
+        free |= points_in_polygon(ring[:, 0], ring[:, 1], poly)
+    for n, run in enumerate(_runs(~free), 1):
+        line(f"obrzeze_{n}", ring[run], rim)
+    for n, q in enumerate(form.holes, 1):
+        poly = np.column_stack([np.asarray(q["polygon"], float), np.asarray(q["edge_z"], float)])
+        poly = _even(np.vstack([poly, poly[:1]]), 48)
+        for m, run in enumerate(_runs(points_in_polygon(poly[:, 0], poly[:, 1], outline)), 1):
+            line(f"luk_otworu_{n}_{m}", poly[run], rim)
+    feet = [i for i in range(0, len(ring) - 1, 3) if not free[i]]
+    zones = [FunctionalZone(name=f"podpora_{n}", role="anchor", shape="box", center=mm(ring[i:i + 1])[0], radius=round(rim * k, 3), hole_radius=round(rim * k, 3), height=round(rim * k, 3)) for n, i in enumerate(feet, 1)]
+    loads = LoadSettings(model_scale=float(model_scale), include_self_weight=True, snow_kpa=float(live_kpa),
+                         load_cases=[{"name": n, "pattern": n} for n in ("full", "half_x-", "half_x+", "half_y-", "side_y+")])
+    return BionicSpec(
+        project_name=project_name, description="Powłoka z równowagi sił: pod równym ciężarem jest ściskana, a obrzeże i łuki otworów przejmują rozpór.",
+        bounding_box_mm=tuple(round(float(v) * k * 1.02, 3) for v in hi - lo), material=material_id, strokes=strokes, zones=zones, loads=loads,
+        bionic=BionicParameters(archetype="organic_sculpt", bio_pattern="solid", construction_mode="solid_shell", internal_core_mode="monolithic_solid", spatial_freedom=0.0, added_branches=False,
+                                organic_blend_radius=max(1.5, round(0.5 * rim * k, 3)), flat_base_cut=False))
+
+
+def _rim_heights(form: "ShellForm", outline: np.ndarray) -> np.ndarray:
+    return _edge_z_list(form.spring_z, len(outline))
+
+
+def _even(pts: np.ndarray, n: int) -> np.ndarray:
+    """`n` + 1 points at even distances along a polyline."""
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+    return np.column_stack([np.interp(np.linspace(0.0, s[-1], n + 1), s, pts[:, i]) for i in range(pts.shape[1])])
+
+
+def _runs(ok: np.ndarray) -> List[slice]:
+    """Unbroken runs of at least two points."""
+    out, start = [], None
+    for i, v in enumerate([*ok, False]):
+        if v and start is None:
+            start = i
+        elif not v and start is not None:
+            if i - start >= 2:
+                out.append(slice(start, i))
+            start = None
+    return out
 
 
 # ------------------------------------------------------------------------------------------- solver
@@ -452,7 +590,11 @@ def solve_shell_form(
         max_slope_deg=_max_slope_deg(Zfull, hg),
         warnings=warn,
     )
+    load_map = np.zeros_like(X)
+    load_map[inside] = p
+    info["flattest"] = flat_place(xs, ys, Zfull, inside, load_map, float(thickness))
+    info["notices"] = [q for q in (flat_notice(info["flattest"]),) if q]
     holes_public = [{"name": hh["name"], "polygon": [(float(a), float(b)) for a, b in hh["poly"]],
                      "edge_z": [float(v) for v in hh["z"]]} for hh in hole_list]
     return ShellForm(xs=xs, ys=ys, Z=Zfull, inside=inside, thickness=float(thickness), n0=float(n0_val),
-                     outline=[(float(a), float(b)) for a, b in poly], holes=holes_public, info=info)
+                     outline=[(float(a), float(b)) for a, b in poly], holes=holes_public, info=info, spring_z=spring_z)

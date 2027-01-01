@@ -10,7 +10,22 @@ import json
 import math
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
+
+
+# shape == 'polygon': which world coordinates the two polygon numbers mean, and the extrusion direction, per `axis`
+POLYGON_AXES: Dict[str, Tuple[int, int, int]] = {"x": (1, 2, 0), "y": (0, 2, 1), "z": (0, 1, 2)}
+
+
+def polygon_zone_bounds(zone: "FunctionalZone") -> List[Tuple[float, float]]:
+    """World (min, max) per axis of a polygon zone."""
+    ia, ib, ic = POLYGON_AXES[zone.axis]
+    out: List[Tuple[float, float]] = [(0.0, 0.0)] * 3
+    for i, k in ((ia, 0), (ib, 1)):
+        vals = [float(p[k]) for p in zone.polygon_xy or ()]
+        out[i] = (min(vals), max(vals))
+    out[ic] = (float(zone.center[ic]) - 0.5 * float(zone.height), float(zone.center[ic]) + 0.5 * float(zone.height))
+    return out
 
 
 class FunctionalZone(BaseModel):
@@ -30,7 +45,10 @@ class FunctionalZone(BaseModel):
     shape: Literal["cylinder", "sphere", "box", "dome", "ellipsoid", "polygon"] = Field(default="cylinder")
     polygon_xy: Optional[List[Tuple[float, float]]] = Field(
         default=None,
-        description="2D polygon vertices [(x, y), ...] in mm extruded along Z when shape == 'polygon'",
+        description=(
+            "Polygon vertices in absolute mm, extruded over `height` along `axis` when shape == 'polygon': "
+            "[(x, y), ...] for axis 'z' (default), [(x, z), ...] for 'y', [(y, z), ...] for 'x'"
+        ),
     )
     center: Tuple[float, float, float] = Field(default=(0.0, 0.0, 0.0))
     radius: float = Field(default=8.0, gt=0.0, description="Outer radius / half-width X [mm]")
@@ -43,7 +61,8 @@ class FunctionalZone(BaseModel):
     )
     add_solid_boss: Optional[bool] = Field(
         default=None,
-        description="Whether a 'load' zone adds a solid boss block (None = legacy auto; False = surface load only without protruding boss)",
+        description="Whether a zone adds a solid boss block (None = legacy auto; False = surface load only without protruding boss). "
+            "For an anchor: False = held at the body as it is, without a pad of its own",
     )
     preserve_exact_thickness: bool = Field(
         default=False,
@@ -139,7 +158,7 @@ class OrganicStroke(BaseModel):
         default="spine",
         description=(
             "spine = smooth tapered curve/branch; ring = torus loop (points[0]=center, optional points[1]=normal vector); "
-            "plate = flat/beveled wide loft ribbon along polyline; shell = heightfield funicular shell; "
+            "plate = flat/beveled wide loft ribbon along polyline, reaching half its thickness beyond the first and the last point (length = distance of the points + thickness); shell = heightfield funicular shell; "
             "wall = planar panel with polygon/mask openings; cutout = smooth subtraction"
         ),
     )
@@ -160,7 +179,7 @@ class OrganicStroke(BaseModel):
         default=0.0,
         ge=0.0,
         le=5000.0,
-        description="Distributed surface pressure [kPa] applied directly onto plate strokes without creating load boss blocks",
+        description="Distributed surface pressure [kPa] of the real object on a plate stroke: force = pressure x plan area; overlapping plates load a spot once, with the larger pressure",
     )
     group: Optional[str] = Field(
         default=None,
@@ -181,6 +200,14 @@ class OrganicStroke(BaseModel):
     )
     thickness_end: Optional[float] = Field(
         default=None, gt=0.0, le=5000.0, description="Explicit total thickness at end [mm] (decouples from width)"
+    )
+    corner_mm: Optional[float] = Field(
+        default=None, ge=0.0, le=5000.0,
+        description="For kind == 'plate': radius [mm] of the corners at both ends, seen from above the plate; None or 0 = cut straight like a board, half the width = a round end. The ends lie half the thickness beyond the first and the last point: a board 800 mm long and 18 mm thick has its points at -391 and 391",
+    )
+    edge_curl_mm: Optional[float] = Field(
+        default=None, ge=-500.0, le=500.0,
+        description="For kind == 'plate' with an explicit width and thickness: how far its edge turns softly out of the plane [mm], towards `plane_normal` (upwards without it) when positive, the other way when negative; None or 0 = a flat edge. For a seat or a back the edge turns away from the person, by 3 to 4% of the width",
     )
     plane_normal: Optional[Tuple[float, float, float]] = Field(
         default=None,
@@ -252,7 +279,7 @@ class LoadCase(BaseModel):
     name: str = Field(default="", description="Optional label for the load case")
     pattern: str = Field(
         default="full",
-        description="Pattern: 'full', 'half_x-', 'half_x+', 'half_y-', 'side_y+', 'point', 'thermal', 'wind+', 'wind-'",
+        description="Pattern: 'full', 'half_x-', 'half_x+', 'half_y-', 'side_y+', 'point', 'thermal', 'wind+', 'wind-', 'push_x+', 'push_x-', 'push_y+', 'push_y-' (all loads and a sideways push of push_n newtons where they act). 'point' = only the force P down at (x, y): zones, loaded plates and snow do NOT act in this case (own weight does); to have both, give a small load zone and a 'full' case",
     )
     factor: float = Field(default=1.0, description="Multiplier for mechanical loads in this case")
     self_weight: Optional[float] = Field(
@@ -276,6 +303,69 @@ class LoadCase(BaseModel):
     x: Optional[float] = Field(default=None, description="Point load X coordinate [mm] when pattern='point'")
     y: Optional[float] = Field(default=None, description="Point load Y coordinate [mm] when pattern='point'")
     P: Optional[float] = Field(default=None, description="Point load magnitude [N] when pattern='point'")
+    push_n: Optional[float] = Field(default=None, ge=0.0, description="Sideways force [N] of the patterns push_x+ ... push_y-, spread like the other loads")
+    zones: List[str] = Field(default_factory=list, description="Names of the load zones that act in this case; empty = all of them (e.g. a back is pushed only while somebody sits)")
+    reverse: Optional[str] = Field(default=None, description="Name of a load zone whose force acts the opposite way in this case (pulling instead of pushing)")
+
+
+class SurfaceLoad(BaseModel):
+    """Vertical load spread over the top of the finished body inside a box; used by final_check only.
+
+    Every (x, y) column carries it once, on its highest surface within the z range. Give either `kpa` or `total_n`.
+    """
+
+    name: str = Field(default="surface_load")
+    kpa: Optional[float] = Field(default=None, ge=0.0, le=5000.0, description="Pressure of the real object [kPa], per plan area")
+    total_n: Optional[float] = Field(default=None, ge=0.0, description="Total force [N] spread evenly over the loaded plan area (instead of kpa)")
+    x_mm: Optional[Tuple[float, float]] = Field(default=None, description="X range [min, max] in body coordinates; None = whole body")
+    y_mm: Optional[Tuple[float, float]] = Field(default=None, description="Y range [min, max]; None = whole body")
+    z_mm: Optional[Tuple[float, float]] = Field(default=None, description="Z range of the loaded surface; None = any height")
+    permanent: bool = Field(
+        default=False,
+        description="True = finishes, paving, equipment: acts in every load case like self weight and adds its mass to the vibration check",
+    )
+
+    @model_validator(mode="after")
+    def _check(self) -> "SurfaceLoad":
+        if (self.kpa is None) == (self.total_n is None):
+            raise ValueError(f"surface_loads '{self.name}': podaj dokładnie jedno z pól kpa, total_n.")
+        if not all(math.isfinite(float(v)) for v in (self.kpa, self.total_n) if v is not None):
+            raise ValueError(f"surface_loads '{self.name}': wartość musi być skończona.")
+        for key in ("x_mm", "y_mm", "z_mm"):
+            r = getattr(self, key)
+            if r is not None and not (math.isfinite(r[0]) and math.isfinite(r[1]) and r[0] < r[1]):
+                raise ValueError(f"surface_loads '{self.name}': {key} musi być zakresem [min, max].")
+        return self
+
+
+class Words(BaseModel):
+    """The same short text in both languages of the program."""
+
+    pl: str = Field(default="", max_length=300)
+    en: str = Field(default="", max_length=300)
+
+
+class PlannedForce(BaseModel):
+    """One force as people talk about it, e.g. "Books: 40 kg". The check counts the zones, plates and cases; this row says which of them carry it."""
+
+    id: str = Field(default="", max_length=12)
+    label: Words = Field(default_factory=Words)
+    value: float = Field(default=0.0, ge=0.0, le=1.0e9, description="Working value, without a safety factor")
+    unit: Literal["kg", "kg/m2", "N", "kPa"] = "kg"
+    direction: Literal["down", "up", "side", "any_side"] = Field(default="down", description="any_side = a push checked from all sides, as load cases")
+    times: int = Field(default=1, ge=1, le=100, description="How many equal ones, e.g. 4 coats; `value` is one of them")
+    both: bool = Field(default=False, description="Also the opposite way (pushing and pulling)")
+    instead: bool = Field(default=False, description="Never acts together with the other weights, e.g. the same person on the edge of the seat")
+    why: Words = Field(default_factory=Words, description="One sentence: where the value comes from")
+    source: Literal["described", "assumed", "user"] = Field(default="assumed", description="A number of the description or of the user is kept exactly; an assumption is only a hint")
+    on: bool = True
+    area_m2: Optional[float] = Field(default=None, gt=0.0, le=1.0e6, description="For kg/m2: the surface it lies on, so that people see the whole weight")
+    carried_by: List[str] = Field(default_factory=list, max_length=64, description="Names of load zones, loaded plates or surface_loads, or 'snow_kpa' / 'wind_kpa'. A push from any side stays []: four load cases push_x+, push_x-, push_y+, push_y- with push_n carry it. The check compares the size: clearly less than value x times stops the verdict")
+
+    @field_validator("label", "why", mode="before")
+    @classmethod
+    def _plain_text(cls, v: Any) -> Any:
+        return {"pl": v[:300], "en": v[:300]} if isinstance(v, str) else v
 
 
 class LoadSettings(BaseModel):
@@ -287,7 +377,7 @@ class LoadSettings(BaseModel):
         default=1.0, ge=0.1, le=20.0, description="Multiplier for gravity + point loads (impact, acceleration)"
     )
     snow_kpa: float = Field(default=0.0, ge=0.0, le=10.0, description="Snow / roof load [kPa] (architecture)")
-    wind_kpa: float = Field(default=0.0, ge=0.0, le=5.0, description="Wind pressure [kPa], both directions")
+    wind_kpa: float = Field(default=0.0, ge=0.0, le=5.0, description="Wind pressure [kPa]; the final check blows from four sides: along wind_dir_deg and at a right angle, both ways")
     wind_dir_deg: float = Field(default=0.0, description="Wind azimuth in XY plane [deg]")
     load_combination: Literal["simultaneous", "separate"] = Field(
         default="simultaneous",
@@ -326,22 +416,59 @@ class LoadSettings(BaseModel):
         default=0.0,
         description="Uniform temperature change ΔT [K] for thermal pre-strain in final_check",
     )
+    floor_friction: float = Field(
+        default=0.3, ge=0.05, le=1.0,
+        description="Friction between the feet and the floor for things that only stand: 0.3 = plastic or wood on a smooth floor, about 0.5 = rubber pads glued under the feet",
+    )
+    founded: bool = Field(
+        default=False,
+        description="The user says that the feet of this building are anchored in a foundation: it does not stand loose, and the check tells the moment and the forces the foundation has to take. Only the user may set it, not an AI",
+    )
     load_cases: List[LoadCase] = Field(
         default_factory=list,
         description="Optional load case definitions for final_check envelope analysis",
     )
+    surface_loads: List[SurfaceLoad] = Field(
+        default_factory=list,
+        max_length=64,
+        description="Area loads on top of the finished body for final_check: people, snow drifts, and with permanent=true paving or equipment",
+    )
+    forces: List[PlannedForce] = Field(
+        default_factory=list,
+        max_length=24,
+        description="The forces in plain words, as the window lists them: {id, label, value, unit, source, carried_by}. A note beside the loads: it adds no load by itself",
+    )
+
+    carries_nothing: bool = Field(
+        default=False,
+        description="The thing carries nothing but itself (a vase, a sculpture): without any load the check computes its own weight and says so. Leave false when you only do not know the loads",
+    )
+
+    @field_validator("forces", mode="before")
+    @classmethod
+    def _readable_forces(cls, v: Any) -> Any:
+        """The list is a note: an entry that cannot be read must not cost the whole project."""
+        rows = []
+        for row in v if isinstance(v, (list, tuple)) else []:
+            try:
+                rows.append(row if isinstance(row, PlannedForce) else PlannedForce.model_validate(row))
+            except ValueError:
+                continue
+        return rows[:24]
 
 
 class OptimizerSettings(BaseModel):
-    method: Literal["simp", "stress_constrained", "bone_remodeling", "sko_tree", "auto_supreme", "hybrid_mix"] = Field(
+    method: Literal["simp", "stress_constrained", "bone_remodeling", "sko_tree", "auto_supreme", "hybrid_mix", "force_form"] = Field(
         default="simp",
         description=(
             "simp = classic compliance minimisation (OC); "
             "stress_constrained = Von Mises stress-driven SIMP targeting target_safety_factor; "
             "bone_remodeling = Huiskes strain-energy remodeling with lazy zone (Wolff's law); "
-            "sko_tree = Mattheck Soft-Kill-Option, stress-driven growth like trees/bones; "
+            "sko_tree = Mattheck Soft Kill Option, imitates bone remodelling: material that hardly works disappears; "
             "auto_supreme = adaptive fusion of all 4 biological/FEM optimization laws; "
-            "hybrid_mix = custom weighted blend of checked methods_mix"
+            "hybrid_mix = custom weighted blend of checked methods_mix; "
+            "force_form = form from forces for a solid part in a box: every force on its own and the worst one leads, `filter_radius_mm` = smallest thickness "
+            "kept during the optimisation, volume = volume_fraction of the bounding box, the body follows the found density without bars of its own"
         ),
     )
     methods_mix: List[str] = Field(
@@ -397,8 +524,13 @@ class OptimizerSettings(BaseModel):
         default="off",
         description=(
             "Final-body check (voxel FEM on the finished mesh, incl. internal core): 'auto' runs it after every "
-            "mesh build (+2-120 s), 'off' only on demand via POST /api/final_check."
+            "mesh build (+2-120 s), 'off' only on demand via POST /api/final_check. The program sets it: the value in a "
+            "project written by an AI is ignored, the choice of the user counts, and without one the body is checked."
         ),
+    )
+    final_check_by_user: bool = Field(
+        default=False,
+        description="True when the user chose `final_check` (POST /api/final_check/config). Set by the program, ignored in a project from an AI.",
     )
     final_check_solver: Literal["auto", "mg", "amg", "direct"] = Field(
         default="auto",
@@ -411,7 +543,7 @@ class OptimizerSettings(BaseModel):
     final_check_threads: Union[int, Literal["auto"]] = Field(
         default="auto",
         description=(
-            "Thread count for Voxel-MG in final_check: 'auto' (4 threads at >=200k free DOF, else 1) "
+            "Thread count for Voxel-MG in final_check: 'auto' (all cores but one; the numbers do not depend on it) "
             "or a positive integer."
         ),
     )
@@ -927,11 +1059,22 @@ class BionicParameters(BaseModel):
         le=1.0,
         description="Out-of-envelope 3D spatial expansion intensity (0=standard bounds, 1=bold non-standard 3D spatial architecture)",
     )
+    added_branches: bool = Field(
+        default=True,
+        description="May the program add branches of its own between the supports and the seat or load; false = only the members of the design, whatever the expression and expansion",
+    )
     bionic_flair: float = Field(
         default=0.55,
         ge=0.0,
         le=1.0,
         description="Bionic sculptural expressiveness & AI architectural imagination (0=restrained CAD, 0.55=balanced bionic, 1=avant-garde organic sculpture)",
+    )
+    material_purpose: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="What the material is for: 0 = spare it (fitting and rounds slim to the required factor), 0.5 or empty = as always, 1 = generous for comfort and looks (nothing is slimmed, wide soft joints, thicker seat and edges). "
+                    "Never lowers the required factor, the forces or the load cases",
     )
     bio_pattern: Literal[
         "solid",
@@ -964,11 +1107,16 @@ class BionicParameters(BaseModel):
         default_factory=dict,
         description="Normalized autofusion weights across biomimetic/mathematical strategies (sum=1.0)",
     )
-    volume_fraction: float = Field(default=0.28, ge=0.05, le=0.9, description="Material fraction of design domain")
+    volume_fraction: float = Field(default=0.28, ge=0.01, le=0.9, description="Material fraction of design domain (at least 0.05; the method `force_form` can go down to 0.01)")
     cortical_shell_mm: float = Field(default=1.8, ge=0.4, le=200.0, description="Shell thickness kept around infill")
     trabecular_scale_mm: float = Field(default=7.5, ge=2.0, le=500.0, description="Cell/vein spacing [mm]")
     trabecular_porosity: float = Field(default=0.42, ge=0.0, le=0.85, description="Porosity / rib relief depth")
     organic_blend_radius: float = Field(default=8.0, ge=1.5, le=250.0, description="Smooth SDF blend radius [mm]")
+    joint_blend_mm: Optional[float] = Field(default=None, ge=0.5, le=200.0, description="How softly rods and plates of a drawn skeleton run into each other [mm]; None = from organic_blend_radius, at most 4.2. The rounds raise it at a sharp fork")
+    even_smoothing: bool = Field(
+        default=False,
+        description="The surface is smoothed without shrinking: rods keep their thickness and get no waves from the grid. The program sets it for forms from an AI; False = as in earlier versions",
+    )
     smoothing_iterations: int = Field(default=8, ge=0, le=30)
     simp_iterations: int = Field(default=24, ge=5, le=80)
     hardware_profile: Literal["auto", "local_fast", "local_rtx3060", "high_end_workstation"] = Field(
@@ -1218,7 +1366,11 @@ class BionicParameters(BaseModel):
     )
     fenestration_mode: Literal["periodic", "beso"] = Field(
         default="periodic",
-        description="Fenestration mode: 'periodic' cell field or 'beso' mask",
+        description=(
+            "Pattern of `bionic_fenestration` windows; only 'periodic' exists. 'beso' is accepted from older projects, "
+            "built as 'periodic' and reported. For windows from forces use POST /api/fenestration/beso with a `wall` stroke."
+        ),
+        json_schema_extra={"enum": ["periodic"]},
     )
 
     @model_validator(mode="after")
@@ -1390,12 +1542,13 @@ class BionicParameters(BaseModel):
 class PrecastTendonSpec(BaseModel):
     """Post-tensioning tendon / duct specification for `bionic_precast`."""
 
-    arch_strands: int = Field(default=14, ge=0, le=120, description="Total Y1860 Ø15.7 strands in arch chord ducts")
-    deck_strands: int = Field(default=10, ge=0, le=120, description="Total Y1860 Ø15.7 strands in deck chord ducts")
-    tie_prestress_kn: float = Field(default=0.0, ge=0.0, le=50_000.0, description="External tie-rod prestress force [kN]")
-    duct_diameter_mm: float = Field(default=70.0, ge=1.0, le=100.0, description="Duct diameter [mm] (up to 100 mm)")
-    duct_count_per_chord: int = Field(default=2, ge=1, le=8, description="Parallel ducts per chord / rib")
-    spacing_mm: Optional[float] = Field(default=None, gt=0.0, description="Center-to-center spacing between ducts [mm]")
+    # none of these fields changes the split yet: no ducts are cut and no strands are sized (a notice says so when set)
+    arch_strands: int = Field(default=14, ge=0, le=120, description="Not used yet: total Y1860 Ø15.7 strands in arch chord ducts")
+    deck_strands: int = Field(default=10, ge=0, le=120, description="Not used yet: total Y1860 Ø15.7 strands in deck chord ducts")
+    tie_prestress_kn: float = Field(default=0.0, ge=0.0, le=50_000.0, description="Not used yet: external tie-rod prestress force [kN]")
+    duct_diameter_mm: float = Field(default=70.0, ge=1.0, le=100.0, description="Not used yet: duct diameter [mm]; the splitter cuts no ducts")
+    duct_count_per_chord: int = Field(default=2, ge=1, le=8, description="Not used yet: parallel ducts per chord / rib")
+    spacing_mm: Optional[float] = Field(default=None, gt=0.0, description="Not used yet: center-to-center spacing between ducts [mm]")
 
 
 class PrecastSplitSpec(BaseModel):
@@ -1403,23 +1556,95 @@ class PrecastSplitSpec(BaseModel):
 
     material: str = Field(default="concrete", description="Precast material key ('concrete', 'concrete_dry', 'concrete_mortar')")
     density_kg_m3: float = Field(default=2500.0, gt=100.0, le=10_000.0)
-    f_cd_mpa: float = Field(default=30.0, gt=1.0, le=200.0)
+    f_cd_mpa: float = Field(default=30.0, gt=1.0, le=200.0, description="Not used by the splitter; give it to final_check.precast_joints")
     friction_mu: float = Field(default=0.60, gt=0.05, le=1.5)
-    gamma_friction: float = Field(default=1.25, ge=1.0, le=3.0)
+    gamma_friction: float = Field(default=1.25, ge=1.0, le=3.0, description="Not used by the splitter; give it to final_check.precast_joints")
     max_module_mass_kg: float = Field(default=18_500.0, gt=100.0, le=500_000.0)
-    transport_limit_mm: Tuple[float, float, float] = Field(default=(13_500.0, 3_800.0, 4_000.0))
+    transport_limit_mm: Tuple[float, float, float] = Field(
+        default=(13_500.0, 3_800.0, 4_000.0), description="Largest box of an element [mm]; an element may be turned to fit"
+    )
     max_forms: int = Field(default=5, ge=1, le=32)
     min_wall_mm: float = Field(default=40.0, ge=1.0, le=500.0)
-    cover_mm: float = Field(default=45.0, ge=1.0, le=300.0)
+    cover_mm: float = Field(default=45.0, ge=1.0, le=300.0, description="Not used yet: concrete cover of ducts [mm]")
     pad_thickness_mm: float = Field(default=8.0, ge=0.0, le=100.0)
-    pad_E_mpa: float = Field(default=600.0, gt=1.0, le=100_000.0)
+    pad_E_mpa: float = Field(default=600.0, gt=1.0, le=100_000.0, description="Not used by the splitter; give it to final_check.precast_joints")
     clearance_mm: float = Field(default=5.0, ge=0.0, le=50.0)
     symmetry: Literal["none", "x"] = "x"
     candidate_module_counts: Tuple[int, ...] = (5, 7, 9)
     tendons: PrecastTendonSpec = Field(default_factory=PrecastTendonSpec)
 
 
+# keys of older projects that are moved or used outside the schema on purpose
+_LEGACY_SPEC_KEYS = {"domain_bounds_mm", "schema_version", "version", "optimizer.engine", "bionic.engine", "$schema"}
+
+
+def unknown_spec_keys(data: Any, model: Any, path: str = "") -> List[str]:
+    """Paths of keys in `data` that the schema does not have, so the program drops them (e.g. 'bionic.voxel_mm')."""
+    if not isinstance(data, dict) or not isinstance(model, BaseModel):
+        return []
+    out: List[str] = []
+    fields = type(model).model_fields
+    for key, val in data.items():
+        where = f"{path}{key}"
+        if key not in fields:
+            if where not in _LEGACY_SPEC_KEYS:
+                out.append(where)
+            continue
+        cur = getattr(model, key, None)
+        if isinstance(cur, BaseModel):
+            out += unknown_spec_keys(val, cur, f"{where}.")
+        elif isinstance(cur, (list, tuple)) and isinstance(val, (list, tuple)) and len(cur) == len(val):
+            for item, raw in zip(cur, val):
+                if isinstance(item, BaseModel):
+                    out += unknown_spec_keys(raw, item, f"{where}[{getattr(item, 'name', '') or '?'}].")
+    return out
+
+
+class FormStory(BaseModel):
+    """Why the form is as it is, in the agent's own words; the program only shows it. Text or {"pl": ..., "en": ...}."""
+
+    model_config = {"extra": "forbid"}
+    principle: Union[str, Dict[Literal["pl", "en"], str]] = Field(default="", description="Principle from nature and what it does here")
+    load_path: Union[str, Dict[Literal["pl", "en"], str]] = Field(default="", description="How the force gets from the load to the supports")
+    strategy: Union[str, Dict[Literal["pl", "en"], str]] = Field(default="", description="Chosen strategy: material, elements, assembly, what was rejected")
+
+    @field_validator("principle", "load_path", "strategy")
+    @classmethod
+    def _short(cls, v: Any) -> Any:
+        if any(len(t) > 700 for t in (v.values() if isinstance(v, dict) else [v])):
+            raise ValueError("Opis formy: najwyżej 700 znaków na pole / form story: at most 700 characters per field")
+        return v
+
+
+class ExternalBody(BaseModel):
+    """The project shows a body built outside BioTop: `strokes` and the optimiser do not shape it, zones and loads check it.
+
+    The geometry itself is stored next to the projects under its fingerprint `body_id`.
+    """
+
+    body_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    file_name: str = ""
+    made_by: str = Field(default="", max_length=80)
+    origin: Literal["agent", "person"] = "agent"
+    units: Literal["mm", "cm", "m", "in"] = "mm"
+    scale: float = Field(default=1.0, gt=0.0)
+    up_axis: Literal["z", "y"] = "z"
+    faces: int = 0
+    pieces: int = 1
+    volume_mm3: float = 0.0
+    operations: List[Dict[str, Any]] = Field(default_factory=list)
+    story: Optional[FormStory] = None
+    elements: List[Dict[str, Any]] = Field(default_factory=list, description="Names and exploded-view moves of elements: {name, at_mm, move_mm}")
+    parts_id: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{64}$", description="Optional separate elements for the exploded view; never analysed")
+    sketch_id: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{12}$", description="The force sketch that this body shows (GET /api/sketch/{id}); kept with the project, so that the next step is there after a break")
+    sketch_variant: Optional[int] = Field(default=None, ge=1, le=4)
+    problems: List[Dict[str, str]] = Field(default_factory=list, description="Reasons why the body cannot be checked; empty = it can")
+    notices: List[Dict[str, str]] = Field(default_factory=list)
+
+
 class BionicSpec(BaseModel):
+    _unknown_keys: Tuple[str, ...] = PrivateAttr(default=())
+
     project_name: str = Field(default="Bionic_Part")
     description: str = Field(default="")
     segmentation: Literal["none", "print_bed", "bionic_precast"] = Field(
@@ -1444,6 +1669,15 @@ class BionicSpec(BaseModel):
         description="Semantic front direction of the object for automated scene placement",
     )
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def _remember_unknown_keys(cls, data: Any, handler: Any) -> "BionicSpec":
+        """Pydantic drops unknown keys silently; keep their names so that the validator can tell the author."""
+        spec = handler(data)
+        if isinstance(data, dict):
+            spec._unknown_keys = tuple(dict.fromkeys(unknown_spec_keys(data, spec)))
+        return spec
+
     @model_validator(mode="before")
     @classmethod
     def _migrate_legacy_spec_keys(cls, data: Any) -> Any:
@@ -1466,6 +1700,13 @@ class BionicSpec(BaseModel):
                     copied = dict(data)
                 copied["engine"] = hoisted
         return copied if copied is not None else data
+
+    @model_validator(mode="after")
+    def _enough_material(self) -> "BionicSpec":
+        """Only the form from forces can hold a very thin structure together; the other methods keep their old limit."""
+        if self.bionic.volume_fraction < 0.05 and self.optimizer.method != "force_form":
+            raise ValueError("bionic.volume_fraction poniżej 0.05 działa tylko z optimizer.method = 'force_form' / bionic.volume_fraction below 0.05 works only with optimizer.method = 'force_form'")
+        return self
 
     @field_validator("engine", mode="before")
     @classmethod
@@ -1495,6 +1736,156 @@ class BionicSpec(BaseModel):
         description="Compute engine for FEM + SDF: 'classic' (default, all shapes) or 'v2' (Engine 2.0 opt-in: Matrix-Free MG + Sparse Block SDF with auto-fallback to classic).",
     )
     ai_reasoning: Optional[str] = None
+    design_priorities: List[Literal["daylight", "water_snow_runoff", "easy_cleaning", "simple_smooth", "low_material"]] = Field(
+        default_factory=list, description="Goals ticked by the user for the AI; they change no setting of the engine",
+    )
+    slimmed_to: Dict[str, float] = Field(
+        default_factory=dict,
+        description="Kept by the program: parts that were made thinner and the part of their first thickness that is left (0.7 = 70%), so that two ways of slimming do not take the same material twice",
+    )
+    purpose_base: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Kept by the program: thicknesses of the project before `bionic.material_purpose` was moved, so that moving it back gives them back. Do not write it",
+    )
+    design_choices: List[str] = Field(
+        default_factory=list, description="Names of the settings the user chose himself; only these go to an AI as settings to keep. Kept by the program, do not write it by hand",
+    )
+    external_body: Optional[ExternalBody] = Field(
+        default=None, description="Set by the program when an agent's own body was imported (POST /api/body/import); do not write it by hand",
+    )
+
+
+def _scaled_section(st: "OrganicStroke", sx: float, sy: float, sz: float) -> Dict[str, Any]:
+    """New width / thickness / plane_normal of a stroke whose space is stretched by (sx, sy, sz).
+
+    The width runs along u, the thickness along v (both across the path): width grows with |S u|, the distance between
+    the two parallel faces with 1 / |S^-1 v|. Equal factors give plain multiplication.
+    """
+    upd: Dict[str, Any] = {}
+    s = (sx, sy, sz)
+    pts = st.points or [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)]
+    n = st.plane_normal or (0.0, 0.0, 1.0)
+    path = next((d for d in ([b - a for a, b in zip(pts[0], q)] for q in reversed(pts[1:])) if math.hypot(*d) > 1e-6), [1.0, 0.0, 0.0])
+    t_len = math.hypot(*path)
+    t = [c / t_len for c in path]
+    n_t = sum(a * b for a, b in zip(n, t))
+    v = [a - n_t * b for a, b in zip(n, t)]
+    v_len = math.hypot(*v)
+    if v_len < 1e-4 * max(math.hypot(*n), 1e-9):                       # normal along the path: no direction, use the mean factor
+        k_w = k_t = (sx * sy * sz) ** (1.0 / 3.0)
+    else:
+        v = [c / v_len for c in v]
+        u = [v[1] * t[2] - v[2] * t[1], v[2] * t[0] - v[0] * t[2], v[0] * t[1] - v[1] * t[0]]
+        k_w = math.hypot(*[a * b for a, b in zip(s, u)])
+        k_t = 1.0 / max(math.hypot(*[b / a for a, b in zip(s, v)]), 1e-9)
+    for key, k in (("width_start", k_w), ("width_end", k_w), ("thickness_start", k_t), ("thickness_end", k_t)):
+        if getattr(st, key) is not None:
+            upd[key] = round(float(getattr(st, key)) * k, 3)
+    if st.corner_mm:
+        upd["corner_mm"] = round(float(st.corner_mm) * k_w, 3)
+    if st.edge_curl_mm:
+        upd["edge_curl_mm"] = round(float(st.edge_curl_mm) * k_t, 3)
+    if st.plane_normal is not None and not (sx == sy == sz):
+        turned = [b / a for a, b in zip(s, st.plane_normal)]
+        size = math.hypot(*turned)
+        if size > 1e-9:
+            upd["plane_normal"] = tuple(round(c / size, 6) for c in turned)
+    return upd
+
+
+def _scaled_panel(st: "OrganicStroke", sx: float, sy: float, sz: float) -> Dict[str, Any]:
+    """`shell_data` / `wall_data` of a stroke whose space is stretched by (sx, sy, sz).
+
+    A wall stays a plane: its axes u, v are stretched, their lengths go into the uv coordinates, the thickness follows
+    the distance between its two faces. Shells and wall masks have square cells, so with unequal plan factors the
+    height grid is resampled and the mask is sampled again at the cell size of the smaller factor.
+    """
+    import copy
+
+    import numpy as np
+
+    s = np.array([sx, sy, sz], dtype=float)
+    if st.kind == "shell" and isinstance(st.shell_data, dict):
+        d = copy.deepcopy(st.shell_data)
+        g = d.get("grid") or {}
+        z_raw = d.get("z_mid_mm")
+        if not z_raw:
+            return {}
+        z = np.array([[np.nan if v is None else float(v) for v in row] for row in z_raw], dtype=float) * sz
+        h = float(g.get("h_mm", 1.0))
+        g.update(x0_mm=float(g.get("x0_mm", 0.0)) * sx, y0_mm=float(g.get("y0_mm", 0.0)) * sy)
+        k = min(sx, sy)
+        if abs(sx - sy) > 1e-9:
+            # both sides must be whole numbers of square cells: take the finer cell that fits them best
+            miss = lambda m: max(abs(q - round(q)) / max(q, 1.0) for q in ((z.shape[0] - 1) * sx / k * m, (z.shape[1] - 1) * sy / k * m))      # noqa: E731
+            m = min(range(1, 9), key=lambda q: (round(miss(q), 4), q))
+            k /= m
+            if (z.shape[0] * sx / k) * (z.shape[1] * sy / k) > 4e6:
+                raise ValueError("Siatka powłoki po skalowaniu byłaby za duża (ponad 4 mln oczek).")
+            i, j = (np.linspace(0.0, n - 1.0, int(round((n - 1) * f / k)) + 1) for n, f in ((z.shape[0], sx), (z.shape[1], sy)))
+            i0, j0 = np.minimum(i.astype(int), max(z.shape[0] - 2, 0)), np.minimum(j.astype(int), max(z.shape[1] - 2, 0))
+            fi, fj = (i - i0)[:, None], (j - j0)[None, :]
+            i1, j1 = np.minimum(i0 + 1, z.shape[0] - 1), np.minimum(j0 + 1, z.shape[1] - 1)
+            near = z[np.round(i).astype(int)][:, np.round(j).astype(int)]
+            lin = (z[i0][:, j0] * (1 - fi) * (1 - fj) + z[i1][:, j0] * fi * (1 - fj) + z[i0][:, j1] * (1 - fi) * fj + z[i1][:, j1] * fi * fj)
+            z = np.where(np.isfinite(near), np.where(np.isfinite(lin), lin, near), np.nan)     # the edge of the shell keeps its cells
+        g.update(h_mm=h * k, nx=int(z.shape[0]), ny=int(z.shape[1]))
+        d["grid"] = g
+        d["z_mid_mm"] = [[None if not math.isfinite(v) else round(float(v), 4) for v in row] for row in z]
+        if d.get("thickness_mm"):
+            d["thickness_mm"] = round(float(d["thickness_mm"]) * sz, 4)            # a flat-lying shell: its thickness is vertical
+        for op in d.get("openings") or ():
+            if isinstance(op, dict) and op.get("polygon_mm"):
+                op["polygon_mm"] = [[round(float(p[0]) * sx, 4), round(float(p[1]) * sy, 4)] for p in op["polygon_mm"]]
+        return {"shell_data": d}
+    if st.kind == "wall" and isinstance(st.wall_data, dict):
+        d = copy.deepcopy(st.wall_data)
+        unit = lambda q: q / max(float(np.linalg.norm(q)), 1e-9)                   # noqa: E731
+        u = unit(np.asarray(d.get("u", (1.0, 0.0, 0.0)), dtype=float))
+        v = np.asarray(d.get("v", (0.0, 0.0, 1.0)), dtype=float)
+        v = unit(v - float(v @ u) * u)
+        n = unit(np.asarray(d.get("n", np.cross(u, v)), dtype=float))
+        ku, kv = float(np.linalg.norm(u * s)), float(np.linalg.norm(v * s))
+        kt = 1.0 / max(float(np.linalg.norm(n / s)), 1e-9)
+        us, vs = unit(u * s), v * s
+        shear = float(vs @ us)                                                     # u and v stop being square to each other in a turned wall
+        kv = float(np.linalg.norm(vs - shear * us))
+        vn = unit(vs - shear * us)
+        to_uv = lambda p: [round(float(p[0]) * ku + float(p[1]) * shear, 4), round(float(p[1]) * kv, 4)]   # noqa: E731
+        d["origin_mm"] = [round(float(c), 4) for c in np.asarray(d.get("origin_mm", (0.0, 0.0, 0.0)), dtype=float) * s]
+        d.update(u=[float(c) for c in us], v=[float(c) for c in vn])
+        if "n" in d:
+            w = np.cross(us, vn)
+            d["n"] = [float(c) for c in (w if float(w @ (n / s)) >= 0.0 else -w)]
+        if d.get("thickness_mm"):
+            d["thickness_mm"] = round(float(d["thickness_mm"]) * kt, 4)
+        if d.get("outline_uv_mm"):
+            d["outline_uv_mm"] = [to_uv(p) for p in d["outline_uv_mm"]]
+        if d.get("openings_uv_mm"):
+            d["openings_uv_mm"] = [[to_uv(p) for p in poly] for poly in d["openings_uv_mm"]]
+        if d.get("corner_radius_mm"):
+            d["corner_radius_mm"] = float(d["corner_radius_mm"]) * min(ku, kv)
+        if d.get("mask") is not None:
+            m = np.asarray(d["mask"], dtype=bool)
+            cell, (u0, v0), k = float(d.get("cell_mm", 2.0)), d.get("uv_min_mm", (0.0, 0.0)), min(ku, kv)
+            if abs(ku - kv) > 1e-9 or abs(shear) > 1e-9:
+                corners = [to_uv((float(u0) + a * m.shape[0] * cell, float(v0) + b * m.shape[1] * cell)) for a in (0, 1) for b in (0, 1)]
+                a0, a1 = min(c[0] for c in corners), max(c[0] for c in corners)
+                b0, b1 = min(c[1] for c in corners), max(c[1] for c in corners)
+                ca, cb = np.meshgrid(a0 + (np.arange(int(round((a1 - a0) / (cell * k)))) + 0.5) * cell * k,
+                                     b0 + (np.arange(int(round((b1 - b0) / (cell * k)))) + 0.5) * cell * k, indexing="ij")
+                pv = cb / kv
+                iu = np.floor(((ca - pv * shear) / ku - float(u0)) / cell).astype(int)
+                iv = np.floor((pv - float(v0)) / cell).astype(int)
+                ok = (iu >= 0) & (iu < m.shape[0]) & (iv >= 0) & (iv < m.shape[1])
+                new = np.zeros(ca.shape, dtype=bool)
+                new[ok] = m[iu[ok], iv[ok]]
+                d["mask"], d["uv_min_mm"] = new.tolist(), [a0, b0]
+            else:
+                d["uv_min_mm"] = [float(u0) * k, float(v0) * k]
+            d["cell_mm"] = cell * k
+        return {"wall_data": d}
+    return {}
 
 
 def rescale_spec_geometry(
@@ -1504,6 +1895,8 @@ def rescale_spec_geometry(
     preserve_bolt_holes: bool = False,
 ) -> "BionicSpec":
     """Proportionally scale bounding box, zones, and organic strokes to new dimensions."""
+    if spec.external_body is not None:
+        raise ValueError("Bryły wczytanej z zewnątrz nie skaluje się w projekcie: podaj właściwe units i scale przy wczytaniu.")
     s = spec.model_copy(deep=True)
     bx, by, bz = s.bounding_box_mm
     if uniform_factor is not None and uniform_factor > 0.05:
@@ -1516,6 +1909,15 @@ def rescale_spec_geometry(
         return s
 
     s_iso = (sx * sy * sz) ** (1.0 / 3.0)
+    for a in s.loads.surface_loads:                                                # places on the body move with it; kPa and newtons stay
+        for key, f in (("x_mm", sx), ("y_mm", sy), ("z_mm", sz)):
+            if getattr(a, key) is not None:
+                setattr(a, key, tuple(round(float(v) * f, 4) for v in getattr(a, key)))
+    for c in s.loads.load_cases:
+        along = sy if "_y" in str(c.pattern) else sx
+        c.split_mm = None if c.split_mm is None else float(c.split_mm) * along
+        c.x, c.y = None if c.x is None else float(c.x) * sx, None if c.y is None else float(c.y) * sy
+        c.radius_mm = float(c.radius_mm) * s_iso
     s.bounding_box_mm = (round(bx * sx, 1), round(by * sy, 1), round(bz * sz, 1))
 
     new_zones = []
@@ -1541,6 +1943,10 @@ def rescale_spec_geometry(
                     "hole_radius": round(max(0.0, new_hr), 2),
                     "height": round(max(0.1, z.height * h_scale), 2),
                     "rounded_mm": round(min(2000.0, z.rounded_mm * s_iso), 2) if z.rounded_mm > 0 else 0.0,
+                    **({"polygon_xy": [
+                        (round(p[0] * (sx, sy, sz)[POLYGON_AXES[z.axis][0]], 3), round(p[1] * (sx, sy, sz)[POLYGON_AXES[z.axis][1]], 3))
+                        for p in z.polygon_xy
+                    ]} if z.polygon_xy else {}),
                 }
             )
         )
@@ -1573,6 +1979,8 @@ def rescale_spec_geometry(
                     "radius_end": round(min(5000.0, max(0.4, st.radius_end * s_iso)), 2),
                     "flatten_y": new_fy,
                     "flatten_z": new_fz,
+                    **_scaled_section(st, sx, sy, sz),
+                    **_scaled_panel(st, sx, sy, sz),
                 }
             )
         )
@@ -1686,7 +2094,7 @@ PRESETS: Dict[str, BionicSpec] = {
         loads=LoadSettings(dynamic_factor=6.0, load_combination="simultaneous"),
         optimizer=OptimizerSettings(method="sko_tree"),
         ai_reasoning=(
-            "Metoda SKO (Mattheck) naśladuje wzrost drzew i kości: materiał narasta tam, gdzie naprężenie "
+            "Metoda SKO (Mattheck) naśladuje przebudowę kości: materiał zostaje tam, gdzie naprężenie "
             "jest wysokie, i zanika tam, gdzie jest niskie – powstają rozgałęzione 'korzenie' do 4 kotew."
         ),
     ),
@@ -1723,6 +2131,8 @@ PRESETS: Dict[str, BionicSpec] = {
             _cyl("okno_ogrod", "opening", (-22.0, 36.0, -4.0), 10.0, 10.0, 30.0, "y"),
             _cyl("okno_lazienka", "opening", (62.0, 4.0, -4.0), 6.0, 6.0, 24.0, "x"),
             _cyl("swietlik", "opening", (-20.0, 0.0, 24.0), 8.0, 8.0, 24.0, "z"),
+            _cyl("fundament_salon", "anchor", (-20.0, 0.0, -26.6), 44.0, 0.0, 2.4, "z"),             # in the floor: without supports no check could say anything
+            _cyl("fundament_lazienka", "anchor", (42.0, 4.0, -26.6), 23.0, 0.0, 2.4, "z"),
         ],
         bionic=BionicParameters(
             archetype="bionic_architecture", volume_fraction=0.35, bio_pattern="plant_venation", cortical_shell_mm=2.4,
@@ -1736,6 +2146,9 @@ PRESETS: Dict[str, BionicSpec] = {
             "ciężar własny, śnieg i wiatr do fundamentu – podobnie jak żebra na spodzie liścia Victoria amazonica."
         ),
     ),
+    "hall_leaf_veins": _load_preset_json("hall_leaf_veins.json"),
+    "house_on_a_tree": _load_preset_json("house_on_a_tree.json"),
+    "leaf_chair": _load_preset_json("leaf_chair.json"),
     "bionic_gazebo_5p": _load_preset_json("bionic_gazebo_5p.json"),
     "bionic_chair": _load_preset_json("bionic_chair.json"),
     "bionic_bauble_kociorozek": _load_preset_json("bionic_bauble_kociorozek.json"),
@@ -1770,8 +2183,8 @@ PRESETS: Dict[str, BionicSpec] = {
                 fill_material="epoxy_resin",
                 reinforcement="chopped_carbon_fiber",
                 reinforcement_pct=12.0,
-                wall_mm=2.4,
-                auto_wall_thickness=True,
+                wall_mm=3.2,                      # 2.4 left 2.6 of 2.5 at the pouring funnel, on a grid too coarse to be sure
+                auto_wall_thickness=False,
                 dimension_reference="outer",
                 pour_axis="+z",
                 pour_port_mm=14.0,
@@ -1847,6 +2260,24 @@ PRESETS: Dict[str, BionicSpec] = {
 
 
 PRESET_CATEGORIES: Dict[str, Dict[str, Any]] = {
+    "leaf_chair": {
+        "category": "sculpt",
+        "icon": "🍃",
+        "label_pl": "Krzesło jak liść",
+        "label_en": "Leaf Chair",
+    },
+    "hall_leaf_veins": {
+        "category": "architecture",
+        "icon": "🏛️",
+        "label_pl": "Hala 20 × 40 m",
+        "label_en": "Hall 20 × 40 m",
+    },
+    "house_on_a_tree": {
+        "category": "architecture",
+        "icon": "🌳",
+        "label_pl": "Dom na drzewie",
+        "label_en": "House on a Tree",
+    },
     "femur_cantilever": {
         "category": "mechanics",
         "icon": "🦴",

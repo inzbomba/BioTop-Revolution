@@ -581,8 +581,12 @@ def _as_vec3(value: Any) -> np.ndarray:
     return arr
 
 
-def _polygon_prism_displacement(pts: np.ndarray, poly: np.ndarray, cz: float, h: float) -> np.ndarray:
-    """Displacement to the prism ``polygon (xy) x [cz - h/2, cz + h/2]`` (exact polygon, as in precision.zone_to_manifold)."""
+def _polygon_prism_displacement(pts: np.ndarray, poly: np.ndarray, center: np.ndarray, h: float, axis: str = "z") -> np.ndarray:
+    """Displacement to the polygon prism of height ``h`` along ``axis`` (exact polygon, as in precision.zone_to_manifold)."""
+    from biotopo.models import POLYGON_AXES
+
+    order = list(POLYGON_AXES.get(axis, POLYGON_AXES["z"]))
+    pts, cz = pts[:, order], float(center[order[2]])               # work in (polygon u, polygon v, height)
     p = pts[:, :2]
     a, b = poly, np.roll(poly, -1, axis=0)
     best_d2 = np.full(len(p), np.inf, dtype=np.float32)
@@ -605,7 +609,9 @@ def _polygon_prism_displacement(pts: np.ndarray, poly: np.ndarray, cz: float, h:
     out[:, :2] = np.where(inside[:, None], 0.0, best)
     dz = pts[:, 2] - cz
     out[:, 2] = dz - np.clip(dz, -0.5 * h, 0.5 * h)
-    return out.astype(np.float32, copy=False)
+    world = np.empty_like(out)
+    world[:, order] = out
+    return world.astype(np.float32, copy=False)
 
 
 def _zone_displacement(points: np.ndarray, zone: Any) -> np.ndarray:
@@ -684,7 +690,8 @@ def _zone_displacement(points: np.ndarray, zone: Any) -> np.ndarray:
         if shape == "polygon":
             poly = _zone_field(zone, "polygon_xy")
             if poly is not None and len(poly) >= 3:
-                return _polygon_prism_displacement(pts, np.asarray(poly, dtype=np.float32).reshape(-1, 2), float(c[2]), max(1.0, height))
+                return _polygon_prism_displacement(pts, np.asarray(poly, dtype=np.float32).reshape(-1, 2), c, max(1.0, height),
+                                                   str(_zone_field(zone, "axis", "z") or "z").lower())
         if shape == "dome":
             # Same as precision.zone_to_manifold: upper half of ellipsoid [r, ry, h], base plane at cz - h/2.
             semi_d = np.array([radius, hole if hole > 0.2 else radius, height], dtype=np.float32)

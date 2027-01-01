@@ -1,0 +1,328 @@
+{
+ "about": {
+  "pl": "Zmierzone na próbkach z PLA: jedna belka i jedna płyta, wzór ażurowy, taka sama masa (6 wzorów wyszło lżejszych albo cięższych). Gładka skrzynka i sama optymalizacja kształtu były sztywniejsze od każdego wzoru. Twoją rzecz policzy dopiero kontrola wytrzymałości. To, co wzór daje oku, jest opinią.",
+  "en": "Measured on PLA samples: one beam and one plate, openwork patterns, the same mass (6 patterns came out lighter or heavier). A smooth box and shape optimisation alone were stiffer than every pattern. Only the strength check calculates your own thing. What a pattern gives the eye is an opinion."
+ },
+ "labels": {
+  "holds": "bends at most 1.25 times as much as the best smooth body, margin at least 2",
+  "partly": "margin at least 2, stiffer than a flat body of the same mass",
+  "beauty": "margin at least 1",
+  "weakens": "cracked in the sample, or far softer than a smooth body of its mass"
+ },
+ "patterns": {
+  "bamboo_nodes": {
+   "beam": "partly",
+   "plate": "holds",
+   "softer_beam": 1.7,
+   "softer_plate": 1.09,
+   "margin_beam": 2.88,
+   "margin_plate": 7.2,
+   "carries": {
+    "pl": "W płycie niesie prawie jak gładka, w belce częściowo.",
+    "en": "In a plate it carries almost like a smooth one, in a beam partly."
+   },
+   "eye": {
+    "pl": "Surowy, architektoniczny rytm, jak żebrowany strop Nerviego.",
+    "en": "A raw architectural rhythm, like a ribbed ceiling by Nervi."
+   },
+   "where": {
+    "pl": "Płyty, półki, belki i ramiona.",
+    "en": "Plates, shelves, beams and arms."
+   }
+  },
+  "gyroid": {
+   "beam": "beauty",
+   "plate": "holds",
+   "softer_beam": 3.42,
+   "softer_plate": 1.08,
+   "margin_beam": 1.37,
+   "margin_plate": 6.13,
+   "carries": {
+    "pl": "W płycie niesie prawie jak gładka, w belce zdobi.",
+    "en": "In a plate it carries almost like a smooth one, in a beam it adorns."
+   },
+   "eye": {
+    "pl": "Jedwabista fala, która miękko łapie światło z każdej strony.",
+    "en": "A silky wave that softly catches the light from every side."
+   },
+   "where": {
+    "pl": "Środek płyt i powłok obciążonych z wielu stron.",
+    "en": "The middle of plates and shells loaded from many sides."
+   }
+  },
+  "schwarz_d": {
+   "beam": "beauty",
+   "plate": "holds",
+   "softer_beam": 2.52,
+   "softer_plate": 1.24,
+   "margin_beam": 1.46,
+   "margin_plate": 5.82,
+   "carries": {
+    "pl": "W płycie niesie prawie jak gładka, w belce zdobi.",
+    "en": "In a plate it carries almost like a smooth one, in a beam it adorns."
+   },
+   "eye": {
+    "pl": "Drobna, precyzyjna siatka jak z drukarni przemysłowej.",
+    "en": "A fine, precise mesh, as if from an industrial printer."
+   },
+   "where": {
+    "pl": "Wypełnienie płyt.",
+    "en": "The filling of plates."
+   }
+  },
+  "trabecular_bone": {
+   "beam": "partly",
+   "plate": "beauty",
+   "softer_beam": 2.01,
+   "softer_plate": 1.75,
+   "margin_beam": 2.34,
+   "margin_plate": 4.79,
+   "carries": {
+    "pl": "W belce niesie częściowo, w płycie zdobi.",
+    "en": "In a beam it carries partly, in a plate it adorns."
+   },
+   "eye": {
+    "pl": "Najbardziej naturalny z wzorów: gąbka kostna, która płynie z formą.",
+    "en": "The most natural of the patterns: bone sponge that flows with the form."
+   },
+   "where": {
+    "pl": "Wsporniki, ramiona i słupy, w których siła idzie jedną drogą.",
+    "en": "Brackets, arms and columns where the force runs one way."
+   }
+  },
+  "auxetic": {
+   "beam": "weakens",
+   "plate": "partly",
+   "softer_beam": 4.96,
+   "softer_plate": 1.39,
+   "margin_beam": 0.77,
+   "margin_plate": 6.86,
+   "carries": {
+    "pl": "W płycie niesie częściowo, belkę osłabia.",
+    "en": "In a plate it carries partly, a beam it weakens."
+   },
+   "eye": {
+    "pl": "Wyraźne, kryształowe komórki o nowoczesnym charakterze.",
+    "en": "Crisp crystal cells with a modern character."
+   },
+   "where": {
+    "pl": "Lekkie płyty i miejsca, które mają tłumić uderzenia.",
+    "en": "Light plates and places that should absorb blows."
+   }
+  },
+  "octet_truss": {
+   "beam": "beauty",
+   "plate": "beauty",
+   "softer_beam": 1.79,
+   "softer_plate": 2.04,
+   "margin_beam": 1.86,
+   "margin_plate": 3.82,
+   "carries": {
+    "pl": "W belce i w płycie zdobi, a siły niesie gładka część.",
+    "en": "In a beam and in a plate it adorns; the smooth part carries the forces."
+   },
+   "eye": {
+    "pl": "Klasyczna kratownica, jak w moście albo w samolocie.",
+    "en": "A classic truss, as in a bridge or an aircraft."
+   },
+   "where": {
+    "pl": "Wysokie belki, w których zmieszczą się dwie pełne komórki.",
+    "en": "Deep beams with room for two full cells."
+   }
+  },
+  "schwarz_p": {
+   "beam": "beauty",
+   "plate": "beauty",
+   "softer_beam": 2.51,
+   "softer_plate": 1.63,
+   "margin_beam": 1.55,
+   "margin_plate": 6.29,
+   "carries": {
+    "pl": "W belce i w płycie zdobi, a siły niesie gładka część.",
+    "en": "In a beam and in a plate it adorns; the smooth part carries the forces."
+   },
+   "eye": {
+    "pl": "Czyste, rzeźbiarskie tunele w spokojnym, modernistycznym rytmie.",
+    "en": "Clean, sculptural tunnels in a calm modernist rhythm."
+   },
+   "where": {
+    "pl": "Rzeczy, przez które ma płynąć powietrze albo woda.",
+    "en": "Things that air or water should flow through."
+   }
+  },
+  "honeycomb_diatom": {
+   "beam": "beauty",
+   "plate": "weakens",
+   "softer_beam": 2.88,
+   "softer_plate": 1.56,
+   "margin_beam": 1.1,
+   "margin_plate": 6.52,
+   "carries": {
+    "pl": "W belce zdobi, płytę osłabia.",
+    "en": "In a beam it adorns, a plate it weakens."
+   },
+   "eye": {
+    "pl": "Hipnotyczna rozeta, jeden z najpiękniejszych rysunków w programie.",
+    "en": "A hypnotic rosette, one of the most beautiful drawings in the program."
+   },
+   "where": {
+    "pl": "Spokojne miejsca: dekielki, końcówki, płytki rysunek na powierzchni.",
+    "en": "Calm places: lids, tips, a shallow drawing on the surface."
+   }
+  },
+  "euplectella_glass": {
+   "beam": "beauty",
+   "plate": "weakens",
+   "softer_beam": 3.85,
+   "softer_plate": 1.85,
+   "margin_beam": 1.29,
+   "margin_plate": 3.92,
+   "carries": {
+    "pl": "W belce zdobi, płytę osłabia.",
+    "en": "In a beam it adorns, a plate it weakens."
+   },
+   "eye": {
+    "pl": "Szlachetny, ukośny splot, delikatny jak koronka ze szkła.",
+    "en": "A noble diagonal weave, as delicate as glass lace."
+   },
+   "where": {
+    "pl": "Osłony, końce wsporników i rysunek na powierzchni.",
+    "en": "Covers, tips of brackets and a drawing on the surface."
+   }
+  },
+  "arboreal_canopy": {
+   "beam": "weakens",
+   "plate": "beauty",
+   "softer_beam": 3.03,
+   "softer_plate": 1.73,
+   "margin_beam": 0.81,
+   "margin_plate": 5.78,
+   "carries": {
+    "pl": "W płycie zdobi, belkę osłabia.",
+    "en": "In a plate it adorns, a beam it weakens."
+   },
+   "eye": {
+    "pl": "Wyraziste gałęzie jak gotyckie sklepienie, żywe i pełne wdzięku.",
+    "en": "Bold branches like a gothic vault, alive and graceful."
+   },
+   "where": {
+    "pl": "Panele, boki obudów i miejsca, które mało pracują.",
+    "en": "Panels, sides of cases and places that work little."
+   }
+  },
+  "plant_venation": {
+   "beam": "weakens",
+   "plate": "beauty",
+   "softer_beam": 3.12,
+   "softer_plate": 2.14,
+   "margin_beam": 0.96,
+   "margin_plate": 4.68,
+   "carries": {
+    "pl": "W płycie zdobi, belkę osłabia.",
+    "en": "In a plate it adorns, a beam it weakens."
+   },
+   "eye": {
+    "pl": "Bogata koronka liścia, która przyciąga wzrok z daleka.",
+    "en": "A rich leaf lace that catches the eye from afar."
+   },
+   "where": {
+    "pl": "Rysunek na panelach, oparciach i spodach pełnych płyt.",
+    "en": "A drawing on panels, backrests and undersides of solid plates."
+   }
+  },
+  "voronoi_truss": {
+   "beam": "weakens",
+   "plate": "beauty",
+   "softer_beam": 10.21,
+   "softer_plate": 2.16,
+   "margin_beam": 0.55,
+   "margin_plate": 4.42,
+   "carries": {
+    "pl": "W płycie zdobi, belkę osłabia.",
+    "en": "In a plate it adorns, a beam it weakens."
+   },
+   "eye": {
+    "pl": "Lekki ażur ptasiej kości, rozpoznawalny od pierwszego spojrzenia.",
+    "en": "The light openwork of a bird bone, recognised at first sight."
+   },
+   "where": {
+    "pl": "Obudowy, oparcia i lekko obciążone płyty.",
+    "en": "Cases, backrests and lightly loaded plates."
+   }
+  },
+  "spinodoid": {
+   "beam": "weakens",
+   "plate": "weakens",
+   "softer_beam": 4.23,
+   "softer_plate": 2.74,
+   "margin_beam": 0.25,
+   "margin_plate": 2.59,
+   "carries": {
+    "pl": "Belkę i płytę osłabia, więc siły prowadź obok niego.",
+    "en": "It weakens a beam and a plate, so lead the forces beside it."
+   },
+   "eye": {
+    "pl": "Miękkie, falujące formy jak nowoczesna ceramika.",
+    "en": "Soft, undulating forms like modern ceramics."
+   },
+   "where": {
+    "pl": "Rzeźby i rzeczy, których nic nie zgina.",
+    "en": "Sculptures and things that nothing bends."
+   }
+  },
+  "nautilus_spiral": {
+   "beam": "weakens",
+   "plate": "weakens",
+   "softer_beam": 11.03,
+   "softer_plate": 2.6,
+   "margin_beam": 0.37,
+   "margin_plate": 4.28,
+   "carries": {
+    "pl": "Belkę i płytę osłabia, więc siły prowadź obok niego.",
+    "en": "It weakens a beam and a plate, so lead the forces beside it."
+   },
+   "eye": {
+    "pl": "Efektowna spirala muszli, od razu przyciąga wzrok.",
+    "en": "A striking shell spiral that draws the eye at once."
+   },
+   "where": {
+    "pl": "Płytki rysunek na dużym, spokojnym panelu.",
+    "en": "A shallow drawing on a large, calm panel."
+   }
+  },
+  "bouligand_helicoid": {
+   "beam": "weakens",
+   "plate": "weakens",
+   "softer_beam": 21.09,
+   "softer_plate": 6.61,
+   "margin_beam": 0.25,
+   "margin_plate": 2.26,
+   "carries": {
+    "pl": "Belkę i płytę osłabia, więc siły prowadź obok niego.",
+    "en": "It weakens a beam and a plate, so lead the forces beside it."
+   },
+   "eye": {
+    "pl": "Delikatna, falująca faktura, jak fałdy tkaniny.",
+    "en": "A delicate, wavy texture, like folds of cloth."
+   },
+   "where": {
+    "pl": "Tylko rysunek na powierzchni pełnej bryły.",
+    "en": "Only a drawing on the surface of a solid body."
+   }
+  },
+  "solid": {
+   "carries": {
+    "pl": "Niesie najwięcej przy tej samej masie, gdy jest pusta w środku albo ma materiał tylko na drogach sił.",
+    "en": "It carries the most for the same mass when it is hollow, or has material only along the ways of the forces."
+   },
+   "eye": {
+    "pl": "Spokojna, czysta linia, na której gra światło.",
+    "en": "A calm, clean line on which the light plays."
+   },
+   "where": {
+    "pl": "Wszędzie, gdzie ma być mocno i lekko.",
+    "en": "Wherever it should be strong and light."
+   }
+  }
+ }
+}

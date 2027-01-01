@@ -3,16 +3,26 @@
 from __future__ import annotations
 import math
 import re
-import zipfile
+import shutil
+import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 import manifold3d as mf
 import numpy as np
 import trimesh
 
+from biotopo.engine.cancel import check_cancelled
 from biotopo.engine.precision import manifold_to_trimesh, trimesh_to_manifold
+from biotopo.print3d import dowels as _dowels
 from biotopo.print3d import interlocking as _il
+from biotopo.print3d import site_split as _sites
+from biotopo.print3d import split_check as _check
+from biotopo.print3d.assembly_plan import show_plan, steps_from_parts
+from biotopo.print3d.bed_layout import lay_out
+from biotopo.print3d.bone_parts import BoneJob
+from biotopo.print3d.bone_parts import make as make_bone
 from biotopo.print3d.profiles import PRINTER_PROFILES, get_printer_profile
+from biotopo.print3d.split_package import extra_files, part_labels, publish, write_package
 
 SPLIT_STYLES: Tuple[str, ...] = (
     "flat",
@@ -226,11 +236,9 @@ def _find_dowel_pin_manifolds(
         return []
 
     edt = distance_transform_edt(mask) * res
-    min_wall_pref = 0.80
-    min_wall_abs = 0.35
-    valid_mask = edt >= (pin_radius_mm + min_wall_pref)
-    if not np.any(valid_mask):
-        valid_mask = edt >= (pin_radius_mm + min_wall_abs)
+    # Three passes of a 0.4 mm nozzle must stay around the hole; where they do not fit there is no dowel.
+    min_wall = 1.2
+    valid_mask = edt >= (pin_radius_mm + min_wall)
     if not np.any(valid_mask):
         return []
 
@@ -281,9 +289,11 @@ def _find_dowel_pin_manifolds(
             full_pin = full_pin.rotate([90.0, 0.0, 0.0])
         full_pin = full_pin.translate(pos)
 
-        # Verify full ±pin_depth_mm containment in BOTH lower and upper halves (piece encloses >= 98% of pin)
-        outside_vol = float((full_pin - piece).volume())
-        if outside_vol <= 0.02 * expected_full_vol:
+        # The pin with its wall must lie in the material along the whole depth, not only in the plane of the cut.
+        around = (pin_radius_mm + min_wall) / math.cos(math.pi / 32)
+        sleeve = mf.Manifold.cylinder(2.0 * pin_depth_mm + 2.0 * min_wall, around, around, 32, center=True)
+        sleeve = (sleeve.rotate([0.0, 90.0, 0.0]) if axis_idx == 0 else sleeve.rotate([90.0, 0.0, 0.0]) if axis_idx == 1 else sleeve).translate(pos)
+        if float((sleeve - piece).volume()) <= 0.002 * expected_full_vol:
             pins.append(full_pin)
             chosen_pts.append(pos_arr)
             if len(pins) >= max_pins:
@@ -557,6 +567,11 @@ def _optimize_stress_guided_cut_coord(
     return best_coord, diag
 
 
+def _middle(m: mf.Manifold) -> np.ndarray:
+    bb = np.asarray(m.bounding_box(), dtype=np.float64)
+    return 0.5 * (bb[:3] + bb[3:])
+
+
 def _split_piece_along_axis(
     piece: mf.Manifold,
     axis_idx: int,
@@ -569,6 +584,7 @@ def _split_piece_along_axis(
     seam_clearance_mm: float = 0.20,
     bed_limit_mm: float = 220.0,
     warnings_out: Optional[List[str]] = None,
+    holes_out: Optional[List[_dowels.Hole]] = None,
 ) -> Tuple[List[mf.Manifold], int]:
     """Split a Manifold piece into aligned or bionic interlocking slabs along `axis_idx`."""
     if (n_cuts <= 1 and not cut_coords) or piece.is_empty():
@@ -601,6 +617,7 @@ def _split_piece_along_axis(
     pins_added_total = 0
 
     for cut_idx, cut_coord in enumerate(active_cuts):
+        check_cancelled()
         if remaining.is_empty():
             break
         rem_bb = remaining.bounding_box()
@@ -669,6 +686,8 @@ def _split_piece_along_axis(
                 if not upper.is_empty():
                     upper = upper - pin_union
                 pins_added_total += len(pins)
+                if holes_out is not None:
+                    holes_out += [(_middle(q), np.asarray(normal)) for q in pins]
             except Exception:
                 pass
 
@@ -786,6 +805,547 @@ def _decompose_and_filter_slivers(
     return final_manifolds if final_manifolds else [source_man]
 
 
+def _one_style_chain(man: mf.Manifold, **kw: Any) -> Dict[str, Any]:
+    """`split_interlocking` whose refusals speak to the user: joint names instead of identifiers, Polish and English."""
+    style = str(kw["style"])
+    try:
+        return _il.split_interlocking(man, **kw)
+    except (_il.SeamNotPossible, NotImplementedError):
+        raise
+    except (ValueError, RuntimeError) as exc:
+        text = str(exc)
+        name = _sites.JOINTS[style]
+        if isinstance(exc, RuntimeError) or text.startswith("assembly_manifest"):
+            text = "kształtu tego łączenia nie da się zbudować na tej bryle"
+        for key, names in _sites.JOINTS.items():
+            text = text.replace(f"split_style={key!r}", f"„{names['pl']}”").replace(f"{key}: ", "").replace(key, names["pl"])
+        text = text.replace("target_modules", "liczbę modułów").replace("(cut_at_mm) ", "").replace("grid_divisions", "siatka modułów")
+        raise _sites.SplitRefused(
+            f"{name['pl'][0].upper() + name['pl'][1:]}: {text.rstrip('.')}. Użyj trybu Auto, który dobiera łączenie osobno do każdego miejsca.",
+            f"{name['en'][0].upper() + name['en'][1:]}: this joint does not fit the body where it would be cut (too thin, hollow, branched or cut off). Use Auto, which picks a joint for every place separately.",
+            "joint_does_not_fit", {"split_mode": "auto"}) from exc
+
+
+def _chain_troubles(whole: mf.Manifold, parts: Sequence[mf.Manifold], style: str, extra: Dict[str, Any], bed_mm: Sequence[float], trigger: str, warnings: List[str]) -> List[Dict[str, str]]:
+    """What makes parts of a one-style split unusable: too big for the bed, material added. Smaller deviations are only named."""
+    out: List[Dict[str, str]] = []
+    big = [str(i) for i, p in enumerate(parts, start=1) if _check.place_on_bed(_check.points_of(p), bed_mm) is None]
+    if big:
+        bed = "×".join(f"{float(b):.0f}" for b in bed_mm)
+        out.append({"code": "too_big", "pl": f"części {', '.join(big)} nie mieszczą się na stole {bed} mm" + (", zwiększ liczbę modułów" if trigger == "intentional_modular" else ""),
+                    "en": f"parts {', '.join(big)} do not fit the {bed} mm bed" + (", raise the number of modules" if trigger == "intentional_modular" else "")})
+    total = float(whole.volume())
+    added = float(((extra.get("joinery") or {}).get("added_volume_mm3")) or 0.0)
+    if added > max(5.0, 0.002 * total) or added > 0.05 * total:
+        share = 100.0 * added / max(total, 1e-9)
+        row = {"code": "material_added", "pl": f"przy szwach doszło {f'{added / 1000.0:.1f}'.replace('.', ',')} cm³ materiału, którego nie ma w modelu ({f'{share:.1f}'.replace('.', ',')}%), bo to łączenie potrzebuje pełnego przekroju",
+               "en": f"{added / 1000.0:.1f} cm³ of material that is not in the model was added at the seams ({share:.1f}%), because this joint needs a solid section"}
+        if share > 5.0:
+            out.append(row)
+        else:
+            warnings.append(f"Uwaga: {row['pl']}. / Note: {row['en']}.")
+    return out
+
+
+def _refuse_chain(style: str, troubles: Sequence[Dict[str, str]]) -> ValueError:
+    name = _sites.JOINTS[style]
+    return _sites.SplitRefused(
+        f"„{name['pl'][0].upper() + name['pl'][1:]}” na całej bryle nie daje dobrego podziału: {'; '.join(t['pl'] for t in troubles)}. Użyj trybu Auto, który tnie i łączy każdą gałąź osobno.",
+        f"“{name['en'][0].upper() + name['en'][1:]}” used on the whole body does not give a good split: {'; '.join(t['en'] for t in troubles)}. Use Auto, which cuts and joins every branch separately.",
+        troubles[0]["code"], {"split_mode": "auto"})
+
+
+def _plain_manifest(parts: Sequence[mf.Manifold], meta: List[Dict[str, Any]], project: str, style: str, trigger: str, clearance: float, nozzle: float, bed_mm: Sequence[float], warnings: List[str]) -> Dict[str, Any]:
+    """Order and direction of assembly for the older seams: slices first, then slices with one another, checked for collisions."""
+    light = [p.simplify(0.01) for p in parts] if sum(p.num_tri() for p in parts) > 60_000 else list(parts)
+    plan, stuck = _check.find_plan(light)
+    steps = [{"step": k, "moving": m["moving"], "fixed": m["fixed"], "direction": m["direction"], "twist": None, "ok": True, "collision_mm3": 0.0} for k, m in enumerate(plan, start=1)]
+    rows = [{**st, "seams": [], "text": _step_text(st, st["fixed"], True)} for st in steps]
+    lay = {str(i): _check.place_on_bed(_check.points_of(p), bed_mm) for i, p in enumerate(parts, start=1)}
+    if stuck:
+        warnings.append("Nie znalazłem kolejności składania dla części: " + "; ".join(", ".join(map(str, g)) for g in stuck) + ". Sprawdź je przed drukiem. / No order of assembly was found for parts: "
+                        + "; ".join(", ".join(map(str, g)) for g in stuck) + ". Check them before printing.")
+    return _manifest_from_plan(rows, meta, project, style, trigger, None, clearance, nozzle, None, {
+        "instruction": "assembly_plan", "bed_mm": [float(b) for b in bed_mm], "assembly_plan": rows, "print_positions": lay,
+        "verification": {"ok": not stuck and all(lay.values()), "insertion_ok": not stuck, "codes": (["cannot_assemble"] if stuck else []) + ([] if all(lay.values()) else ["too_big"]), "not_separable": stuck}})
+
+
+_SHARE = ((1 / 4, "1/4"), (1 / 3, "1/3"), (1 / 2, "1/2"), (2 / 3, "2/3"), (3 / 4, "3/4"), (1.0, "1"))
+
+
+def _motion_text(motion: Dict[str, Any], who: str, where: str, many: bool, several: bool, way: Tuple[str, str]) -> Tuple[str, str]:
+    """The move of a seam that grows from the form: turned in, or slid in from the side."""
+    pl_who, en_who = ("Zespół części" if many else "Część") + f" {who}", ("Group of parts" if many else "Part") + f" {who}"
+    if motion["kind"] == "screw":
+        turn = abs(float(motion["travel_mm"]) / float(motion["lead_mm"]))
+        share = min(_SHARE, key=lambda q: abs(q[0] - turn))[1]
+        if turn >= 1.05:                                                   # far from the usual third of a turn: the number itself
+            share = f"{turn:.1f}"
+        small = turn < 0.2 and f"{5.0 * max(1, round(72.0 * turn)):.0f}°"          # several branches turned in together: a short turn is easier to picture in degrees
+        right = float(motion["lead_mm"]) > 0.0                            # a right-hand screw goes in clockwise, seen along the push
+        return (f"{pl_who}: wkręć {way[0]} w {'zespół części' if several else 'część'} {where}, w {'prawo' if right else 'lewo'}, ok. {small or share.replace('.', ',') + ' obrotu'}, do oporu",
+                f"{en_who}: turn {way[1]} into {'the group of parts' if several else 'part'} {where}, to the {'right' if right else 'left'}, about {small or share + ' of a turn'}, until it stops")
+    bow = motion["kind"] == "arc"
+    return (f"{pl_who}: wsuń z boku{', po łuku,' if bow else ''} {way[0]} do {'zespołu części' if several else 'części'} {where}, do oporu",
+            f"{en_who}: slide in from the side{' along an arc,' if bow else ''} {way[1]} into {'the group of parts' if several else 'part'} {where}, until it stops")
+
+
+def _step_text(st: Dict[str, Any], onto: Sequence[int], glue: Optional[bool], names: Optional[Sequence[str]] = None) -> Dict[str, str]:
+    """One line of the assembly instruction. `glue`: True = only glue holds it, False = it hooks as well, None = nothing to say."""
+    pl_way, en_way = _way(st["direction"])
+    who, where = (", ".join(str(names[i - 1]) if names else str(i) for i in sorted(group)) for group in (st["moving"], onto))
+    many, several = len(st["moving"]) > 1, len(onto) > 1
+    pl = f"{'Zespół części' if many else 'Część'} {who}: wsuń {pl_way} do {'zespołu części' if several else 'części'} {where}"
+    en = f"{'Group of parts' if many else 'Part'} {who}: push {en_way} into {'the group of parts' if several else 'part'} {where}"
+    motion = st.get("motion")
+    if motion and (motion["kind"] != "straight" or motion.get("from_side")):
+        pl, en = _motion_text(motion, who, where, many, several, (pl_way, en_way))
+    if st.get("twist"):
+        tw = st["twist"]
+        right = float(np.dot(np.asarray(tw["axis"], dtype=np.float64), np.asarray(st["direction"], dtype=np.float64))) * float(tw["angle_deg"]) > 0.0      # right-hand rule, seen along the push
+        ang = abs(float(tw["angle_deg"]))
+        pl = pl + f" i obróć o {ang:.0f}° w {'prawo' if right else 'lewo'}, patrząc w kierunku wsuwania"
+        en = en + f" and turn by {ang:.0f}° to the {'right' if right else 'left'}, looking along the push"
+    if glue is not None:
+        pl, en = pl + (", na klej" if glue else ", zaczepia; sklej całą powierzchnię"), en + (", with glue" if glue else ", it hooks in; glue the whole face")
+    return {"pl": pl + ".", "en": en + "."}
+
+
+def _finish(parts: Sequence[mf.Manifold], meta: List[Dict[str, Any]], manifest: Optional[Dict[str, Any]], steps: Sequence[Dict[str, Any]], seams: Sequence[Dict[str, Any]], notices: Sequence[Dict[str, str]],
+            project: str, bed_mm: Sequence[float], clearance: Any, files: Sequence[Path], zip_paths: Sequence[Path], locked: Sequence[Sequence[int]] = (), stl_flat: bool = False, layout: Optional[Dict[str, Any]] = None, bone: Optional[BoneJob] = None, nozzle: float = 0.4) -> Tuple[Dict[str, Any], List[Tuple[Path, Path]]]:
+    """Plates, the plan to show and the package. Returns the fields of the report (`bed_layout`, `assembly_view`, `bone_core`) and the packages to publish."""
+    layout = layout or lay_out(parts, bed_mm)
+    printed, middle, picture = make_bone(parts, meta, layout, files, bone, nozzle) if bone else (parts, None, "")
+    view = show_plan(steps, {m["index"]: np.asarray(p.bounding_box()).reshape(2, 3).tolist() for m, p in zip(meta, parts)}, part_labels(meta), locked)
+    extras = extra_files(parts, meta, project, layout, view, seams, notices, clearance, stl_flat, printed, middle, picture)
+    slim = {**layout, "plates": [{**q, "parts": [{k: v for k, v in p.items() if k != "outline_mm"} for p in q["parts"]]} for q in layout["plates"]]}
+    if manifest is not None:
+        manifest.update(bed_layout=slim, assembly_ready=view["ready"], assembly_why_not=None if view["ready"] else view["why"])
+        if middle:
+            manifest["bone_core"] = {k: v for k, v in middle.items() if k not in ("notices", "section_url")}
+    return {"bed_layout": slim, "assembly_view": view, **({"bone_core": middle} if middle else {})}, write_package(zip_paths, files, extras, manifest, _il.MANIFEST_FILENAME)
+
+
+def _manifest_from_plan(steps: Sequence[Dict[str, Any]], meta: List[Dict[str, Any]], project: str, style: str, trigger: str, joinery: Optional[str], clearance: float, nozzle: float,
+                        field: Optional[Dict[str, Any]], extra: Dict[str, Any], joint_kinds: Optional[Dict[int, str]] = None) -> Dict[str, Any]:
+    """The manifest contract (one step and one direction per part) filled from a plan that also moves whole groups."""
+    order: List[int] = []
+    way: Dict[int, Sequence[float]] = {}
+    for st in steps:
+        order += [i for i in list(st["fixed"]) + list(st["moving"]) if i not in order]
+        for i in st["moving"]:
+            way.setdefault(i, st["direction"])
+    order += [m["index"] for m in meta if m["index"] not in order]
+    rows = []
+    for m in meta:
+        i = m["index"]
+        comp = _il.sample_principal_axes(field, m["center_mm"])["e3"] if field else None
+        rows.append({"part_id": i, "stl_filename": m["filename"], "role": "abutment" if order.index(i) == 0 else "segment", "assembly_step": order.index(i) + 1,
+                     "insertion_vector": np.asarray(way.get(i, (0.0, 0.0, -1.0)), dtype=np.float64), "recommended_explode_mm": _il.recommended_explode_mm(max(m["extents_mm"]), 5.0),
+                     "local_compression_dir": comp if comp is not None else np.eye(3)[int(np.argmax(m["extents_mm"]))], "center_mm": m["center_mm"], "joint_kind": (joint_kinds or {}).get(i)})
+    return _il.build_assembly_manifest(rows, project=project, split_style=style, split_trigger=trigger, joinery_target=joinery, clearance_mm=clearance, nozzle_mm=nozzle, extra=extra)
+
+
+_WAY = {"XYZ"[a] + sg: names for a, pair in enumerate(((("w prawo", "to the right"), ("w lewo", "to the left")), (("do tyłu", "to the back"), ("do przodu", "to the front")), (("do góry", "up"), ("w dół", "down"))))
+        for sg, names in zip("+-", pair)}
+
+
+def _way(direction: Sequence[float]) -> Tuple[str, str]:
+    """Direction of a move in words, seen from the front (Y goes away from the viewer)."""
+    d = np.asarray(direction, dtype=np.float64)
+    a = int(np.argmax(np.abs(d)))
+    words = [_WAY["XYZ"[k] + ("+" if d[k] > 0 else "-")] for k in np.argsort(-np.abs(d)) if abs(d[k]) > 0.15]
+    if abs(d[a]) > 0.97:
+        return words[0]
+    return "skosem " + " i ".join(w[0] for w in words), "at a slant " + " and ".join(w[1] for w in words)      # the exact direction is in the manifest
+
+
+def _split_place_by_place(
+    mesh: trimesh.Trimesh, output_dir: Path, project_name: str, bed_mm: Sequence[float], mode: str, split_style: str, mix_styles: Optional[Sequence[str]], allow_substitute: bool,
+    add_dowel_pins: bool, pin_radius_mm: float, pin_depth_mm: float, max_parts: int, seam_clearance_mm: Optional[float], stress_guided: bool, stress_mesh_path: Optional[Path],
+    vertex_stress: Optional[Tuple[np.ndarray, np.ndarray]], custom_cut_axis: Optional[str], custom_cut_offset_mm: Optional[float], custom_cut_points: Optional[Sequence[Any]], split_trigger: str,
+    target_modules: Optional[int], grid_divisions: Optional[Sequence[int]], field_data: Optional[Any], nozzle_mm: float, engrave_part_numbers: bool, skeleton_nodes: Optional[Sequence[Sequence[float]]],
+    swell_seams: bool = False, cut_places: Optional[Sequence[Any]] = None, seam_look: str = "visible", bone: Optional[BoneJob] = None,
+) -> Dict[str, Any]:
+    """`split_mode` of `split_mesh_for_bed`: seams chosen place by place, assembly plan and an independent check for every split."""
+    trigger = _il.normalize_split_trigger(split_trigger)
+    if custom_cut_points is not None or grid_divisions is not None:
+        raise _sites.SplitRefused("Cięcie przez trzy punkty i siatka modułów działają tylko bez trybu Auto, Wybieram sam i Mix.", "A cut through three points and a grid of modules work only without the Auto, I choose and Mix modes.", "bad_request")
+    if not (math.isfinite(float(nozzle_mm)) and 0.1 <= float(nozzle_mm) <= 2.0):
+        raise _sites.SplitRefused("Średnica dyszy musi mieścić się między 0,1 a 2,0 mm.", "The nozzle diameter must be between 0.1 and 2.0 mm.", "bad_request")
+    if seam_look not in ("visible", "hidden"):
+        raise _sites.SplitRefused("Wygląd szwu to visible (widoczny) albo hidden (schowany).", "The look of a seam is visible or hidden.", "bad_request")
+    styles: List[str] = []
+    for raw in ([split_style] if mode == "manual" else list(mix_styles or []) if mode == "mix" else []):
+        key = str(raw).strip().lower()
+        styles.append(_il.resolve_interlocking_style(key) or _SPLIT_STYLE_ALIASES.get(key, key))
+    clearance = None if seam_clearance_mm is None else round(float(max(0.05, min(0.6, seam_clearance_mm))), 2)      # with no gap at all the parts would share walls in the file
+    field = _il.load_field_data(field_data) if field_data is not None else None
+    stress = vertex_stress if stress_guided else None
+    if stress is None and stress_guided:
+        stress = _il.field_vertex_stress(field) or _load_vertex_stress(stress_mesh_path)
+    man = trimesh_to_manifold(mesh)
+    if man is None:
+        raise _sites.SplitRefused("Siatka modelu nie jest zamknięta, więc nie da się jej podzielić. Napraw ją i spróbuj ponownie.", "The mesh of the model is not closed, so it cannot be divided. Repair it and try again.", "not_closed")
+    plane = None
+    if custom_cut_axis is not None:
+        a = "xyz".find(str(custom_cut_axis).strip().lower())
+        if a < 0:
+            raise _sites.SplitRefused("Oś cięcia to x, y albo z.", "The axis of a cut is x, y or z.", "bad_request")
+        bb = man.bounding_box()
+        plane = (a, 0.5 * (bb[a] + bb[a + 3]) if custom_cut_offset_mm is None else float(custom_cut_offset_mm))
+    if trigger == "intentional_modular" and plane is None and target_modules is None:
+        raise _sites.SplitRefused("Podaj liczbę modułów.", "Give the number of modules.", "bad_request")
+    if target_modules is not None and trigger == "intentional_modular":
+        _il.plan_modular_cuts([float(v) for v in mesh.extents], target_modules=target_modules, max_parts=max_parts)      # range check
+    out = _sites.split_by_sites(
+        man, bed_mm, mode=mode, styles=styles, allow_substitute=allow_substitute, clearance_mm=clearance, nozzle_mm=float(nozzle_mm), field=field, stress=stress, nodes_mm=skeleton_nodes,
+        dowels=add_dowel_pins, dowel_radius_mm=pin_radius_mm, dowel_depth_mm=pin_depth_mm, numbers=engrave_part_numbers,
+        target_modules=target_modules if trigger == "intentional_modular" and plane is None else None, plane=plane, max_parts=max_parts, swell=swell_seams, hidden=seam_look == "hidden", places=cut_places,
+    )
+    if seam_clearance_mm is not None and seam_clearance_mm < 0.05:
+        out["check"]["remarks"].append(_check.say("Luz mniejszy niż 0,05 mm zamieniono na 0,05 mm, bo inaczej ściany części leżałyby na sobie.", "A gap below 0.05 mm was raised to 0.05 mm, otherwise the walls of the parts would lie on each other.", "gap_raised"))
+    return _deliver_sites(out, mesh, output_dir, project_name, bed_mm, mode, styles, clearance, float(nozzle_mm), trigger, stress is not None, plane is not None, field, bone)
+
+
+def _read_motion(raw: Any, d: np.ndarray, twist: Any) -> Dict[str, Any]:
+    """A way in along a screw or an arc given from outside, checked; `reach_mm` and `seat_mm` may be missing. Its own `direction` is the one that counts."""
+    Refused = _sites.SplitRefused
+    good, kind = False, ""
+    try:
+        kind = str(raw["kind"])
+        if kind == "straight" and twist is None:
+            return {"kind": "straight", "direction": (d / np.linalg.norm(d)).tolist(), "travel_mm": 0.0}
+        axis, point = np.asarray(raw["axis"], dtype=np.float64).reshape(3), np.asarray(raw["axis_point_mm"], dtype=np.float64).reshape(3)
+        size, travel, reach = float(raw["lead_mm" if kind == "screw" else "radius_mm"]), float(raw["travel_mm"]), float(raw.get("reach_mm") or 0.0)
+        seat = np.asarray(raw["seat_mm"], dtype=np.float64).reshape(3) if raw.get("seat_mm") is not None else None
+        numbers = np.array([*axis, *point, size, travel, reach, *(seat if seat is not None else ())])
+        good = kind in ("screw", "arc") and twist is None and bool(np.isfinite(numbers).all()) and float(np.abs(numbers).max()) <= 1e5 and float(np.linalg.norm(axis)) > 1e-9
+        good = good and abs(size) >= 1.0 and 0.0 < travel <= 2000.0 and 0.0 <= reach <= 500.0 and (kind == "screw" or size > 0.0) and travel / abs(size) * (360.0 if kind == "screw" else 57.3) <= 1080.0
+        if good:
+            axis = axis / np.linalg.norm(axis)
+            if kind == "screw":
+                d = -axis                                                  # a screw goes in along its own axis, whatever else was written
+                seat = point if seat is None else seat
+            else:
+                if seat is None:
+                    side = np.cross(-d / np.linalg.norm(d), axis)
+                    seat = point + size * side / max(float(np.linalg.norm(side)), 1e-9) if np.linalg.norm(side) > 0.05 else point
+                arm = seat - point - float((seat - point) @ axis) * axis
+                good = abs(float(np.linalg.norm(arm)) - size) <= 0.05 * size + 0.5      # the seat has to lie on the arc
+                if good:
+                    d = -np.cross(axis, arm)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        good = False
+    if not good:
+        raise Refused("Ruch potrzebuje pól kind (screw albo arc), axis, axis_point_mm, lead_mm (śruba) albo radius_mm (łuk) i travel_mm, najwyżej trzy obroty, bez twist; punkt seat_mm leży na łuku.",
+                      "A motion needs kind (screw or arc), axis, axis_point_mm, lead_mm (screw) or radius_mm (arc) and travel_mm, at most three turns, without twist; the point seat_mm lies on the arc.", "bad_request")
+    return {"kind": kind, "direction": (d / np.linalg.norm(d)).tolist(), "axis": axis.tolist(), "axis_point_mm": point.tolist(), "lead_mm" if kind == "screw" else "radius_mm": size, "travel_mm": travel,
+            "reach_mm": reach, "seat_mm": seat.tolist()}
+
+
+def check_external_split(
+    whole: trimesh.Trimesh, parts: Sequence[trimesh.Trimesh], output_dir: Path, project_name: str, bed_mm: Sequence[float], clearance_mm: float = 0.2, nozzle_mm: float = 0.4,
+    names: Optional[Sequence[str]] = None, assembly: Optional[Sequence[Dict[str, Any]]] = None, seams: Optional[Sequence[Dict[str, Any]]] = None, made_by: str = "",
+) -> Dict[str, Any]:
+    """Parts divided outside BioTop (an agent's own code, another program) measured with the same check as BioTop's own.
+
+    `parts` lie where they belong in the model, in mm. `assembly`: [{"part": id | "parts": [ids], "onto": [ids]?, "direction": [x, y, z], "twist": {...}? | "motion": {...}?}] in order; without it the program
+    looks for an order itself. `seams`: optional [{"parts": [a, b], "joint": text, "why": text}] shown next to the parts. The files are kept as they came; nothing is repaired.
+    """
+    Refused = _sites.SplitRefused
+    if not 2 <= len(parts) <= 120:
+        raise Refused("Podaj od 2 do 120 części.", "Give 2 to 120 parts.", "bad_request")
+    if names is not None and len(names) != len(parts):
+        raise Refused(f"Podano {len(names)} nazw na {len(parts)} części.", f"{len(names)} names for {len(parts)} parts were given.", "bad_request")
+    man = trimesh_to_manifold(whole)
+    if man is None:
+        raise Refused("Model w programie nie jest zamkniętą bryłą, więc nie ma z czym porównać części.", "The model in the program is not a closed body, so there is nothing to compare the parts with.", "not_closed")
+    solids: List[mf.Manifold] = []
+    for i, tm in enumerate(parts, start=1):
+        m = mf.Manifold(mf.Mesh(vert_properties=np.asarray(tm.vertices, dtype=np.float32), tri_verts=np.asarray(tm.faces, dtype=np.uint32)))
+        if m.status() != mf.Error.NoError or m.is_empty() or float(m.volume()) <= 0.0:
+            who = names[i - 1] if names else str(i)
+            raise Refused(f"Część {who} nie jest szczelną bryłą. Zamknij jej siatkę i wyślij ponownie.", f"Part {who} is not a closed body. Close its mesh and send it again.", "not_closed")
+        solids.append(m)
+    by_name = {str(n): i for i, n in enumerate(names, start=1)} if names else {}
+    lo, hi = _check.box(man)[:3], _check.box(man)[3:]
+    far = [i for i, m in enumerate(solids, start=1) if np.any(_check.box(m)[:3] < lo - 0.25 * (hi - lo).max()) or np.any(_check.box(m)[3:] > hi + 0.25 * (hi - lo).max())]
+    if far:
+        raise Refused(f"Części {', '.join(names[i - 1] if names else str(i) for i in far)} leżą poza modelem. Zapisz je na ich miejscach w modelu, w tych samych jednostkach.",
+                      f"Parts {', '.join(names[i - 1] if names else str(i) for i in far)} lie outside the model. Save them where they belong in the model, in the same units.", "out_of_place")
+
+    def who_is(raw: Any) -> int:
+        """A number is the position of the file, a text is the name (or the number written as text when no part has such a name)."""
+        if isinstance(raw, str) and raw in by_name:
+            return by_name[raw]
+        try:
+            i = int(raw)
+        except (TypeError, ValueError):
+            i = 0
+        if isinstance(raw, bool) or not 1 <= i <= len(parts):
+            raise Refused(f"Nie ma części „{raw}”.", f"There is no part “{raw}”.", "bad_request")
+        return i
+
+    plan: Optional[List[Dict[str, Any]]] = None
+    if assembly:
+        plan, moved = [], [[who_is(q) for q in (st.get("parts") or [st.get("part")])] for st in assembly]
+        group = {i: {i} for i in range(1, len(parts) + 1)}               # what is already joined with what; every step joins two groups
+        if all(any(i in m for m in moved) for i in group) and not assembly[0].get("onto"):
+            raise Refused("Wszystkie części się ruszają. Wskaż w pierwszym kroku, do czego dokładamy (onto).", "Every part moves. Say in the first step what the part is put onto (onto).", "bad_request")
+        still = [i for i in group if all(i not in m for m in moved)]
+        base = still[0] if still else who_is(assembly[0]["onto"][0])
+        for st, moving in zip(assembly, moved):
+            try:
+                d = np.asarray(st.get("direction"), dtype=np.float64).reshape(3)
+            except (TypeError, ValueError) as exc:
+                raise Refused("Kierunek wsuwania to trzy liczby [x, y, z].", "The direction of a move is three numbers [x, y, z].", "bad_request") from exc
+            if not np.isfinite(d).all() or float(np.linalg.norm(d)) < 1e-9:
+                raise Refused("Kierunek wsuwania nie może być zerowy.", "The direction of a move cannot be zero.", "bad_request")
+            whole_group = set().union(*(group[i] for i in moving))
+            target = set().union(*(group[who_is(q)] for q in st["onto"])) if st.get("onto") else set(group[base])
+            label = lambda ids: ", ".join(names[i - 1] if names else str(i) for i in sorted(ids))      # noqa: E731
+            if len({id(group[i]) for i in moving}) != 1 or whole_group != set(moving):
+                raise Refused(f"Części {label(whole_group)}: razem ruszają się tylko części już połączone, i to wszystkie. Dodaj kroki, które je łączą.",
+                              f"Parts {label(whole_group)}: only parts already joined move together, and all of them. Add the steps that join them.", "bad_request")
+            if len({id(group[i]) for i in target}) != 1 or target & whole_group:
+                raise Refused(f"Części {label(target)} nie są jeszcze jednym zespołem albo same się ruszają. Dodaj krok, który je łączy.",
+                              f"Parts {label(target)} are not one group yet or move themselves. Add the step that joins them.", "bad_request")
+            moving, fixed = sorted(whole_group), sorted(target)
+            tw = st.get("twist")
+            if tw is not None:
+                try:
+                    tw = {"axis": [float(v) for v in tw["axis"]], "axis_point_mm": [float(v) for v in tw["axis_point_mm"]], "angle_deg": float(tw["angle_deg"])}
+                    good = len(tw["axis"]) == 3 and len(tw["axis_point_mm"]) == 3 and np.isfinite([*tw["axis"], *tw["axis_point_mm"], tw["angle_deg"]]).all() and np.linalg.norm(tw["axis"]) > 1e-9 and 0 < abs(tw["angle_deg"]) <= 360
+                except (KeyError, TypeError, ValueError):
+                    good = False
+                if not good:
+                    raise Refused("Obrót potrzebuje pól axis, axis_point_mm i angle_deg.", "A turn needs axis, axis_point_mm and angle_deg.", "bad_request")
+            motion = _read_motion(st["motion"], d, tw) if st.get("motion") else None
+            plan.append({"moving": moving, "fixed": fixed, "direction": motion["direction"] if motion else (d / np.linalg.norm(d)).tolist(), "twist": tw, **({"motion": motion} if motion else {})})
+            joined = whole_group | target
+            for i in joined:
+                group[i] = joined
+    clearance = float(max(0.0, min(2.0, clearance_mm)))
+    report = _check.check_split(man, solids, bed_mm, clearance, plan, names=list(names) if names else None)
+    if plan is not None and (not plan or len(plan[-1]["moving"]) + len(plan[-1]["fixed"]) != len(parts)):
+        report["problems"].append(_check.say("Kroki składania nie łączą wszystkich części w całość.", "The steps of assembly do not join all parts into one.", "plan_incomplete"))
+        report["ok"] = False
+    rows = []
+    for k, pr in enumerate(report["pairs"], start=1):
+        told = next((q for q in seams or [] if isinstance(q, dict) and sorted(who_is(x) for x in q.get("parts") or []) == pr["parts"]), {})
+        joint, why = str(told.get("joint") or "").strip()[:80], str(told.get("why") or "").strip()[:300]
+        rows.append({"seam": k, "parts": pr["parts"], "style": "external", "name": {"pl": joint or "szew spoza programu", "en": joint or "seam made outside"}, "why": {"pl": why, "en": why}, "holds_when_pulled": None,
+                     "glue": None, "gap_mm": pr["gap_median_mm"], "thinnest_wall_mm": pr.get("thinnest_wall_mm"), "substituted": False})
+    out = {"parts": solids, "seams": [], "seam_rows": rows, "steps": report["assembly"], "check": report, "cuts": [], "pins": 0, "entangled": [], "marks": [{"label": str(i), "engraved": None} for i in range(1, len(parts) + 1)], "names": [str(n)[:60] for n in names] if names else None}
+    res = _deliver_sites(out, whole, Path(output_dir), project_name, bed_mm, "external", [], clearance, float(nozzle_mm), "bed_overflow", False, False, None)
+    res.update({"made_by": made_by[:80], "problems": report["problems"], "remarks": report["remarks"], "ok": report["ok"]})
+    return res
+
+
+def _deliver_sites(out: Dict[str, Any], mesh: trimesh.Trimesh, output_dir: Path, project_name: str, bed_mm: Sequence[float], mode: str, styles: Sequence[str], clearance: Optional[float], nozzle: float,
+                   trigger: str, stressed: bool, custom: bool, field: Optional[Dict[str, Any]], bone: Optional[BoneJob] = None) -> Dict[str, Any]:
+    """Files, manifest and the report of a place-by-place split."""
+    safe = _safe_name(project_name)
+    target = output_dir / "split_parts"
+    folder = output_dir / f".split_parts.{uuid.uuid4().hex[:8]}"          # the old set stays whole until the new one is complete
+    folder.mkdir(parents=True)
+    try:
+        report = _write_sites(out, mesh, output_dir, folder, project_name, safe, bed_mm, mode, styles, clearance, nozzle, trigger, stressed, custom, field, bone)
+        old = output_dir / f"{folder.name}.old"
+        if target.exists():
+            target.rename(old)
+        try:
+            folder.rename(target)
+        except OSError:
+            if old.exists():
+                old.rename(target)
+            raise
+        try:
+            publish(report.pop("_packed"))                                # the package last: it never describes parts that are not there
+        except OSError:
+            target.rename(folder)
+            if old.exists():
+                old.rename(target)
+            raise
+        shutil.rmtree(old, ignore_errors=True)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    if report["assembly_manifest"] is not None:
+        report["assembly_manifest_path"] = str(target / _il.MANIFEST_FILENAME)
+    return report
+
+
+def _neck_notice(necks: Sequence[Dict[str, Any]], nozzle: float) -> Dict[str, str]:
+    """A branch thinner beside the joint than at the joint: a root of the test plate broke right there (5.8 mm, solid petals on one side, an empty core on the other)."""
+    mm = lambda v: f"{v:.1f}"      # noqa: E731
+    n0 = necks[0]
+    if len(necks) == 1:
+        pl, en = f"część {n0['part']} przy szwie {n0['seam']} ma tylko {mm(n0['diameter_mm'])} mm średnicy", f"part {n0['part']} at seam {n0['seam']} is only {mm(n0['diameter_mm'])} mm across"
+        fat_pl = fat_en = f"{mm(n0['wanted_mm'])} mm"
+    else:
+        shown, more = necks[:6], len(necks) - 6
+        pl = "średnica w mm, w nawiasie zalecana: " + ", ".join(f"część {n['part']} przy szwie {n['seam']} {mm(n['diameter_mm'])} ({mm(n['wanted_mm'])})" for n in shown) + (f" i jeszcze {more}" if more > 0 else "")
+        en = "diameter in mm, the advised one in brackets: " + ", ".join(f"part {n['part']} at seam {n['seam']} {mm(n['diameter_mm'])} ({mm(n['wanted_mm'])})" for n in shown) + (f" and {more} more" if more > 0 else "")
+        fat_pl, fat_en = "średnicy podanej w nawiasie", "the diameter in brackets"
+    walls = max(n["walls"] for n in necks)
+    noun = "obrysy" if walls % 10 in (2, 3, 4) and walls % 100 not in (12, 13, 14) else "obrysów"
+    size = f"{nozzle:g}"
+    return {"code": "narrow_neck",
+            "pl": re.sub(r"(\d)\.(\d)", r"\1,\2", f"Cienka szyjka obok łączenia: {pl}. To miejsce może być słabsze niż samo łączenie i pęknąć od nacisku z boku albo przy skręcaniu podczas składania. Najpierw pogrub je w modelu do ok. {fat_pl}. Dopiero gdy ma zostać cienkie: co najmniej {walls} {noun} przy dyszy {size} mm albo pełne wypełnienie w tym miejscu, żeby w środku nie było pusto. Program niczego sam nie pogrubił."),
+            "en": f"A thin neck beside a joint: {en}. This place may be weaker than the joint itself and break when pushed sideways or twisted during assembly. First thicken it in the model to about {fat_en}. Only if it has to stay thin: at least {walls} outlines with a {size} mm nozzle or solid infill there, so that the middle is not empty. The program has not thickened anything by itself."}
+
+
+def _edge_notice(edges: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]]) -> Dict[str, str]:
+    """A joint that stayed although its walls came out thin: nothing smaller fitted and another joint was not allowed."""
+    def one(r: Dict[str, Any], e: Dict[str, Any], pl: bool) -> str:
+        wall = f", {e['wall_mm']:.1f} mm" if e.get("wall_mm") is not None else ""
+        where = " / ".join(f"{v:.0f}" for v in r["center_mm"])
+        text = f"szew {r['seam']} ({r['name']['pl']}, części {r['parts'][0]} i {r['parts'][1]}, przy X / Y / Z = {where} mm{wall.replace('.', ',')})" if pl else f"seam {r['seam']} ({r['name']['en']}, parts {r['parts'][0]} and {r['parts'][1]}, at X / Y / Z = {where} mm{wall})"
+        return text
+
+    more = len(edges) - 6
+    pl = "; ".join(one(r, e, True) for r, e in edges[:6]) + (f" i jeszcze {more}" if more > 0 else "")
+    en = "; ".join(one(r, e, False) for r, e in edges[:6]) + (f" and {more} more" if more > 0 else "")
+    return {"code": "thin_joint_wall",
+            "pl": f"Cienka ścianka przy wybranym łączeniu: {pl}. Może się nie wydrukować albo pęknąć. Mniejsze takie łączenie się tam nie zmieściło, a na inne nie ma zgody. Pozwól programowi dać tam łączenie na klej, przesuń cięcie albo pogrub model w tym miejscu.",
+            "en": f"A thin wall at the joint you chose: {en}. It may not print or may break. No smaller joint of this kind fitted there and another one was not allowed. Let the program use a glued joint there, move the cut or thicken the model in this place."}
+
+
+def _gaps_of(seams: Sequence[Dict[str, Any]], asked: Optional[float]) -> Dict[str, Any]:
+    """Gaps of a finished split: {"least_mm", "most_mm", "chosen_by", "text"}. `chosen_by`: "you" for one asked for, "program" when each joint took its own."""
+    plain = {s["style"] for s in seams} <= {*_sites.sp.GROWN, "bio_wave_2d", "flat"}
+    own = sum(1 for s in seams if s.get("own_gap"))                       # places where somebody gave a gap of their own
+    grown = sorted({s["gap_mm"] for s in seams if s["style"] in _sites.sp.GROWN})
+    other = sorted({s["gap_mm"] for s in seams if s["style"] not in _sites.sp.GROWN})
+    every = sorted({*grown, *other}) or [_sites.GAP_FIELD if asked is None else asked]
+    span = lambda q: f"{q[0]:.2f}" if q[0] == q[-1] else f"{q[0]:.2f}–{q[-1]:.2f}"      # noqa: E731
+    if asked is None and grown and other and grown != other:
+        en, pl = f"{span(grown)} mm in petals and shell sutures, {span(other)} mm in {'waves and plain cuts' if plain else 'the other joints'}", f"{span(grown)} mm w płatkach i szwach pancerza, {span(other)} mm w {'falach i płaskich cięciach' if plain else 'pozostałych łączeniach'}"
+    else:
+        en = pl = f"{span(every)} mm"
+    # The number of the program comes from one test print; the reader has to know which.
+    printed = asked is None and any(s["style"] in _sites.sp.GROWN and s["gap_mm"] == _sites.GAP_GROWN and not s.get("own_gap") for s in seams)
+    return {"least_mm": every[0], "most_mm": every[-1], "chosen_by": "you" if asked is not None or (own and own == len(seams)) else "mixed" if own else "program", "text": {"pl": pl.replace(".", ","), "en": en}, "from_test_print": printed}
+
+
+def _write_sites(out: Dict[str, Any], mesh: trimesh.Trimesh, output_dir: Path, folder: Path, project_name: str, safe: str, bed_mm: Sequence[float], mode: str, styles: Sequence[str], clearance: Optional[float], nozzle: float,
+                 trigger: str, stressed: bool, custom: bool, field: Optional[Dict[str, Any]], bone: Optional[BoneJob] = None) -> Dict[str, Any]:
+    parts, seams, steps, check = out["parts"], out["seams"], out["steps"], out["check"]
+    gaps = _gaps_of(seams, clearance)
+    clearance = gaps["least_mm"]
+    warnings: List[str] = []
+    thin = [p for p in check["remarks"] if p["code"] == "thin_wall"]
+    notices: List[Dict[str, str]] = [{k: p[k] for k in ("pl", "en", "code")} for p in check["problems"] + [r for r in check["remarks"] if r["code"] != "thin_wall"]]
+    if thin:
+        least = min(p["wall_mm"] for p in thin)
+        between = ", ".join("–".join(map(str, p["parts"])) for p in thin)
+        own_place = mode == "external" or custom or any("point_mm" in c for c in out["cuts"])      # the cuts were given: the program did not look for other places
+        end = ("Możesz przesunąć tam cięcie.", "You can move the cut there.") if own_place else ("Program szukał lepszego miejsca i nie znalazł.", "The program looked for a better place and did not find one.")
+        notices.append({"code": "thin_wall", "pl": f"Cienkie brzegi przy szwach między częściami {between}: miejscami {least:.1f} mm. Drukarka może ich nie wydrukować. ".replace(f"{least:.1f}", f"{least:.1f}".replace(".", ",")) + end[0],
+                        "en": f"Thin edges at the seams between parts {between}: {least:.1f} mm in places. The printer may skip them. " + end[1]})
+    meta: List[Dict[str, Any]] = []
+    files: List[Path] = []
+    fresh = uuid.uuid4().hex[:8]                                          # same file names, new shapes: the browser must not show the old ones
+    for i, pm in enumerate(parts, start=1):
+        tm = manifold_to_trimesh(pm)
+        path = folder / f"{safe}_part_{i:02d}.stl"
+        tm.export(str(path))
+        files.append(path)
+        row = check["parts"][i - 1]
+        meta.append({
+            "index": i, "name": out["names"][i - 1] if out.get("names") else f"Część {i}", "filename": path.name, "url": f"/outputs/split_parts/{path.name}?v={fresh}", "extents_mm": [round(float(v), 1) for v in tm.extents],
+            "center_mm": [round(float(v), 2) for v in tm.bounds.mean(0)], "bounds": [[round(float(x), 2) for x in b] for b in tm.bounds], "volume_cm3": round(abs(float(tm.volume)) / 1000.0, 2),
+            "faces": int(len(tm.faces)), "is_watertight": bool(tm.is_watertight), "color_hex": _PART_COLORS[(i - 1) % len(_PART_COLORS)],
+            "lay_flat_info": {"lay_flat_applied": False, "bed_face_area_mm2": 0.0, "tilt_corrected_deg": 0.0},
+            "fits_bed": row["fits_bed"], "print_position": row["print_position"], "number": out["marks"][i - 1], **({"own_name": True} if out.get("names") else {}),
+        })
+    holes = [_dowels.measure(parts, s.get("holes") or []) for s in seams]      # read from the finished parts
+    dowels = [h for group in holes for h in group]
+    _dowels.note_parts(meta, dowels)
+    seam_rows: List[Dict[str, Any]] = list(out.get("seam_rows") or [])
+    for k, s in enumerate(seams, start=1):
+        joint = _sites.JOINTS[s["style"]]
+        first_choice = s["tried"] if mode != "auto" or s.get("swapped") or (s["tried"] and s["tried"][0][0] != s["style"]) else []
+        seam_rows.append({
+            "seam": k, "parts": s["parts"], "pairs": s["pairs"], "style": s["style"], "name": _sites.seam_name(s["style"], s["site"]), "place": s["kind"], "size_mm": s["size_mm"], "load": s["load"],
+            "why": _sites.why(s["style"], s["site"], first_choice[:1], int(s.get("pins") or 0)), "holds_when_pulled": bool(joint["holds"]) and not s.get("crossed"), "glue": "full", "crossed_by_later_cut": bool(s.get("crossed")),
+            "center_mm": [round(float(v), 2) for v in s["center_mm"]], "normal": [round(float(v), 4) for v in s["normal"]], "pins": int(s.get("pins") or 0), "clearance_mm": s["gap_mm"], "look": "hidden" if s.get("hidden") else "visible", **({"visible_because": s["shows"]} if s.get("shows") else {}), "lean_deg": s["lean_deg"], "relief_slope_deg": s["slope_deg"],
+            **({"dowels": _dowels.needed(holes[k - 1])} if holes[k - 1] else {}), "substituted": bool(s["swapped"] if "swapped" in s else mode != "auto" and s["style"] not in styles), **({"lock": s["lock"]} if s.get("lock") else {}), **({"grown": s["grown"]} if s.get("grown") else {}),
+        })
+    for r in seam_rows:
+        if r.get("crossed_by_later_cut"):
+            r["why"] = {"pl": r["why"]["pl"] + " Późniejsze cięcie przechodzi przez to łączenie, więc sklej całą powierzchnię.", "en": r["why"]["en"] + " A later cut runs through this joint, so glue the whole face."}
+    swapped = [r["seam"] for r in seam_rows if r["substituted"]]
+    if out.get("added_mm3"):
+        cm3 = out["added_mm3"] / 1000.0
+        notices.append({"code": "swollen", "pl": f"Zgrubienie przy szwach dodało {cm3:.1f} cm³ materiału, na Twoje życzenie.".replace(f"{cm3:.1f}", f"{cm3:.1f}".replace(".", ",")), "en": f"The swelling round the seams added {cm3:.1f} cm³ of material, as you asked."})
+    if swapped:
+        notices.append({"code": "substituted", "pl": f"Wybrane łączenie nie pasuje przy szwach: {', '.join(map(str, swapped))}. Za Twoją zgodą jest tam łączenie na klej dobrane przez program.",
+                        "en": f"The chosen joint does not fit at seams: {', '.join(map(str, swapped))}. With your consent they have a glued joint picked by the program."})
+    shown = [(r["seam"], r["visible_because"]) for r in seam_rows if r.get("visible_because")]
+    if shown:
+        why_not: Dict[str, List[int]] = {}
+        for k, w in shown:
+            why_not.setdefault(w["pl"], []).append(k)
+        en_of = {w["pl"]: w["en"] for _k, w in shown}
+        few = lambda n: "szwy" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "szwów"      # noqa: E731
+        one = lambda ks, a, b: f"{a if len(ks) == 1 else b} {', '.join(map(str, ks))}" if len(ks) <= 6 else f"{len(ks)} {few(len(ks)) if a == 'szew' else b}"      # noqa: E731
+        notices.append({"code": "seam_stays_visible", "pl": "Nie każdy szew da się schować. Widoczne zostają: " + "; ".join(f"{one(ks, 'szew', 'szwy')} ({w})" for w, ks in why_not.items()) + ".",
+                        "en": "Not every seam can be hidden. These stay visible: " + "; ".join(f"{one(ks, 'seam', 'seams')} ({en_of[w]})" for w, ks in why_not.items()) + "."})
+    known = {frozenset(p["parts"]) for p in thin}
+    edges = [(r, s["site"]["thin_edge"]) for r, s in zip(seam_rows, seams) if s["site"].get("thin_edge") and s["style"] != "flat" and not any(frozenset(q) in known for q in r["pairs"])]
+    if edges:
+        notices.append(_edge_notice(edges))
+    if out.get("necks"):
+        notices.append(_neck_notice(out["necks"], nozzle))
+    bare = [i + 1 for i, m in enumerate(out["marks"]) if m["engraved"] is False]
+    if bare and len(parts) > 1:
+        notices.append({"code": "no_number", "pl": f"Numer nie zmieścił się na częściach: {', '.join(map(str, bare))}. Rozpoznasz je po nazwie pliku.", "en": f"There was no room for a number on parts: {', '.join(map(str, bare))}. Tell them by the file name."})
+    if out["entangled"]:
+        notices.append({"code": "locked_in_model", "pl": "W modelu są osobne bryły zamknięte jedna w drugiej; po wydruku nie da się ich włożyć: " + "; ".join(", ".join(map(str, g)) for g in out["entangled"]) + ".",
+                        "en": "The model has separate bodies locked inside one another; once printed they cannot be put in: " + "; ".join(", ".join(map(str, g)) for g in out["entangled"]) + "."})
+    plan_rows = []
+    for st in check["assembly"]:
+        mv, fx = set(st["moving"]), set(st["fixed"])
+        joined = [(r, p) for r in seam_rows for p in r.get("pairs") or [r["parts"]] if (p[0] in mv and p[1] in fx) or (p[1] in mv and p[0] in fx)]
+        link = [r for k, r in enumerate(seam_rows) if any(q is r for q, _p in joined)]
+        onto = sorted({i for _r, p in joined for i in p} & fx) or st["fixed"]
+        plan_rows.append({**st, "seams": [r["seam"] for r in link], "text": _step_text(st, onto, not any(r["holds_when_pulled"] for r in link) if link and link[0]["glue"] else None, out.get("names"))})
+    _dowels.tell_steps(plan_rows, dowels)
+    manifest: Optional[Dict[str, Any]] = None
+    manifest_path: Optional[Path] = None
+    verification = {"ok": bool(check["ok"]), "codes": sorted({p["code"] for p in check["problems"]}), "problems": check["problems"], "remarks": check["remarks"], "insertion_ok": all(s["ok"] for s in check["assembly"]) and not any(p["code"] in ("cannot_assemble", "plan_incomplete") for p in check["problems"]),
+                    "all_watertight": all(m["is_watertight"] for m in meta), "max_pose_overlap_mm3": check["max_overlap_mm3"], "gap_median_mm": check["gap_median_mm"], "volume": check["volume"], "pairs": check["pairs"]}
+    if len(parts) > 1:
+        kinds = {m["index"]: "+".join(sorted({r["style"] for r in seam_rows if any(m["index"] in p for p in r.get("pairs") or [r["parts"]])})) or None for m in meta}
+        manifest = _manifest_from_plan(plan_rows, meta, safe, styles[0] if mode == "manual" else mode, trigger, "direct_print", clearance, nozzle, field, {
+            "instruction": "assembly_plan", "split_mode": mode, "chosen_styles": list(styles), "bed_mm": [float(b) for b in bed_mm], "seams": seam_rows, "assembly_plan": plan_rows, "locked_in_model": out["entangled"], "verification": verification,
+            "print_positions": {str(m["index"]): m["print_position"] for m in meta}, "numbers": {str(m["index"]): m["number"] for m in meta}, **({"dowels": _dowels.needed(dowels)} if dowels else {})}, kinds)
+        for m, row in zip(meta, sorted(manifest["parts"], key=lambda q: q["part_id"])):
+            m["role"], m["assembly_step"] = row["role"], row["assembly_step"]
+    zip_path = output_dir / "latest_split_parts.zip"
+    shown: Dict[str, Any] = {}
+    if manifest is not None or bone:
+        shown, packed = _finish(parts, meta, manifest, plan_rows, seam_rows, notices, project_name, bed_mm, gaps, files, (zip_path, output_dir / f"{safe}_split_parts.zip"), out["entangled"], layout=out.get("layout"), bone=bone, nozzle=nozzle)
+        notices += (shown.get("bone_core") or {}).pop("notices", [])
+        manifest_path = _il.write_assembly_manifest(manifest, folder) if manifest is not None else None
+    else:
+        packed = write_package((zip_path, output_dir / f"{safe}_split_parts.zip"), files, {}, None, "")
+    warnings += [n["pl"] for n in notices]
+    used: Dict[str, int] = {}
+    for r in seam_rows:
+        used[r["style"]] = used.get(r["style"], 0) + 1
+    return {
+        "split_mode": mode, "split_trigger": trigger, "joinery_target": "direct_print", "assembly_manifest": manifest, "assembly_manifest_path": str(manifest_path) if manifest_path else None,
+        "assembly_verification": verification, "seams": seam_rows, "assembly_plan": plan_rows, "styles_used": used, "notices": notices,
+        "fit_analysis": analyze_bed_fit(mesh, bed_mm=tuple(bed_mm)), "parts_count": len(parts), "dowel_pins_added": bool(out["pins"]), "dowel_pins_count": int(out["pins"]), **({"dowels": _dowels.needed(dowels)} if dowels else {}),      # type: ignore[arg-type]
+        "split_style": styles[0] if mode == "manual" else mode, "seam_clearance_mm": clearance if gaps["least_mm"] == gaps["most_mm"] else None, "seam_gaps": gaps, "thin_necks": out.get("necks") or [], "bevelled_parts": out.get("bevelled") or [], "stress_guided_used": stressed and not custom, "custom_cut_applied": custom,
+        "cut_diagnostics": [{"axis": c["axis"], "nominal_mm": c["at_mm"], "chosen_mm": c["at_mm"], "shift_mm": 0.0, "stress_guided_applied": stressed and not custom, **{k: v for k, v in c.items() if k not in ("axis", "at_mm")}} for c in out["cuts"]],
+        "warnings": warnings, "zip_path": str(zip_path), "zip_url": "/outputs/latest_split_parts.zip", "parts": meta, **shown, "_packed": packed,
+    }
+
+
 def split_mesh_for_bed(
     mesh: trimesh.Trimesh,
     output_dir: Path,
@@ -797,7 +1357,7 @@ def split_mesh_for_bed(
     margin_mm: float = 6.0,
     max_parts: int = 36,
     split_style: str = "bio_wave_2d",
-    seam_clearance_mm: float = 0.20,
+    seam_clearance_mm: Optional[float] = None,
     stress_guided: bool = True,
     stress_mesh_path: Optional[Path] = None,
     vertex_stress: Optional[Tuple[np.ndarray, np.ndarray]] = None,
@@ -817,6 +1377,15 @@ def split_mesh_for_bed(
     engrave_part_numbers: bool = True,
     verify_assembly: bool = True,
     skeleton: Optional[Any] = None,
+    split_mode: Optional[str] = None,
+    mix_styles: Optional[Sequence[str]] = None,
+    allow_substitute: bool = False,
+    skeleton_nodes: Optional[Sequence[Sequence[float]]] = None,
+    allow_deviations: bool = False,
+    swell_seams: bool = False,
+    cut_places: Optional[Sequence[Any]] = None,
+    seam_look: str = "visible",
+    bone: Optional[BoneJob] = None,
 ) -> Dict[str, Any]:
     """Split a watertight mesh into bed-compatible (or custom-cut) interlocking STL parts + ZIP bundle.
 
@@ -827,7 +1396,32 @@ def split_mesh_for_bed(
     across the local axis of every branch instead of a global X/Y/Z guillotine).
     A D8 style or `intentional_modular` adds `assembly_manifest` to the result and `assembly_manifest.json` to
     the ZIP; `field_data` alone only replaces the RGB PLY in stress-guided cut placement (legacy result keys).
+
+    1.6: `split_mode` = "auto" | "manual" | "mix" cuts and joins every branch on its own (`site_split`). "manual" takes
+    `split_style`, "mix" takes `mix_styles`; `allow_substitute` lets the program use a wave with glue where the chosen
+    joint does not fit (without it the answer is a refusal with a proposal). `skeleton_nodes`: forks to keep away from.
+    `cut_places`: cuts across single branches, [{point_mm, joint, clearance_mm, slide_direction}], instead of cuts of the program.
+    `seam_clearance_mm`: one gap for every seam. Without it each joint takes its own: 0.10 mm where petals or lobes grow from the form, 0.20 mm in waves, plain cuts
+    and the older one-style split (`site_split.default_gap`).
+    `seam_look`: "visible" (petals show on the skin) or "hidden": petals of buds, lianas and calyxes stay inside and one calm line shows; seams that cannot be hidden say why.
+    `bone`: parts to print get a spongy middle (`bone_parts.BoneJob`), dense where the forces are; the STL files then lie as on the plate and `in_place_url` holds the solid shape for the screen.
+    `swell_seams`: branches a little thicker round the seams; the added volume is given in `notices`.
+    Without `split_mode` the older one-style-for-the-whole-model split runs. A self-locking style is then refused when a
+    part would not fit the bed, more than 5% of material would be added or the parts could not be put together;
+    `allow_deviations=True` returns such parts anyway, with every deviation named in `warnings`.
     """
+    if split_mode is None and str(split_style or "").strip().lower() == "locking_suture":
+        split_mode = "manual"                                             # this joint exists only place by place
+    if cut_places and split_mode is None:
+        split_mode = "auto"
+    if split_mode is None and seam_look == "hidden":
+        raise _sites.SplitRefused("Schowany szew działa w trybach Auto, Wybieram sam i Mix, a nie przy jednym stylu na całą bryłę.", "A hidden seam works in the Auto, I choose and Mix modes, not with one style for the whole body.", "bad_request")
+    if split_mode is not None:
+        return _split_place_by_place(
+            mesh, Path(output_dir), project_name, bed_mm, str(split_mode).strip().lower(), split_style, mix_styles, allow_substitute, add_dowel_pins, pin_radius_mm, pin_depth_mm, max_parts,
+            seam_clearance_mm, stress_guided, stress_mesh_path, vertex_stress, custom_cut_axis, custom_cut_offset_mm, custom_cut_points, split_trigger, target_modules, grid_divisions, field_data,
+            nozzle_mm, engrave_part_numbers, skeleton_nodes, swell_seams, cut_places, seam_look, bone,
+        )
     norm_style, d8_style = _resolve_split_style_strict(split_style)
     trigger = _il.normalize_split_trigger(split_trigger)
     joinery = _il.normalize_joinery_target(joinery_target)
@@ -846,7 +1440,7 @@ def split_mesh_for_bed(
         )
     if not (math.isfinite(float(nozzle_mm)) and 0.1 <= float(nozzle_mm) <= 2.0):
         raise ValueError(f"nozzle_mm={nozzle_mm!r} poza zakresem 0.1..2.0 mm.")
-    clearance = round(float(max(0.0, min(0.6, seam_clearance_mm))), 2)
+    clearance = round(float(max(0.0, min(0.6, _sites.GAP_FIELD if seam_clearance_mm is None else seam_clearance_mm))), 2)
     safe_proj = _safe_name(project_name)
     # The field is read only when something uses it (D8 joints / roles, or stress-guided cut placement).
     field_needed = bool(field_data is not None and (d8_active or (stress_guided and vertex_stress is None)))
@@ -937,6 +1531,7 @@ def split_mesh_for_bed(
         raise RuntimeError("Nie udało się przekonwertować siatki na zamknięty Manifold do podziału.")
 
     actual_pins_added = 0
+    pin_holes: List[_dowels.Hole] = []
     cut_diagnostics: List[Dict[str, Any]] = []
     warnings_out: List[str] = list(field_notes)
     stress_data = vertex_stress
@@ -952,6 +1547,7 @@ def split_mesh_for_bed(
             "przy podziale w jednej osi (target_modules)."
         )
     stress_guided_used = False
+    troubles: List[Dict[str, str]] = []
     module_rows: Optional[List[Dict[str, Any]]] = None
     d8_extra: Dict[str, Any] = {}
     source_man = man
@@ -996,6 +1592,7 @@ def split_mesh_for_bed(
                 if not upper.is_empty():
                     upper = upper - pin_union
                 actual_pins_added += len(pins)
+                pin_holes += [(_middle(q), n) for q in pins]
             except Exception:
                 pass
 
@@ -1039,6 +1636,7 @@ def split_mesh_for_bed(
             seam_clearance_mm=clearance,
             bed_limit_mm=float(bed_mm[custom_axis_idx]),
             warnings_out=warnings_out,
+            holes_out=pin_holes,
         )
         cut_diagnostics.append({
             "axis": ("X", "Y", "Z")[custom_axis_idx],
@@ -1059,7 +1657,7 @@ def split_mesh_for_bed(
             d8_cuts, note = _il.adapt_bed_cuts(d8_style, d8_cuts, [float(v) for v in mesh.extents])
             if note:
                 warnings_out.append(note)
-        plan = _il.split_interlocking(
+        plan = _one_style_chain(
             man,
             style=d8_style,
             cuts=d8_cuts,
@@ -1073,6 +1671,7 @@ def split_mesh_for_bed(
             engrave_part_numbers=bool(engrave_part_numbers),
             warnings_out=warnings_out,
             skeleton=branches,
+            flank_fit_mm=max(clearance, 0.04),
         )
         final_manifolds = plan["manifolds"]
         module_rows = plan["modules"]
@@ -1080,15 +1679,7 @@ def split_mesh_for_bed(
         cut_diagnostics.extend(plan.get("cut_diagnostics", []))
         # The FEM field steered at least one seam normal (e3): that is stress guidance as well.
         stress_guided_used = any(bool(d.get("stress_guided_applied")) for d in plan.get("cut_diagnostics", []))
-        usable = sorted(float(b) - 2.0 * float(margin_mm) for b in bed_mm)
-        for k, pm_man in enumerate(final_manifolds, start=1):
-            pbb = pm_man.bounding_box()
-            dims = sorted(float(pbb[a + 3] - pbb[a]) for a in range(3))
-            if any(d > u + 0.5 for d, u in zip(dims, usable)):
-                warnings_out.append(
-                    f"Moduł {k} ({dims[2]:.0f}×{dims[1]:.0f}×{dims[0]:.0f} mm) nie mieści się na stole "
-                    f"{int(bed_mm[0])}×{int(bed_mm[1])}×{int(bed_mm[2])} mm — zwiększ target_modules."
-                )
+        troubles.extend(_chain_troubles(man, final_manifolds, d8_style, d8_extra, bed_mm, trigger, warnings_out))
 
     elif fit_info["fits_on_bed"] and not force_split:
         if branches is not None:
@@ -1098,7 +1689,9 @@ def split_mesh_for_bed(
             )
         rot_xyz = fit_info.get("recommended_rotation_xyz_deg")
         rot_deg = float(fit_info.get("recommended_rotation_z_deg", 0.0))
-        if isinstance(rot_xyz, (list, tuple)) and len(rot_xyz) == 3 and any(abs(float(v)) > 1e-3 for v in rot_xyz):
+        if bone:
+            pass                                                           # the plate turns the part; here it stays in the axes of the calculated stresses
+        elif isinstance(rot_xyz, (list, tuple)) and len(rot_xyz) == 3 and any(abs(float(v)) > 1e-3 for v in rot_xyz):
             man = man.rotate([float(rot_xyz[0]), float(rot_xyz[1]), float(rot_xyz[2])])
         elif abs(rot_deg) > 1e-3:
             man = man.rotate([0.0, 0.0, rot_deg])
@@ -1151,6 +1744,7 @@ def split_mesh_for_bed(
                     seam_clearance_mm=clearance,
                     bed_limit_mm=bed_lim,
                     warnings_out=warnings_out,
+                    holes_out=pin_holes,
                 )
                 next_pieces.extend(slabs)
                 actual_pins_added += n_pins
@@ -1162,10 +1756,13 @@ def split_mesh_for_bed(
 
     parts_meta: List[Dict[str, Any]] = []
     exported_files: List[Path] = []
+    fresh = uuid.uuid4().hex[:8]
 
     for idx, pm in enumerate(final_manifolds, start=1):
+        check_cancelled()
         tm = manifold_to_trimesh(pm)
         if has_custom_cut and auto_lay_flat:
+            tm.export(str(split_dir / f"in_place_{idx:02d}.stl"))      # the file to print lies flat; the screen needs the part where it belongs
             tm, lay_info = _lay_part_flat_on_bed(tm)
         else:
             lay_info = {
@@ -1196,6 +1793,7 @@ def split_mesh_for_bed(
                 "is_watertight": bool(tm.is_watertight),
                 "color_hex": _PART_COLORS[(idx - 1) % len(_PART_COLORS)],
                 "lay_flat_info": lay_info,
+                **({"in_place_url": f"/outputs/split_parts/in_place_{idx:02d}.stl?v={fresh}"} if lay_info["lay_flat_applied"] else {}),
             }
         )
 
@@ -1241,33 +1839,65 @@ def split_mesh_for_bed(
                 "depth_mm": round(float(pin_depth_mm), 3),
                 "reason": "dowel_axis_conflict" if dowel_conflict else None,
             }
-        manifest = _il.build_assembly_manifest(
-            manifest_parts,
-            project=safe_proj,
-            split_style=d8_style or norm_style,
-            split_trigger=trigger,
-            joinery_target=joinery,
-            clearance_mm=clearance,
-            nozzle_mm=float(nozzle_mm),
-            tendon_paths_mm=d8_extra.get("tendon_paths_mm"),
-            tendon_radius_mm=d8_extra.get("tendon_radius_mm"),
-            extra=manifest_extra,
-        )
+        try:
+            manifest = _il.build_assembly_manifest(
+                manifest_parts,
+                project=safe_proj,
+                split_style=d8_style or norm_style,
+                split_trigger=trigger,
+                joinery_target=joinery,
+                clearance_mm=clearance,
+                nozzle_mm=float(nozzle_mm),
+                tendon_paths_mm=d8_extra.get("tendon_paths_mm"),
+                tendon_radius_mm=d8_extra.get("tendon_radius_mm"),
+                extra=manifest_extra,
+            )
+        except ValueError as exc:                                      # a joint out of the range the contract allows: say it as a refusal
+            if d8_style is None:
+                raise
+            raise _refuse_chain(d8_style, [{"code": "joint_does_not_fit", "pl": "wymiary zamka wychodzą poza dozwolony zakres", "en": "the size of the lock is out of the allowed range"}]) from exc
         if verify_assembly:
             verification = _il.verify_interlocking_assembly(
                 final_manifolds, manifest, clearance_mm=clearance, nozzle_mm=float(nozzle_mm)
             )
             manifest["verification"] = verification
+            if d8_style is not None and len(final_manifolds) > 1 and not (verification["insertion_ok"] and verification["pose_overlap_ok"]):
+                stuck = [str(r["part_id"]) for r in verification["parts"] if r["status"] != "clear"]
+                troubles.append({"code": "blocked", "pl": f"części nie da się złożyć bez kolizji (zahacza część {', '.join(stuck)})", "en": f"the parts cannot be put together without a collision (part {', '.join(stuck)} catches)"})
+        for t in troubles if allow_deviations else ():
+            warnings_out.append(f"Uwaga: {t['pl']}. / Note: {t['en']}.")
+        if troubles and not allow_deviations:
+            for fp in exported_files:
+                fp.unlink(missing_ok=True)
+            raise _refuse_chain(d8_style or norm_style, troubles)
+        manifest_path = _il.write_assembly_manifest(manifest, split_dir)
+    elif len(final_manifolds) > 1 and not has_custom_points:
+        manifest = _plain_manifest(final_manifolds, parts_meta, safe_proj, norm_style, trigger, clearance, float(nozzle_mm), bed_mm, warnings_out)
         manifest_path = _il.write_assembly_manifest(manifest, split_dir)
 
+    dowels = _dowels.measure(final_manifolds, pin_holes)
+    _dowels.note_parts(parts_meta, dowels)
+    if manifest is not None and dowels:
+        manifest["dowels"] = _dowels.needed(dowels)
     latest_zip = output_dir / "latest_split_parts.zip"
-    named_zip = output_dir / f"{safe_proj}_split_parts.zip"
-    for zp in (latest_zip, named_zip):
-        with zipfile.ZipFile(zp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for fp in exported_files:
-                zf.write(fp, arcname=fp.name)
-            if manifest_path is not None:
-                zf.write(manifest_path, arcname=manifest_path.name)
+    zips = (latest_zip, output_dir / f"{safe_proj}_split_parts.zip")
+    shown: Dict[str, Any] = {}
+    steps: List[Dict[str, Any]] = []
+    if len(final_manifolds) > 1 or bone:
+        steps = list(manifest.get("assembly_plan") or []) if manifest is not None else []
+        if not steps and d8_active and manifest is not None:
+            steps = steps_from_parts(manifest, verification, lambda st: _step_text(st, st["fixed"], None))
+            manifest["assembly_plan"] = steps
+        _dowels.tell_steps(steps, dowels)
+        shown, packed = _finish(final_manifolds, parts_meta, manifest, steps, [], [], project_name, bed_mm, clearance if len(final_manifolds) > 1 else None, exported_files, zips, stl_flat=any("in_place_url" in p for p in parts_meta), bone=bone, nozzle=float(nozzle_mm))
+        if manifest is not None:
+            manifest_path = _il.write_assembly_manifest(manifest, split_dir)
+    else:
+        packed = write_package(zips, exported_files, {}, manifest, _il.MANIFEST_FILENAME)
+    publish(packed)
+    if bone:
+        shown["notices"] = shown["bone_core"].pop("notices")
+        warnings_out += [n["pl"] for n in shown["notices"]]
 
     d8_result: Dict[str, Any] = {}
     if d8_active:
@@ -1277,14 +1907,19 @@ def split_mesh_for_bed(
             "assembly_manifest": manifest,
             "assembly_manifest_path": str(manifest_path) if manifest_path is not None else None,
             "assembly_verification": verification,
+            **({"assembly_plan": steps} if steps else {}),
         }
+    elif manifest is not None:
+        d8_result = {"assembly_manifest": manifest, "assembly_plan": manifest["assembly_plan"], "assembly_verification": manifest["verification"]}
 
     return {
         **d8_result,
+        **shown,
         "fit_analysis": fit_info,
         "parts_count": len(parts_meta),
         "dowel_pins_added": bool(actual_pins_added > 0),
         "dowel_pins_count": int(actual_pins_added),
+        **({"dowels": _dowels.needed(dowels)} if dowels else {}),
         "split_style": d8_style or norm_style,
         "seam_clearance_mm": clearance,
         "stress_guided_used": bool(stress_guided_used),
@@ -1295,3 +1930,13 @@ def split_mesh_for_bed(
         "zip_url": "/outputs/latest_split_parts.zip",
         "parts": parts_meta,
     }
+
+
+def hollow_whole(mesh: trimesh.Trimesh, output_dir: Path, project_name: str, bed_mm: Tuple[float, float, float], bone: BoneJob, nozzle_mm: float = 0.4) -> Dict[str, Any]:
+    """A body in one piece with a spongy middle (`bone`): the package of a split that has one part. Refuses a body larger than the bed."""
+    man = trimesh_to_manifold(mesh)
+    if man is None:
+        raise _sites.SplitRefused("Siatka modelu nie jest zamknięta, więc nie da się zrobić środka jak w kości. Napraw ją i spróbuj ponownie.", "The mesh of the model is not closed, so it cannot get a middle like in a bone. Repair it and try again.", "not_closed")
+    if lay_out([man], bed_mm)["not_placed"]:
+        raise _sites.SplitRefused("Model nie mieści się w całości na stole. Podziel go na części (split_for_bed), a środek jak w kości dostanie każda z nich.", "The model does not fit the bed in one piece. Divide it into parts (split_for_bed) and each of them will get a middle like in a bone.", "too_large")
+    return split_mesh_for_bed(mesh, output_dir, project_name=project_name, bed_mm=bed_mm, nozzle_mm=nozzle_mm, stress_guided=False, bone=bone)

@@ -27,6 +27,7 @@ import trimesh
 from scipy.ndimage import distance_transform_edt, maximum_filter
 from skimage.measure import marching_cubes
 
+from biotopo.both_words import Both, english_name
 from biotopo.engine.precision import (
     _filter_significant_components,
     manifold_to_trimesh,
@@ -41,6 +42,9 @@ from biotopo.formwork_materials import (
 )
 from biotopo.materials import get_material
 from biotopo.models import BionicSpec, resolve_effective_pour_port_mm
+
+
+INSTRUCTION_EN = "casting_instructions.txt"                             # beside the Polish instrukcja_zalewania.txt
 
 
 def compute_exact_euclidean_sdf(
@@ -428,9 +432,11 @@ def _fallback_resolve_flow_safe_formwork_ports(fw: Any) -> Tuple[float, float, b
         target_pour = max(eff_pour, round(rec_pour * 0.85, 1)) if not flow_ok else eff_pour
         target_vent = max(eff_vent, round(rec_vent * 0.85, 1))
         if target_pour > eff_pour + 1e-6 or target_vent > eff_vent + 1e-6:
-            adj_note = (
+            adj_note = Both(
                 f"Automatycznie dostosowano porty pod reologię {fw.fill_material}: "
-                f"wlew Ø{eff_pour:.1f}→Ø{target_pour:.1f} mm, odpowietrznik Ø{eff_vent:.1f}→Ø{target_vent:.1f} mm."
+                f"wlew Ø{eff_pour:.1f}→Ø{target_pour:.1f} mm, odpowietrznik Ø{eff_vent:.1f}→Ø{target_vent:.1f} mm.",
+                f"The ports were adjusted automatically to the flow of {fw.fill_material}: "
+                f"pouring hole Ø{eff_pour:.1f}→Ø{target_pour:.1f} mm, vent Ø{eff_vent:.1f}→Ø{target_vent:.1f} mm.",
             )
             eff_pour = target_pour
             eff_vent = target_vent
@@ -465,11 +471,13 @@ def apply_formwork_brep_finish(
         "brep_warnings": [],
     }
     if adj_note:
-        stats["brep_warnings"].append(str(adj_note))
+        stats["brep_warnings"].append(adj_note)
 
     man = trimesh_to_manifold(mesh)
     if man is None:
-        stats["brep_warnings"].append("Nie udało się przekonwertować powłoki do B-Rep (pominięto porty B-Rep).")
+        stats["brep_warnings"].append(Both(
+            "Nie udało się przekonwertować powłoki do B-Rep (pominięto porty B-Rep).",
+                "The shell could not be converted to B-Rep (the B-Rep ports were left out)."))
         return mesh, stats
 
     bbox = man.bounding_box()
@@ -522,7 +530,9 @@ def apply_formwork_brep_finish(
             if cand.status() == mf.Error.NoError and not cand.is_empty():
                 man = cand
         except Exception as exc:
-            stats["brep_warnings"].append(f"Lejek wlewowy ostrzeżenie: {exc}")
+            stats["brep_warnings"].append(Both(
+                f"Lejek wlewowy ostrzeżenie: {exc}",
+                f"Pouring funnel, warning: {exc}"))
 
     # 2. Primary pour port bore
     cut_solids: List[mf.Manifold] = []
@@ -531,7 +541,9 @@ def apply_formwork_brep_finish(
         cut_solids.append(pour_cyl)
         stats["pour_ports_count"] = 1
     except Exception as exc:
-        stats["brep_warnings"].append(f"Otwór wlewowy ostrzeżenie: {exc}")
+        stats["brep_warnings"].append(Both(
+                f"Otwór wlewowy ostrzeżenie: {exc}",
+                f"Pouring hole, warning: {exc}"))
 
     # 3. Secondary air vents
     vent_r = max(0.75, float(eff_vent_mm) * 0.5)
@@ -570,13 +582,24 @@ def apply_formwork_brep_finish(
             if cand.status() == mf.Error.NoError and not cand.is_empty():
                 man = cand
         except Exception as exc:
-            stats["brep_warnings"].append(f"B-Rep otwory szalunkowe: {exc}")
+            stats["brep_warnings"].append(Both(
+                f"B-Rep otwory szalunkowe: {exc}",
+                f"B-Rep holes of the mould: {exc}"))
 
     man = _filter_significant_components(man)
     if man.status() == mf.Error.NoError and not man.is_empty():
         out_tm = manifold_to_trimesh(man)
         return out_tm, stats
     return mesh, stats
+
+
+def _comes_out(removable: bool, undercut_cm2: float, draft_deg: float) -> Dict[str, str]:
+    """Does the casting come out of the mould, said in both languages."""
+    if undercut_cm2 <= 0.0:
+        return {"verdict_pl": "forma wyjmowalna (brak podcięć)", "verdict_en": "the mould comes off (no undercuts)"}
+    if removable:
+        return {"verdict_pl": f"forma wyjmowalna przy pochyleniu ≥ {draft_deg:.1f}°", "verdict_en": f"the mould comes off with a draft of ≥ {draft_deg:.1f}°"}
+    return {"verdict_pl": f"forma tracona (podcięcia {undercut_cm2:.1f} cm²)", "verdict_en": f"the mould is lost (undercuts {undercut_cm2:.1f} cm²)"}
 
 
 def compute_demolding_undercut_report(
@@ -593,7 +616,7 @@ def compute_demolding_undercut_report(
             "max_undercut_angle_deg": 0.0,
             "required_draft_deg": 0.0,
             "removable": True,
-            "verdict_pl": "forma wyjmowalna (brak podcięć)",
+            **_comes_out(True, 0.0, 0.0),
         }
 
     u = _axis_vec(pull_axis)
@@ -621,17 +644,11 @@ def compute_demolding_undercut_report(
         max_undercut_angle_deg = 0.0
         required_draft_deg = 0.0
         removable = True
-        verdict_pl = "forma wyjmowalna (brak podcięć)"
     else:
         angles_deg = np.degrees(np.arcsin(np.clip(-dots[undercut_mask], 0.0, 1.0)))
         max_undercut_angle_deg = round(float(np.max(angles_deg)), 2)
         required_draft_deg = round(max_undercut_angle_deg + 1.0, 1)
-        if max_undercut_angle_deg <= 5.0 and undercut_pct <= 5.0:
-            removable = True
-            verdict_pl = f"forma wyjmowalna przy pochyleniu ≥ {required_draft_deg:.1f}°"
-        else:
-            removable = False
-            verdict_pl = f"forma tracona (podcięcia {undercut_area_cm2:.1f} cm²)"
+        removable = max_undercut_angle_deg <= 5.0 and undercut_pct <= 5.0
 
     return {
         "pull_axis": str(pull_axis),
@@ -641,7 +658,7 @@ def compute_demolding_undercut_report(
         "max_undercut_angle_deg": max_undercut_angle_deg,
         "required_draft_deg": required_draft_deg,
         "removable": removable,
-        "verdict_pl": verdict_pl,
+        **_comes_out(removable, undercut_area_cm2, required_draft_deg),
     }
 
 
@@ -680,11 +697,13 @@ def build_removable_mold(
         "brep_warnings": [],
     }
     if adj_note:
-        stats["brep_warnings"].append(str(adj_note))
+        stats["brep_warnings"].append(adj_note)
 
     part_man = trimesh_to_manifold(part_mesh)
     if part_man is None:
-        stats["brep_warnings"].append("Konwersja detalu do B-Rep nie powiodła się — zwrócono model referencyjny.")
+        stats["brep_warnings"].append(Both(
+            "Konwersja detalu do B-Rep nie powiodła się — zwrócono model referencyjny.",
+            "The body could not be converted to B-Rep, so the reference model was returned."))
         return part_mesh, stats
 
     stats["part_volume_mm3"] = max(0.0, float(part_man.volume()))
@@ -716,7 +735,9 @@ def build_removable_mold(
                     # Trim flat standing base
                     mold_outer_man = mold_outer_man.trim_by_plane([0.0, 0.0, 1.0], float(zmin - mw * 0.85))
         except Exception as exc:
-            stats["brep_warnings"].append(f"Profilowana forma nie powiodła się ({exc}) — użyto formy blokowej.")
+            stats["brep_warnings"].append(Both(
+                f"Profilowana forma nie powiodła się ({exc}) — użyto formy blokowej.",
+                f"The mould that follows the body failed ({exc}), so a block mould was used."))
             mold_outer_man = None
 
     if mold_outer_man is None:
@@ -731,7 +752,9 @@ def build_removable_mold(
         if mold_full.status() != mf.Error.NoError or mold_full.is_empty():
             raise RuntimeError(f"Mold boolean failed: {mold_full.status()}")
     except Exception as exc:
-        stats["brep_warnings"].append(f"Odejmowanie gniazda formy nie powiodło się: {exc}")
+        stats["brep_warnings"].append(Both(
+                f"Odejmowanie gniazda formy nie powiodło się: {exc}",
+                f"Cutting the cavity out of the mould failed: {exc}"))
         return part_mesh, stats
 
     # 3. Cut pour sprue (+ flared top cup) and air vents along pour_axis
@@ -782,7 +805,9 @@ def build_removable_mold(
         if cand.status() == mf.Error.NoError and not cand.is_empty():
             mold_full = cand
     except Exception as exc:
-        stats["brep_warnings"].append(f"Otwór wlewowy formy: {exc}")
+        stats["brep_warnings"].append(Both(
+                f"Otwór wlewowy formy: {exc}",
+                f"Pouring hole of the mould: {exc}"))
 
     # 4. Split mold_full along optimal parting plane into Half A and Half B
     span_x = xmax - xmin
@@ -883,15 +908,7 @@ def build_removable_mold(
             uc_pct = round(min(100.0, 100.0 * uc_cm2 / tot_cm2), 2)
             max_ang = max(float(rep_a["max_undercut_angle_deg"]), float(rep_b["max_undercut_angle_deg"]))
             req_draft = round(max_ang + 1.0, 1) if uc_cm2 > 0.0 else 0.0
-            if uc_cm2 <= 0.0:
-                rem = True
-                verdict = "forma wyjmowalna (brak podcięć)"
-            elif max_ang <= 5.0 and uc_pct <= 5.0:
-                rem = True
-                verdict = f"forma wyjmowalna przy pochyleniu ≥ {req_draft:.1f}°"
-            else:
-                rem = False
-                verdict = f"forma tracona (podcięcia {uc_cm2:.1f} cm²)"
+            rem = uc_cm2 <= 0.0 or (max_ang <= 5.0 and uc_pct <= 5.0)
             demolding_report = {
                 "pull_axis": f"{pull_a}/{pull_b}",
                 "total_area_cm2": round(tot_cm2, 2),
@@ -900,7 +917,7 @@ def build_removable_mold(
                 "max_undercut_angle_deg": round(max_ang, 2),
                 "required_draft_deg": req_draft,
                 "removable": rem,
-                "verdict_pl": verdict,
+                **_comes_out(rem, uc_cm2, req_draft),
             }
     except Exception:
         demolding_report = None
@@ -938,9 +955,26 @@ def build_removable_mold(
         f"- cast_part_reference.stl : Docelowy odlew po wyjęciu z formy\n",
         encoding="utf-8",
     )
+    path_en = parts_dir / INSTRUCTION_EN
+    path_en.write_text(
+        f"BioTopo Studio — Casting Mould Instructions ({spec.project_name})\n"
+        f"=================================================================\n"
+        f"Mode: 2-part removable mould ({fw.mold_style})\n"
+        f"Filling: {english_name(fill.name)}\n"
+        f"Reinforcement: {english_name(reinf.name)} ({fw.reinforcement_pct:.1f}% by vol.)\n"
+        f"Volume of the casting cavity: {cavity_ml:.1f} ml ({cavity_ml:.2f} cm3)\n"
+        f"Pouring hole: Ø{eff_pour_mm:.1f} mm | Vents: {stats['vents_count']}x Ø{eff_vent_mm:.1f} mm\n"
+        f"Gap between the halves: {clr:.2f} mm\n\n"
+        f"Files in the archive:\n"
+        f"- mold_half_A.stl : half A with the locating pins\n"
+        f"- mold_half_B.stl : half B with the sockets for them\n"
+        f"- cast_part_reference.stl : the casting as it comes out of the mould\n",
+        encoding="utf-8",
+    )
 
     zip_path = output_dir / "formwork_mold.zip"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.write(path_en, arcname=INSTRUCTION_EN)
         zf.write(path_a, arcname="mold_half_A.stl")
         zf.write(path_b, arcname="mold_half_B.stl")
         zf.write(path_ref, arcname="cast_part_reference.stl")
@@ -985,11 +1019,15 @@ def build_open_top_mold(
         "brep_warnings": [],
     }
     if not demolding.get("removable", True):
-        stats["brep_warnings"].append(f"Analiza wyjmowalności formy otwartej: {demolding['verdict_pl']}.")
+        stats["brep_warnings"].append(Both(
+                f"Analiza wyjmowalności formy otwartej: {demolding['verdict_pl']}.",
+                f"Does the casting come out of the open mould: {demolding['verdict_en']}."))
 
     part_man = trimesh_to_manifold(part_mesh)
     if part_man is None:
-        stats["brep_warnings"].append("Konwersja detalu do B-Rep nie powiodła się — zwrócono model referencyjny.")
+        stats["brep_warnings"].append(Both(
+            "Konwersja detalu do B-Rep nie powiodła się — zwrócono model referencyjny.",
+            "The body could not be converted to B-Rep, so the reference model was returned."))
         out_fallback = part_mesh.copy()
         out_fallback.metadata["cast_part_mesh"] = part_mesh
         return out_fallback, stats
@@ -1033,7 +1071,9 @@ def build_open_top_mold(
                         ax.tolist(), float(part_bot_proj - mw * 0.85)
                     )
         except Exception as exc:
-            stats["brep_warnings"].append(f"Profilowana forma otwarta nie powiodła się ({exc}) — użyto formy blokowej.")
+            stats["brep_warnings"].append(Both(
+                f"Profilowana forma otwarta nie powiodła się ({exc}) — użyto formy blokowej.",
+                f"The open mould that follows the body failed ({exc}), so a block mould was used."))
             mold_outer_man = None
 
     if mold_outer_man is None:
@@ -1051,7 +1091,9 @@ def build_open_top_mold(
         if mold_full.status() != mf.Error.NoError or mold_full.is_empty():
             raise RuntimeError(f"Open-top mold boolean failed: {mold_full.status()}")
     except Exception as exc:
-        stats["brep_warnings"].append(f"Odejmowanie gniazda formy otwartej nie powiodło się: {exc}")
+        stats["brep_warnings"].append(Both(
+                f"Odejmowanie gniazda formy otwartej nie powiodło się: {exc}",
+                f"Cutting the cavity out of the open mould failed: {exc}"))
         out_fallback = part_mesh.copy()
         out_fallback.metadata["cast_part_mesh"] = part_mesh
         return out_fallback, stats
@@ -1086,9 +1128,25 @@ def build_open_top_mold(
         f"- cast_part_reference.stl : Docelowy odlew po wyjęciu z formy\n",
         encoding="utf-8",
     )
+    path_en = parts_dir / INSTRUCTION_EN
+    path_en.write_text(
+        f"BioTopo Studio — Open-Top Mould Instructions ({spec.project_name})\n"
+        f"=================================================================\n"
+        f"Mode: one-piece mould open at the top ({fw.mold_style}, pouring axis {fw.pour_axis})\n"
+        f"Filling: {english_name(fill.name)}\n"
+        f"Reinforcement: {english_name(reinf.name)} ({fw.reinforcement_pct:.1f}% by vol.)\n"
+        f"Volume of the casting cavity: {cavity_ml:.1f} ml ({cavity_ml:.2f} cm3)\n"
+        f"Does the casting come out: {demolding['verdict_en']} "
+        f"(undercuts: {demolding['undercut_area_cm2']:.2f} cm², draft required: {demolding['required_draft_deg']:.1f}°)\n\n"
+        f"Files in the archive:\n"
+        f"- open_top_mold.stl : the one-piece mould open at the top\n"
+        f"- cast_part_reference.stl : the casting as it comes out of the mould\n",
+        encoding="utf-8",
+    )
 
     zip_path = output_dir / "formwork_mold.zip"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.write(path_en, arcname=INSTRUCTION_EN)
         zf.write(path_mold, arcname="open_top_mold.stl")
         zf.write(path_ref, arcname="cast_part_reference.stl")
         zf.write(path_txt, arcname="instrukcja_zalewania.txt")

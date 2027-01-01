@@ -214,6 +214,7 @@ $Messages = @{
         UninstallStep1      = "[1/3] Usuwanie skrótów i wpisu w Dodaj/Usuń programy..."
         UninstallStep2      = "[2/3] Usuwanie plików aplikacji i .venv..."
         UninstallStep3      = "[3/3] Finalizacja porządków..."
+        UninstallRescueFailed = "Nie udało się skopiować projektów z {0}. Program nie został usunięty. Skopiuj ten folder ręcznie i spróbuj ponownie."
         UninstallKeptWs     = "Projekty użytkownika zostały bezpiecznie zachowane w: {0}"
         UninstallRemovedWs  = "Usunięto również katalog projektów: {0}"
         UninstallComplete   = "BioTop Studio zostało całkowicie odinstalowane."
@@ -285,6 +286,7 @@ $Messages = @{
         UninstallStep1      = "[1/3] Removing shortcuts and Windows Add/Remove registration..."
         UninstallStep2      = "[2/3] Removing application files and .venv..."
         UninstallStep3      = "[3/3] Finalizing cleanup..."
+        UninstallRescueFailed = "Could not copy the projects from {0}. The program was not removed. Copy that folder by hand and try again."
         UninstallKeptWs     = "Your projects were safely preserved in: {0}"
         UninstallRemovedWs  = "Removed projects directory: {0}"
         UninstallComplete   = "BioTop Studio has been completely uninstalled."
@@ -481,7 +483,7 @@ function Copy-AppTree {
 
     # Clean stale items in AppDir before copying
     foreach ($existing in (Get-ChildItem -LiteralPath $Dst -Force -ErrorAction SilentlyContinue)) {
-        if ($existing.Name -in @(".env", "biotop.pid")) { continue }
+        if ($existing.Name -in @(".env", "biotop.pid", "workspace")) { continue }   # workspace: projects of versions up to 1.5.1; the first start copies them to Documents
         Remove-Item -LiteralPath $existing.FullName -Recurse -Force -ErrorAction SilentlyContinue
     }
 
@@ -880,7 +882,7 @@ function Run-CoreInstallation {
             & $LogFn (T "DepsFailedHint") "Yellow"
             return $false
         }
-        Set-Content -LiteralPath $HashFile -Value $ExpectedHash -Encoding UTF8 -NoNewline
+        Set-Content -LiteralPath $HashFile -Value $ExpectedHash -Encoding ASCII -NoNewline
         & $LogFn (T "DepsOk") "Green"
     } else {
         & $LogFn (T "DepsUnchanged") "Green"
@@ -900,7 +902,7 @@ function Run-CoreInstallation {
         github_repo   = $GitHubRepo
         in_place      = [bool]$InPlace
     }
-    $ManifestObj | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $ManifestPath -Encoding UTF8
+    [System.IO.File]::WriteAllText($ManifestPath, ($ManifestObj | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
 
     Create-AppShortcuts -CreateDesktop $DoDesktopShortcut -CreateStartMenu $DoStartMenuShortcut -LogFn $LogFn
     if (-not $InPlace) {
@@ -946,6 +948,18 @@ function Run-CoreUninstall {
 
     & $ProgressFn 65 (T "UninstallStep2")
     & $LogFn (T "UninstallStep2") "Yellow"
+
+    # Up to 1.5.1 projects were kept inside the program folder: take them out before it is deleted
+    $OldWorkspace = Join-Path $AppDir "workspace"
+    $NewWorkspace = Join-Path $TargetWorkspaceDir "workspace"
+    if ($KeepUserProjects -and -not $InPlace -and (Test-Path -LiteralPath $OldWorkspace)) {
+        & robocopy.exe $OldWorkspace $NewWorkspace /E /XC /XN /XO /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null
+        if ($LASTEXITCODE -ge 8) {
+            & $LogFn (T "UninstallRescueFailed" @($OldWorkspace)) "Red"
+            return $false
+        }
+        $global:LASTEXITCODE = 0
+    }
 
     Set-Location $env:TEMP
     if (Test-Path -LiteralPath $InstallRoot) {

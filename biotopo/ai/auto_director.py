@@ -15,7 +15,9 @@ from biotopo.ai.router import (
     _VALID_MODES,
     _VALID_OPT_METHODS,
     _VALID_PATTERNS,
+    CHOICES,
     apply_design_preferences,
+    chosen_keys,
     recommend_optimizer_for_character,
 )
 from biotopo.ai.validator import validate_bionic_spec
@@ -1147,6 +1149,18 @@ def _heuristic_auto_plan(
     return sanitize_auto_plan(raw_plan, prompt=prompt, manual_overrides=manual_overrides, base_spec=base, lang=lang)
 
 
+def plan_as_built(plan: Dict[str, Any], spec: BionicSpec) -> Dict[str, Any]:
+    """The plan with the settings of the finished project: an AI designs from the words, so the first guesses of the program may differ from what was built."""
+    made = {**{k: getattr(spec.bionic, k) for k in plan.get("params") or {} if hasattr(spec.bionic, k)},
+            "bounding_box_mm": list(spec.bounding_box_mm), "material": spec.material, "optimizer_method": spec.optimizer.method, "target_safety_factor": spec.optimizer.target_safety_factor}
+    params = {k: made.get(k, v) for k, v in (plan.get("params") or {}).items()}
+    names = {"pl": "Projekt AI według Twojego opisu", "en": "Designed by the AI from your description"}
+    said = {k: f"{names[k]}: {params.get('construction_mode')}, {params.get('bio_pattern')}, {str(spec.material).upper()}, SF {spec.optimizer.target_safety_factor:.1f}." for k in names}
+    forces = {**(plan.get("forces") or {}), "items": [q.model_dump(mode="json") for q in spec.loads.forces]}
+    return {**plan, "forces": forces, "params": params, "strategy_weights": dict(spec.bionic.strategy_weights), "bio_patterns_mix": list(spec.bionic.bio_patterns_mix), "autofusion_enabled": len(spec.bionic.strategy_weights) >= 2,
+            "rationale_pl": said["pl"], "rationale_en": said["en"], "rationale": said["en"] if plan.get("rationale") == plan.get("rationale_en") else said["pl"]}
+
+
 def _short_exc_msg(exc: Exception) -> str:
     """Summarize exception without leaking huge subprocess command lines containing SYSTEM_PROMPT."""
     import subprocess as _sp
@@ -1171,7 +1185,27 @@ def analyze_prompt_auto_plan(
     refine: bool = False,
     lang: str = "pl",
 ) -> Tuple[Dict[str, Any], str, Optional[str]]:
-    """Analyze the main prompt and produce a full, validated auto-parameter plan + strategy autofusion."""
+    """Analyze the main prompt and produce a full, validated auto-parameter plan + strategy autofusion, and the list of forces (`plan["forces"]`)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from biotopo.plan_forces import plan_forces
+
+    with ThreadPoolExecutor(1) as beside:                             # two questions to the model at the same time: the user waits for the longer one only
+        forces = beside.submit(plan_forces, prompt, router, provider or "heuristic_bionic", model_name, manual_overrides)
+        plan, used_provider, warning = _plan_settings(prompt, router, provider, model_name, manual_overrides, current_spec, refine, lang)
+        return {**plan, "forces": forces.result()}, used_provider, warning
+
+
+def _plan_settings(
+    prompt: str,
+    router: Optional[AIRouter],
+    provider: str,
+    model_name: Optional[str],
+    manual_overrides: Optional[Dict[str, Any]],
+    current_spec: Optional[BionicSpec],
+    refine: bool,
+    lang: str,
+) -> Tuple[Dict[str, Any], str, Optional[str]]:
     base_plan = _heuristic_auto_plan(
         prompt,
         current_spec=current_spec if refine else None,
@@ -1221,6 +1255,14 @@ def analyze_prompt_auto_plan(
             used_provider = "heuristic_bionic"
 
     return base_plan, used_provider, warning
+
+
+_THICKER = ("pogrub", "grubsz", "grubiej", "thicker", "thicken")
+_THINNER = ("pocieni", "cieńsz", "ciensz", "cieniej", "odchudz", "odchudź", "thinner", "slim down")
+NOT_UNDERSTOOD = {
+    "pl": "Kształt się nie zmienił. Bez AI program rozumie tylko proste polecenia: grubiej, cieniej, lżej, mocniej, gładziej, wyżej, szerzej, bardziej organicznie, pod druk 3D. Do innych poprawek wybierz AI z listy i powtórz polecenie.",
+    "en": "The shape has not changed. Without AI the program understands only simple requests: thicker, thinner, lighter, stronger, smoother, taller, wider, more organic, for 3D printing. For other refinements choose an AI from the list and repeat the request.",
+}
 
 
 def _apply_offline_refinement_rules(spec: BionicSpec, refine_prompt: str) -> Tuple[BionicSpec, List[str]]:
@@ -1310,6 +1352,26 @@ def _apply_offline_refinement_rules(spec: BionicSpec, refine_prompt: str) -> Tup
         out.bionic.cortical_shell_mm = round(min(25.0, float(out.bionic.cortical_shell_mm) + 0.6), 2)
         notes.append("wzmocniono sztywność i współczynnik bezpieczeństwa")
 
+    # 8. Thicker / thinner: every limb the design has; a body grown by the optimiser gets more or less material instead
+    thicker, thinner = any(k in p for k in _THICKER), any(k in p for k in _THINNER)
+    if thicker != thinner:
+        said = re.search(r"(\d+(?:[.,]\d+)?)\s*(%|proc|percent|mm)", p)
+        amount = float(said.group(1).replace(",", ".")) if said else 20.0
+        in_mm = bool(said) and said.group(2) == "mm"
+        sign = 1.0 if thicker else -1.0
+        share = 1.0 + sign * min(amount, 100.0 if thicker else 60.0) / 100.0
+        grow = (lambda v: max(0.8, v + sign * amount)) if in_mm else (lambda v: max(0.8, v * share))             # a thickness in mm
+        for st in out.strokes:
+            if float(st.flatten_z) < 0.6:                          # a blade or a panel: thicker, not wider
+                wide = max(float(st.radius_start), float(st.radius_end))
+                st.flatten_z = round(min(5.0, max(0.04, grow(2.0 * wide * float(st.flatten_z)) / (2.0 * wide))), 4)
+            else:
+                st.radius_start, st.radius_end = (round(max(0.5, grow(2.0 * float(r)) / 2.0), 3) for r in (st.radius_start, st.radius_end))
+        if not out.strokes:
+            out.bionic.volume_fraction = round(min(0.75, max(0.08, float(out.bionic.volume_fraction) * (1.0 + sign * 0.2 if in_mm else share))), 3)
+        how = "" if in_mm and not out.strokes else f" o {amount:g}{' mm' if in_mm else '%'}".replace(".", ",")
+        notes.append(("pogrubiono" if thicker else "pocieniono") + how)
+
     if allow_fusion_update and (weights_modified or prompt_wants_fusion):
         normed = normalize_strategy_weights(
             weights,
@@ -1320,13 +1382,7 @@ def _apply_offline_refinement_rules(spec: BionicSpec, refine_prompt: str) -> Tup
         if len(out.bionic.bio_patterns_mix) >= 2 and out.bionic.bio_pattern != "auto_supreme":
             out.bionic.bio_pattern = "hybrid_mix"
 
-    # Generic safe adjustment if prompt used custom wording without known keywords
-    if not notes:
-        out.bionic.bionic_flair = round(min(1.0, float(out.bionic.bionic_flair) + 0.08), 2)
-        out.bionic.smoothing_iterations = min(25, int(out.bionic.smoothing_iterations) + 1)
-        notes.append(f"zastosowano ukierunkowaną poprawkę: {refine_prompt.strip()[:80]}")
-
-    return out, notes
+    return out, notes                                         # no notes: nothing was understood, so nothing was changed and the caller says it
 
 
 def apply_targeted_refinement(
@@ -1338,6 +1394,7 @@ def apply_targeted_refinement(
     manual_overrides: Optional[Dict[str, Any]] = None,
     lang: str = "pl",
     return_details: bool = False,
+    effort: str = "high",
 ) -> Any:
     """Refine an existing BionicSpec while preserving full context, strategies, and constraints."""
     used_provider = provider or "heuristic_bionic"
@@ -1355,7 +1412,7 @@ def apply_targeted_refinement(
                 current_spec=current_spec,
                 model_name=model_name,
                 refine=True,
-                effort="high",
+                effort=effort or "high",
             )
             prov_low = (used_provider or "").strip().lower()
             fell_back_to_synth = "syntezator" in prov_low or prov_low == "heuristic_bionic"
@@ -1389,6 +1446,9 @@ def apply_targeted_refinement(
 
     if refined is None:
         refined, notes = _apply_offline_refinement_rules(current_spec, refine_prompt)
+        if not notes:
+            said = NOT_UNDERSTOOD["en" if lang == "en" else "pl"]
+            warning = f"{said} ({warning})" if warning else said
     else:
         # Preserve existing strategy_weights if LLM dropped them, or fuse only when explicitly requested
         prompt_wants_fusion = _prompt_requests_strategy_fusion(refine_prompt)
@@ -1416,6 +1476,7 @@ def apply_targeted_refinement(
             manual_overrides,
             lang=lang,
         )
+        refined.design_choices = [k for k in CHOICES if k in {*current_spec.design_choices, *chosen_keys(manual_overrides, overrides=True)}]
         if ov_warns:
             ov_msg = "; ".join(ov_warns)
             warning = f"{warning}; {ov_msg}" if warning else ov_msg
@@ -1428,7 +1489,8 @@ def apply_targeted_refinement(
             warning = f"{warning}; {errs}" if warning else errs
 
     summary_note = "; ".join(notes) if notes else refine_prompt.strip()
-    refined.ai_reasoning = f"Poprawka: {summary_note}" if lang == "pl" else f"Refinement: {summary_note}"
+    if notes or refined is not None and refined.model_dump(exclude={"ai_reasoning"}) != current_spec.model_dump(exclude={"ai_reasoning"}):
+        refined.ai_reasoning = f"Poprawka: {summary_note}" if lang == "pl" else f"Refinement: {summary_note}"
     if return_details:
         return {
             "spec": refined,
@@ -1896,6 +1958,14 @@ CHAT_IMAGE_TARGETS: Dict[str, Dict[str, str]] = {
 }
 
 
+_LENGTH = re.compile(r"\d+(?:[.,]\d+)?(?:\s*(?:x|×|na|by)\s*\d+(?:[.,]\d+)?)*\s*(?:mm|cm|m|metr\w*|metre\w*|meter\w*|in|inch\w*|cal\w*|ft)(?![\w²³/])", re.I)
+
+
+def named_sizes(prompt: str) -> str:
+    """Lengths as the user wrote them: "60 cm", "20 × 40 m"; '' when there is none."""
+    return ", ".join(dict.fromkeys(m.group(0).strip() for m in _LENGTH.finditer(prompt or "")))
+
+
 def build_chat_image_prompt(
     prompt: str,
     *,
@@ -1928,13 +1998,13 @@ def build_chat_image_prompt(
         for k, v in weights.items()
     )
 
-    mat_id = (auto_plan or {}).get("params", {}).get("material") or (spec.material if spec else "pla")
+    # Without a project nobody knows the size or the material: what the user said is quoted, the rest is left to the picture.
+    mat_id = (auto_plan or {}).get("params", {}).get("material") or (spec.material if spec else None)
     mat_obj = MATERIALS.get(str(mat_id))
-    mat_name = mat_obj.name if mat_obj else str(mat_id).upper()
-    bbox = (auto_plan or {}).get("params", {}).get("bounding_box_mm") or (
-        list(spec.bounding_box_mm) if spec else [120, 80, 120]
-    )
-    dims_str = f"{round(float(bbox[0]))}x{round(float(bbox[1]))}x{round(float(bbox[2]))} mm"
+    mat_name = mat_obj.name if mat_obj else str(mat_id).upper() if mat_id else "as in the subject"
+    bbox = (auto_plan or {}).get("params", {}).get("bounding_box_mm") or (list(spec.bounding_box_mm) if spec else None)
+    dims_str = f"{round(float(bbox[0]))}x{round(float(bbox[1]))}x{round(float(bbox[2]))} mm" if bbox else named_sizes(prompt)
+    known = "".join([f" | Approximate scale: {dims_str}" if dims_str else "", f" | Material: {mat_name}" if mat_id else ""])
     cm_mode = (auto_plan or {}).get("params", {}).get("construction_mode") or (
         spec.bionic.construction_mode if spec else "openwork_lattice"
     )
@@ -1944,7 +2014,7 @@ def build_chat_image_prompt(
         prompt_text = (
             f"Use the attached 3D CAD screenshot from BioTop Studio as the exact geometric and silhouette reference. "
             f"Generate a high-resolution image (aspect ratio {clean_ar}) that strictly preserves the object's shape, "
-            f"proportions ({dims_str}), openings, and topology ({cm_mode}), while upgrading it to {style_meta['directive']}.\n"
+            f"proportions{f' ({dims_str})' if dims_str else ''}, openings, and topology ({cm_mode}), while upgrading it to {style_meta['directive']}.\n"
             f"Subject: {subject}\n"
             f"Material finish: {mat_name}\n"
             f"Bionic-mathematical morphology fusion: {strat_desc}\n"
@@ -1966,7 +2036,7 @@ def build_chat_image_prompt(
             f"Generate an original concept design image (aspect ratio {clean_ar}) for a bionic-mathematical 3D object.\n"
             f"Subject: {subject}\n"
             f"Morphology & Nature Strategy Autofusion: {strat_desc}\n"
-            f"Construction character: {cm_mode} | Approximate scale: {dims_str} | Material: {mat_name}\n"
+            f"Construction character: {cm_mode}{known}\n"
             f"Visual style: {style_meta['directive']}.\n"
             f"Show a coherent, manufacturable single object with clear silhouette against a clean background so it can be "
             f"used as a visual reference for 3D bionic topology synthesis."

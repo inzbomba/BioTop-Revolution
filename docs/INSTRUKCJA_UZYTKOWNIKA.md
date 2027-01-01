@@ -29,7 +29,7 @@
   - **FreeCAD 1.1 (`freecad` / `freecadcmd`)** — do eksportu plików `.FCStd` i `.STEP` oraz uruchamiania okna CAD.
   - **Blender 4.2 (`blender`)** — do eksportu sceny `.blend` i podglądu w Blenderze.
   - **Ollama** (`127.0.0.1:11434`) lub **Claude Code CLI** (`claude`) — do lokalnego albo abonamentowego projektowania AI bez podawania kluczy API w kodzie.
-  - **Zmienne środowiskowe dla płatnych API AI i mostów (opcjonalne):** `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`.
+  - **Zmienne środowiskowe dla płatnych API AI (opcjonalne):** `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`. Najprościej wpisać klucz w programie: **Kto tworzy** → **Podłącz**.
 
 ### Sposoby uruchamiania i zamykania
 
@@ -156,14 +156,28 @@ Interfejs składa się z **5 głównych obszarów**:
   - **Strefowe nadpisanie per element (`OrganicStroke.mode_hint`):** każda krzywa organiczna (`spine`, `plate`, `ring`) w specyfikacji JSON/AI może mieć opcjonalne pole `mode_hint` nadpisujące lokalnie formę konstrukcyjną (np. siedzisko jako `solid_shell`, oparcie jako `geodesic_diagrid` lub `ribbed_monocoque`, nogi jako `skeletal_truss`), z płynnym przejściem w SDF.
 - **Ekspansja Przestrzenna 3D (`0%`–`100%`)** oraz przycisk **`🌌 Wymuś Przestrzenną 3D`**: pozwala konstrukcji wyjść śmiałymi łukami i przyporami poza klasyczny obrys.
 - **Ekspresja Bioniczna / Fantazja AI (`bionic_flair` `0%`–`100%`, domyślnie `55%`):** zsynchronizowany suwak w Zakładce 1 (`leadBionicFlair`) i Zakładce 3 (`rngBionicFlair`) sterujący zarówno dyrektywami wyobraźni dla AI, jak i głębokością rzeźbiarskiego reliefu B-surface oraz falowania łuków w SDF (z ochroną gładkości powierzchni A-surface):
+- **Po co materiał (`bionic.material_purpose`, `0`–`1`, domyślnie puste):** `0` = oszczędnie: program odchudza do wymaganego zapasu z małą rezerwą. `0,5` albo puste = jak zwykle. `1` = hojnie: nic nie odchudza, daje pełniejsze gałęzie, miękkie naroża oraz grubsze i zaokrąglone siedzisko czy blat. Suwak nie zmienia sił ani wymaganego zapasu. Na gotowej bryle liczy zawsze od pierwotnego projektu, więc powrót na starą wartość daje starą bryłę.
   - `≤ 30%` — **`CAD`**: powściągliwy styl inżynierski, czyste i stonowane linie bez zbędnych ozdobników.
   - `31%–70%` — **`Rzeźbiarska`**: zbalansowana wyrazista bionika (16–22 krzywe organiczne, wyraźne łuki i żebra B-surface).
   - `≥ 71%` — **`Awangarda`**: odważna rzeźba organiczna w stylu Gaudí / Calatrava / Neri Oxman (20–28 krzywych i pogłębiony relief strukturalny).
 - **Auto-dobierz metodę MES do charakteru**: automatycznie dopasowuje algorytm optymalizacji do wybranego wzorca i formy.
 - **Przebudowa Post-Factum**: przycisk **`🔄 Przebuduj Obecny Model w Tym Charakterze`** przelicza aktualną geometrię w nowo wybranym wzorcu bez pisania nowego promptu.
 
+### Siły na karcie „Decyzje AI”
+Po kliknięciu **🧠 Decyzje AI** karta pokazuje też listę **Siły**: co naciska, ile i skąd ta liczba. Znacznik mówi, czy wartość jest **z Twojego opisu**, czy to **założenie AI**.
+
+- Każdą siłę możesz wyłączyć, zmienić jej wartość albo dodać własną (ciężar w kg albo pchnięcie z boku w N; przy niutonach program podaje, ile to mniej więcej kilogramów).
+- Twoje liczby program zachowuje dokładnie. Założenia AI są tylko podpowiedzią i nie narzucają kształtu.
+- **Pchnięcie z boku** to 10% ciężaru, który rzecz niesie. To przybliżenie, nie norma, więc możesz wpisać własną wartość.
+- Ciężar, śnieg albo wiatr przesunięty ręcznie w zakładce **Fizyka** zastępuje tę samą siłę na liście. Nic nie liczy się dwa razy.
+- Po budowie lista mówi, co naprawdę **policzono**. Gdy to coś innego niż propozycja, widzisz obie liczby.
+- Rzecz, która niczego nie dźwiga (wazon, rzeźba), ma pustą listę, a kontrola liczy tylko jej ciężar własny i tak to nazywa. Bez AI program bierze tylko liczby z opisu, a gdy ich nie ma, pyta, co to ma utrzymać.
+- Jeśli klikniesz **Stwórz** bez podglądu, program dobierze siły sam i pokaże je po budowie. Gdy zmienisz opis, dobierze je od nowa.
+
+Tę samą listę dostaniesz w MorfoPilocie, gdy zapytasz „Jakie siły?”, „Zaproponuj siły” albo „Co to ma wytrzymać?”. Przycisk **✅ Użyj tych sił** przenosi ją na kartę.
+
 ### 🧬 MorfoPilot AI & Asystent parametrów (`/api/ai/assistant/*`)
-Rozmowa i szybki dobór parametrów konstrukcji zostały skonsolidowane w oknie **🧬 MorfoPilot AI (`Ctrl+K`)** oraz **Dyrektorze Promptów** w zakładce **✨ AI Projektant** (poprzednia osobna karta asystenta `#assistCard` została usunięta z UI). Możesz tam wydawać polecenia w języku naturalnym (dobór `bounding_box_mm`, materiału, `bio_pattern`, `construction_mode`, obciążeń, współczynnika `SF`, jakości siatki, `nozzle_mm` i `flat_base_cut`) oraz uruchamiać diagnostykę MES/DfAM. Endpointy API konwersacyjnego asystenta parametrów (`/api/ai/assistant/providers`, `/api/ai/assistant/chat`, `/api/ai/assistant/poll/{request_id}` z obsługą `claude_cli`, `grok_bridge`, `ollama_local` oraz `heuristic_assistant`) pozostają w pełni aktywne dla klientów zewnętrznych.
+Rozmowa i szybki dobór parametrów konstrukcji zostały skonsolidowane w oknie **🧬 MorfoPilot AI (`Ctrl+K`)** oraz **Dyrektorze Promptów** w zakładce **✨ AI Projektant** (poprzednia osobna karta asystenta `#assistCard` została usunięta z UI). Możesz tam wydawać polecenia w języku naturalnym (dobór `bounding_box_mm`, materiału, `bio_pattern`, `construction_mode`, obciążeń, współczynnika `SF`, jakości siatki, `nozzle_mm` i `flat_base_cut`) oraz uruchamiać diagnostykę MES/DfAM. Endpointy API konwersacyjnego asystenta parametrów (`/api/ai/assistant/providers`, `/api/ai/assistant/chat`, `/api/ai/assistant/poll/{request_id}` z obsługą `claude_cli`, `codex_cli`, `ollama_local` oraz `heuristic_assistant`) pozostają w pełni aktywne dla klientów zewnętrznych.
 
 ### Opisz co chcesz zaprojektować (Silnik AI)
 - **Silnik AI:**
@@ -256,7 +270,8 @@ Wybór materiału zmienia jednocześnie moduł Younga `E`, gęstość, granicę 
   - `simp` — klasyczna minimalizacja podatności (SIMP / OC).
   - `stress_constrained` — optymalizacja pod limit naprężeń Von Misesa (`≤ σ_dop`).
   - `bone_remodeling` — prawo Wolffa (przebudowa tkanki kostnej według energii odkształcenia).
-  - `sko_tree` — metoda SKO Matthecka (biologiczny przyrost jak u drzew).
+  - `sko_tree` — metoda SKO (Soft Kill Option) Matthecka: naśladuje przebudowę kości, czyli materiał znika tam, gdzie prawie nie pracuje. Wzrost drzewa opisuje inna jego metoda, CAO.
+  - `force_form` — **forma z sił**: jedna lita część w gabarycie, najsztywniejsza przy zadanej masie. Każda siła liczy się osobno, a rządzi najgorsza. Wystarczą strefy `anchor` (podpory), `load` (siły) i ewentualnie `keep_out` oraz `solid_body`; krzywe nie są potrzebne. Podpora w kształcie `box` to ściana, której forma może się trzymać, gdzie chce; `cylinder` to stopa albo oko śruby. `volume_fraction` oznacza tu objętość części do objętości gabarytu i może być mała (od 0,01), `filter_radius_mm` to najmniejsza grubość, a `mesh_quality` ustala gęstość siatki i czas. Wzory, puste wnętrze, szalunek, śnieg i wiatr nie wpływają na kształt; program o tym mówi, a śnieg i wiatr liczy kontrola gotowej bryły. Uchwyty, gniazda i stopy wyrastają razem z formą: strefa mówi, gdzie coś ma być, a nie jaki to klocek. Dokładne zostają otwory, płaskie miejsce pod podkładkę przy każdym otworze i spód stopy na podporze. Gdy część musi mieć dokładnie podany kształt, bo do czegoś pasuje, włącz w strefie `preserve_exact_thickness`: program jej nie zmieni i napisze, że krawędzie zostały ostre.
 - **Docelowa wytrzymałość (`min. SF`):** suwak `1.0–6.0×` (na bieżąco wyświetla wyliczone naprężenie dopuszczalne `σ_dop`).
 - **Parametry geometrii bionicznej (zsynchronizowane z Zakładką 1):**
   - *Typ Konstrukcji* (12 trybów + checkboxy **`☑️ Miksuj formy konstrukcyjne`**), *Swoboda Przestrzenna 3D* (`0%–100%`) i *Ekspresja Bioniczna / Fantazja AI* (`0%–100%`, `rngBionicFlair`).
@@ -346,6 +361,12 @@ Obok optymalizacji gradientowej i zakłóceń SGLD, **Algorytm Genetyczny (GA)**
    - Kafelki: **Naprężenie Von Misesa [MPa]**, **Dopuszczalne Materiału [MPa]**, **Ugięcie Maksymalne [mm]**, **Energia Odkształcenia [mJ]**.
    - Rozdzielczość siatki MES, liczba iteracji, liczba trójkątów STL i czas obliczeń.
    - **Dwumateriałowy MES powłoka+rdzeń i masa kompozytu:** weryfikacja końcowa `final_check` wykonuje prawdziwą dwumateriałową analizę wokselową Hex8 MES, rozróżniając zewnętrzną powłokę od zamkniętych kieszeni rdzenia z wykorzystaniem efektywnego modułu Hashina-Sztrikmana ograniczonego granicą Voigta (dla `monolithic_solid` lub przy braku kieszeni automatycznie stosowany jest tryb czystej powłoki). Masa kompozytowa w `analyzer.py` sumuje powłokę i rdzeń, a rdzenie niepianowe (np. betonowe lub żywiczne) nie są już przymusowo klasyfikowane jako `structural_foam`. Dodano też ostrzeżenie wiarygodności MES dla prętów cieńszych niż 3 elementy siatki oraz dokładne `self_weight_mass_kg` z wysokiej rozdzielczości objętości SDF.
+   - **„Wytrzyma” obejmuje wszystkie siły projektu.** Gdy jakiegoś obciążenia nie ma w całości w żadnym policzonym przypadku, werdykt brzmi „Nierozstrzygnięte” i podaje nazwę oraz wielkość. Przycisk **Policz też pominięte obciążenie** dopisuje przypadki: to, co leży stale (książki, śnieg), razem z dotychczasowymi, a ciężar, który działa zamiast innych, osobno. Dotychczasowe przypadki zostają.
+   - **Siła z listy bez miejsca w projekcie** też zatrzymuje „Wytrzyma”. Możesz kliknąć **Połóż na wierzchu i policz**, napisać w poprawce, gdzie działa, albo **Pomiń tę siłę**. Siła, którą wyłączysz, niczego nie blokuje.
+   - **Liczy się też wielkość.** Gdy lista mówi 500 kg, a policzono 2 kg, werdykt brzmi „Nierozstrzygnięte: na liście 500 kg, policzono 2 kg”. Tak samo, gdy siłę policzono w innym kierunku albo pchnięcie „z każdej strony” tylko z niektórych stron. **Ustaw siłę według listy i policz** poprawia projekt, a **Popraw listę według policzonego** poprawia listę. Zaokrąglenia do ok. 10% nie zatrzymują werdyktu, policzenie większej siły też nie; karta pokazuje wtedy obie liczby.
+   - **Ciężar własny też się liczy.** Gdy jest wyłączony, a stanowi ponad 5% policzonych sił, werdykt brzmi „Nierozstrzygnięte: nie policzono ciężaru własnego” i podaje, ile rzecz waży. Przycisk **Dolicz ciężar własny** to poprawia. O mniejszym mówi mała uwaga.
+   - **Stopy bez śrub.** Gdy nogi rozpychają stopy mocniej, niż utrzyma tarcie, program liczy rzecz jeszcze raz na stopach, które mogą się przesunąć. Jeśli rozpór przejmuje ściąg albo sztywne połączenia, uwaga mówi, że śruby nie są potrzebne. Jeśli nie, mówi, o ile spada zapas i jak daleko rozjeżdżają się stopy.
+   - **Uwagi programu po kontroli** mówią też, czego wynik nie obejmuje: że policzono tylko pełne obciążenie, a nie połowę (przycisk **Policz też połowę obciążenia**), że nikt rzeczy nie pchnął z boku (możesz zmienić proponowaną siłę i kliknąć **Policz też pchnięcie z boku**; dotychczasowe przypadki zostają), że ciężar ma zostać na miesiące, oraz że w dachu, powłoce albo ścianie jest dziura, której nie ma w projekcie.
    - Sekcja **🦶 Styk z podłożem** (widoczna dla mebli i obiektów ze strefami `ground_contact`): powierzchnia styku, nacisk maksymalny, zbalansowanie obciążenia na stopy oraz ostrzeżenie o ewentualnym oderwaniu (uplift).
 3. **Druk 3D (DfAM):**
    - Odznaka **`Manifold OK`** (`is_watertight == true` oznacza bryłę wodoszczelną gotową do slicera).
@@ -362,16 +383,46 @@ Obok optymalizacji gradientowej i zakłóceń SGLD, **Algorytm Genetyczny (GA)**
    - **Wybór dyszy FDM (`nozzle_mm`):** `0.25`, `0.40`, `0.60`, `0.80 mm` — steruje twardym audytem minimalnej grubości ścianek w panelu DfAM.
    - **Wielo-kryterialna orientacja druku na stole:** system ocenia kandydatów orientacji według stabilności i ryzyka przewrócenia, pola styku ze stołem, preferencji układania dachem w dół (`-Z`) oraz lokalizacji śladów po podporach, a w widoku 3D obraca siatkę komory roboczej stołu (**`🖨️ Stół 3D`**) dokładnie pod zalecaną orientację modelu.
    - **Bioniczny Moduł Dzielenia Druku (`manifold3d`) i cięcie własną płaszczyzną:** jeśli model przekracza pole robocze — albo gdy świadomie chcesz podzielić również bryłę mieszczącą się na stole za pomocą własnej osi (`custom_cut_axis`, `custom_cut_offset_mm`) lub 3 punktów (`custom_cut_points`) z automatycznym ułożeniem na płasko (`auto_lay_flat`) — wybierz:
-     - **Styl szwu podziału (`split_style`) — 5 opcji:**
-       - `bio_wave_2d` (**domyślny** — `🌊 Fala Bioniczna 2D`: falisty zamek 2.5D utrzymujący płaski styk ze stołem bez potrzeby podpór pod szew),
-       - `organic_dovetail` (`🧩 Organiczny Jaskółczy Ogon`: zaokrąglony zamek przesuwny bez ostrych karbów),
-       - `cranial_suture` (`🧬 Szew Czaszkowy 3D`: trójwymiarowe zazębienie typu *suture interlock*),
-       - `scarf_wave` (`📐 Skośny Szew Falisty (Scarf 35°)`: połączenie ukośne z falą zwiększające powierzchnię klejenia),
+     - **Łączenie części (1.6):** program tnie i łączy **każdą gałąź osobno**, z dala od rozgałęzień i największych naprężeń.
+       - `Auto` (domyślnie): do każdego miejsca dobiera łączenie i jednym zdaniem mówi dlaczego. Gałęzie dostają szew, który z nich wyrasta: pąk, lianę, kielich albo szew pancerza. Przez ażur i cienkie ścianki biegnie jedna wspólna fala. Rura dostaje koronę, a jej środek zostaje pusty.
+       - `Wybieram sam`: jedno łączenie wszędzie. Gdy gdzieś nie pasuje, program mówi dlaczego i proponuje inne; bez Twojej zgody niczego nie podmienia.
+       - `Mix`: zaznaczasz kilka łączeń, program rozdziela je po szwach. Jeden szew ma jedno łączenie.
+       - `Jeden styl na całą bryłę`: podział jak w 1.5, dobry dla prostych belek, łuków ze zwornikiem i szalunków. Gdy część byłaby większa niż stół, doszłoby ponad 5% materiału albo części nie dałoby się złożyć, program odmawia i mówi dlaczego.
+       - Po podziale pod listą części są **szwy z uzasadnieniem** i **kolejność składania** sprawdzona na kolizje. To kontrola geometrii, nie wytrzymałości.
+       - Pasek pod sceną przełącza widok: **`Części`** (rozsunięte), **`Stoły`** (części tak, jak idą do druku, stół po stole), **`Składanie`** (suwak, dalej, wstecz, odtwarzanie; przy każdym kroku jedno zdanie) i **`Cały model`**. Kroki pojawiają się tylko wtedy, gdy program ma kolejność sprawdzoną na kolizje; inaczej mówi, czego brakuje.
+       - **Kliknij część** na scenie albo na liście: zobaczysz jej numer, wymiary, stół, sąsiadów, rodzaj łączenia i powód.
+       - **`Naprężenia`** pokazują na częściach naprężenia całej, niepodzielonej bryły. Łączeń program nie liczy.
+     - **Rodzaje łączeń (`split_style`):**
+       - **wyrastają z formy** (szew jest jedną powierzchnią, bez doklejonego zamka):
+         - `grown_bud` (pąk, od 10 mm): skręcone płatki, wkręcasz w prawo o ok. 1/3 obrotu; zaczepia przy ciągnięciu. Gdy kilka nóg stoi wokół jednej osi, program wkręca je razem, krótkim ruchem (ok. 30°);
+         - `grown_liana` (liana, od 10 mm): dwa długie skręcone płatki, wkręcasz tak samo;
+         - `grown_calyx` (kielich, od 5,5 mm): płatki wchodzą prosto, trzyma klej; w rurze od 20 mm ze ścianką od 2 mm to korona;
+         - `grown_suture` (szew pancerza, pręt od 12 mm, płyta od 6 mm): wsuwasz z boku do oporu; zaczepia. Na szerokim miejscu ma kilka dużych, nierównych płatków: większe tam, gdzie ścianka jest grubsza i coś ją ciągnie, spokojniejsze tam, gdzie części są dociskane;
+       - **klasyczne, proste zamki** (tylko gdy je wybierzesz): `tapered_dovetail` (stożkowy jaskółczy ogon, od 16 mm), `branch_bayonet` (bagnet, pręt od 10 mm), `locking_suture` (szew z zamkami, ścianka od 4 mm).;
+       - **do ściskania i płyt, na klej:** `voussoir_wedge` (klin, też klasyczny), `osteomorphic_tia` (zazębienie osteomorficzne);
+       - **ustawiają części, trzyma klej:**
+       - `bio_wave_2d` (`Fala bioniczna`, domyślna w API bez `split_mode`: jedna fala przez całe cięcie, 2.5D, utrzymujący płaski styk ze stołem bez potrzeby podpór pod szew),
+       - `organic_dovetail` (`Zaokrąglone zęby`: ustawiają części; mimo nazwy w API nie mają podcięcia, więc nie zaczepiają),
+       - `cranial_suture` (`Fala czaszkowa 3D`: ustawia części w dwóch kierunkach, bez podcięcia),
+       - `scarf_wave` (`Skośny szew falisty`: większa powierzchnia klejenia; kąt zależy od grubości: ok. 34° przy 10 mm, 13° przy 30 mm, 4° przy 100 mm),
        - `flat` (`➖ Płaskie cięcie CAD`: klasyczne cięcie płaszczyzną).
-     - **Suwak `Luz montażowy szwu (Clearance)`:** `0.00–0.50 mm` (krok `0.05 mm`, domyślnie `0.20 mm`) — dodaje szczelinę tolerancyjną ułatwiającą złożenie wydrukowanych części.
+     - **`Wskaż gałąź do przecięcia`:** klikasz gałąź na modelu, a program tnie dokładnie w poprzek niej, także ukośnie. Przy każdym miejscu możesz ustawić łączenie, własny luz i kierunek wsuwania. Program nie robi wtedy innych cięć. Gałąź, która trzyma się modelu z dwóch stron, potrzebuje dwóch miejsc.
+     - **`Zgrubienie przy szwie`:** domyślnie wyłączone. Gałąź grubieje przy szwie jak nasada kości; program podaje, ile materiału doszło.
+     - **Projekt pamięta podział:** łączenia, luzy, miejsca i kierunki. Części nie są zapisywane; po otwarciu projektu naciśnij „Podziel”, a program policzy je od nowa.
+     - **`Wygląd szwów`:** widoczne (domyślnie) albo schowane. W schowanych płatki pąka, liany i kielicha zostają w środku, a na zewnątrz widać jedną spokojną linię. Zaczepiają wtedy słabiej. Wygląd można też ustawić dla jednej wskazanej gałęzi. Cienka gałąź (przy dyszy 0,4 mm poniżej ok. 14 mm), szew pancerza, korona, fala i płaskie cięcie zostają widoczne, a program podaje powód.
+     - **Klej:** łączenie ustawia części i ułatwia składanie, a wiąże je klej. Sklej każde łączenie na całej powierzchni styku. Na sucho składaj do przymiarki albo gdy rzecz jest lekka.
+     - **Cienka szyjka obok łączenia:** gdy gałąź tuż za szwem mocno się zwęża, program mówi gdzie, jaka jest tam średnica i do jakiej ją pogrubić. Dopiero potem radzi, ile dać obrysów albo że w tym miejscu potrzebne jest pełne wypełnienie. Sam niczego nie pogrubia.
+     - **Krawędzie na stole:** krawędzie szwów, które w druku leżą na stole, dostają fazkę 0,4 mm. Przed składaniem i tak usuń z nich resztki obrzeża (brim).
+     - **`Środek jak w kości`:** domyślnie wyłączony. Program sam robi w częściach ażurowy środek: gęsty tam, gdzie siły są duże, rzadszy tam, gdzie małe, a pełny przy łączeniach, śrubach i w cienkich szyjkach. Działa też bez podziału, gdy model mieści się na stole. Suwak `lżej / mocniej` wystarcza; grubość skóry, udział pustego i wielkość oczek są pod `Więcej`. Część jest lżejsza od pełnej, ale drukuje się dłużej: w próbach krojenia zwykle o 30–55%.
+       - **Drukuj ze 100% wypełnienia**, w ułożeniu z pliku. Pustki są już w bryle. Slicer z rzadszym wypełnieniem zostawiłby puste także to, co ma być pełne; w próbnym wydruku pękła właśnie szyjka, w której slicer nic nie wstawił.
+       - Najpierw policz kontrolę gotowej bryły. Gdy siatka obliczeń jest dla części za rzadka albo jej nie ma, gęstość pochodzi z samego kształtu i wynik to mówi.
+       - Druk z drutu: pustki są zamknięte i to nie szkodzi. Przy drukarce żywicznej albo proszkowej program robi otwory odpływowe, a oczka są większe.
+       - Wynik podaje masę obok masy pełnej części. Małe i cienkie części zostają pełne, z powodem. Wytrzymałości takiego środka nikt jeszcze nie sprawdził próbą.
+     - **Czego nie wiadomo:** wydrukowano jedną małą próbę (pąk, liana, kielich i szew pancerza, PLA, szwy ok. 10 mm). Korony, fali, szwów schowanych i dużych łączeń jeszcze nie, a wytrzymałości łączeń program nie liczy. Złóż najpierw na sucho.
+     - **`Luz w szwach dobiera program`** (domyślnie włączone): 0,10 mm w pąku, lianie, kielichu, koronie i szwie pancerza, 0,20 mm w fali i płaskim cięciu. Kalibracja drukarki ma pierwszeństwo, a Twoja liczba jest najważniejsza: odznacz pole i ustaw suwak `Luz montażowy szwu` (`0.00–0.50 mm`). Liczba 0,10 pochodzi z jednej próby na PLA ze szwami ok. 10 mm. Dla innej drukarki, materiału albo dużo większych szwów najpierw wydrukuj małą próbę. Podział „Jeden styl na całą bryłę” ma 0,20 mm.
      - **`🎯 Unikaj szczytów naprężeń MES (Stress-Guided Cut)`:** domyślnie włączone; skanuje bezpieczne okno `±16%` wokół nominalnej płaszczyzny cięcia (z zachowaniem limitu stołu), odczytując naprężenia Von Misesa z `latest_stress.ply`, aby przenieść szew poza czerwone strefy koncentracji naprężeń.
-     - **`Gniazda pod kołki Ø4.2 mm przy podziale`:** wyszukuje bezpieczne punkty w głębi przekroju (2D EDT) i wycina gniazda pod standardowy kołek/filament/pręt 4 mm.
-   - Kliknij **`✂️ Podziel na Części Pod Stół (Etap 4)`**, a po podziale pobierz **`📦 Pobierz Paczkę Części (.ZIP)`** lub pojedyncze pliki STL.
+     - **`Gniazda pod kołki Ø4.2 mm przy podziale`:** wycina gniazda pod kołek 4 mm tam, gdzie wokół otworu zostaje co najmniej 1,2 mm ścianki.
+   - Kliknij **`✂️ Podziel na Części Pod Stół (Etap 4)`**, a po podziale pobierz **`📦 Pobierz paczkę: części, stoły, instrukcja`** lub pojedyncze pliki STL. W paczce są: części w STL na miejscach w modelu, gotowe stoły `plates/*.3mf`, manifest oraz instrukcja składania po polsku i angielsku z obrazem każdego kroku. Instrukcja to jeden plik HTML, który da się wydrukować bez sieci.
 5. **🧪 Szalunek & Dozowanie (gdy aktywny jest Formwork):** pokazuje obliczoną objętość zalewu (ml / cm³), dokładne dozowanie masowe matrycy i włókna (g), koszt całkowity (PLN), szczytowe ciśnienie hydrostatyczne/rozprężania (kPa), ostrzeżenie termiczne (egzotermia zalewu vs HDT materiału powłoki), instrukcję zalewania krok po kroku oraz przycisk **`📦 Pobierz Formę 2-Częściową (ZIP)`** dla trybu `removable_mold`.
 6. **Masa w innych materiałach:** szybkie porównanie ciężaru tej samej bryły w różnych materiałach z bazy.
 7. **Strefy Brzegowe & Elementy:** czytelne zestawienie wszystkich kotew, stref styku, sił, wycięć (`keep_out`) i krzywych organicznych.
@@ -383,6 +434,12 @@ Obok optymalizacji gradientowej i zakłóceń SGLD, **Algorytm Genetyczny (GA)**
 - **Menedżer Projektów (`📁 Projekty`):**
   - **Zapis na serwerze:** wpisz nazwę i kliknij **`💾 Zapisz obecny`** — projekt trafia do `workspace/outputs/projects/<id>.biotop.json` i pojawia się na liście zapisanych projektów do późniejszego otwarcia lub usunięcia.
   - **Eksport / Import lokalny:** pobierz plik `.biotop.json` na dysk albo wczytaj zapisany plik `.json`/`.biotop.json`.
+- **Bryła z pliku (v1.6):** `📁 Projekty` → **`📥 Wczytaj bryłę (STL, OBJ, GLB, 3MF)`**. Wybierz jednostki (program ich nie zgaduje), skalę i materiał. Karta **Bryła z pliku** po prawej pozwala:
+  - przeczytać, co program zrobił z plikiem, jakie są wymiary, masa i liczba kawałków;
+  - ustawić podpory (`Pod oboma końcami`, `Cały spód`, zakresami w mm albo przez `📍 Klik 3D`), siły i obciążenie wierzchu (kPa, także stałe);
+  - nacisnąć **`🧪 Sprawdź bryłę`**: ta sama kontrola i ten sam werdykt co dla brył zrobionych w programie. Kolory naprężeń, podział widoku i linie sił pochodzą wtedy z tej kontroli, a legenda to mówi.
+  - Narzędzia, które potrzebują danych generatora (oś wzrostu, warianty, zmiana wymiarów), są wyszarzone, a powód jest w dymku. Drugi plik z osobnymi elementami włącza rozstrzelenie.
+  - Projekt pamięta bryłę i jej ostatnią kontrolę, więc otwiera się od razu z kolorami.
 - **Pobieranie plików 3D i renderów z nagłówka:**
   - **`⬇️ STL (Druk 3D)`** — główna siatka do slicera (Cura, OrcaSlicer, PrusaSlicer, Bambu Studio).
   - **`⬇️ STEP (strefy montażowe)` / `⬇️ STEP (cała bryła)`** — eksport interfejsów oraz całej bryły CAD przez most FreeCAD. Gdy FreeCAD nie jest zainstalowany w systemie, pozycje eksportu STEP i przycisk FreeCAD w menu wyświetlają wyraźny wskaźnik niedostępności.
@@ -413,8 +470,8 @@ Obok optymalizacji gradientowej i zakłóceń SGLD, **Algorytm Genetyczny (GA)**
 ### Scenariusz C: Wydruk dużego modelu na małej drukarce (np. 360 mm na stole 220×220 mm)
 1. Wygeneruj model do Etapu 3 i sprawdź w panelu **Druk 3D (DfAM)** audyt **`Ścianki (Dysza)`** dla wybranej dyszy (np. `0.40 mm`).
 2. W prawym panelu **Stół Drukarki & Podział (Etap 4)** wybierz np. `Creality K1 (220×220×250)`. Jeśli model mieści się po przekątnej, pojawi się odznaka **`Mieści się (obrót 45°)`**.
-3. Jeśli model wymaga podziału, wybierz styl szwu (np. domyślną **`🌊 Fala Bioniczna 2D`** bez podpór lub **`🧩 Organiczny Jaskółczy Ogon`**), ustaw **Luz montażowy szwu** (np. `0.20 mm`), zostaw włączone **`🎯 Unikaj szczytów naprężeń MES (Stress-Guided Cut)`** oraz **`Gniazda pod kołki Ø4.2 mm przy podziale`** i kliknij **`✂️ Podziel na Części Pod Stół (Etap 4)`**.
-4. Włącz **`🧩 Rozstrzelone`** na pasku podglądu 3D, aby obejrzeć podział, a następnie kliknij **`📦 Pobierz Paczkę Części (.ZIP)`**.
+3. Jeśli model wymaga podziału, zostaw **`Auto`** (program dobierze łączenie do każdego miejsca) albo wybierz łączenie sam, zostaw **`Luz w szwach dobiera program`** oraz **`🎯 Unikaj szczytów naprężeń MES (Stress-Guided Cut)`** oraz **`Gniazda pod kołki Ø4.2 mm przy podziale`** i kliknij **`✂️ Podziel na Części Pod Stół (Etap 4)`**.
+4. Włącz **`🧩 Rozstrzelone`** na pasku podglądu 3D, aby obejrzeć podział, a następnie kliknij **`📦 Pobierz paczkę: części, stoły, instrukcja`**.
 
 ### Scenariusz D: Szalunek tracony lub 2-częściowa forma pod kompozyt / beton UHPC
 1. Wybierz preset **`🧪 Szalunek Belka Epoksyd + CF`** lub włącz **`🧪 Szalunki & Odlewy (Formwork)`** w zakładce **🧬 Bionika & Siatka**.

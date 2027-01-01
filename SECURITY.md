@@ -21,6 +21,7 @@ If you expose the API beyond localhost or share it with external tools/agents:
    - `/docs`, `/redoc`, and `/openapi.json`
 3. Clients must provide the key via `X-API-Key`, `Authorization: Bearer <key>`, or `?api_key=<key>`.
 4. Restrict cross-origin browser access with `BIOTOPO_CORS_ORIGINS` (defaults to local loopback origins).
+5. Without a key the server answers only under IP addresses, `localhost` and home-network names, which stops DNS rebinding. Add your own domain with `BIOTOPO_ALLOWED_HOSTS`.
 
 ---
 

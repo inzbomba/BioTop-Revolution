@@ -1,0 +1,98 @@
+/* Atlas: colours, type and the few shapes everything is made of.
+   One idea carried through: the wing of a dragonfly. Thin membranes, hair lines, cells of slightly uneven shape, one calm accent. */
+@font-face { font-family: 'Alegreya Sans'; src: url('../font/AlegreyaSans-Medium.ttf'); font-weight: 500; font-display: swap; }
+@font-face { font-family: 'Alegreya Sans'; src: url('../font/AlegreyaSans-Bold.ttf'); font-weight: 700; font-display: swap; }
+@font-face { font-family: 'Alegreya Sans'; src: url('../font/AlegreyaSans-ExtraBold.ttf'); font-weight: 800; font-display: swap; }
+
+:root {
+  --ground1: #1d4152; --ground2: #0b1d29; --panel: #12303fc7; --solid: #12303f; --tile: #ffffff0d; --line: #ffffff24; --hair: #ffffff1a; --rail: #ffffff30;
+  --ink: #e3eef1; --ink2: #9fb8c2; --act: #a9dbe0; --on-act: #0b2430; --live: #82c1cb; --force: #bfe6ea; --warn: #dccfae; --bad: #e6b3ab; --shade: #0000;
+  --f: 'Alegreya Sans', 'Trebuchet MS', sans-serif;
+  --r-panel: 30px 24px 34px 22px / 24px 32px 22px 32px; --r-tile: 20px 16px 22px 14px / 16px 22px 14px 20px; --r-act: 26px 21px 28px 19px / 21px 28px 19px 26px; --r-cell: 52% 48% 56% 44% / 46% 54% 46% 54%;
+  --chosen: inset 0 0 0 1.6px var(--act);
+  color-scheme: dark;
+}
+:root[data-theme=wodorost] { --ground1: #1c4a45; --ground2: #0a201f; --panel: #113632c7; --solid: #113632; --ink: #e2efeb; --ink2: #9bbab2; --act: #a8e0c8; --on-act: #0a2a22; --live: #7cc6ad; --force: #c2ecd9; }
+:root[data-theme=rosa] {
+  --ground1: #f7fbfc; --ground2: #cfe0e8; --panel: #ffffffc4; --solid: #f6fafc; --tile: #1b52690f; --line: #1b526930; --hair: #1b526920; --rail: #1b526940;
+  --ink: #17333f; --ink2: #456370; --act: #1f6f86; --on-act: #f4fbfd; --live: #1d687e; --force: #1f6f86; --warn: #6a5314; --bad: #953a32; --shade: #1b52690f;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+body { font: 500 18px/1.38 var(--f); word-spacing: .07em; font-variant-numeric: lining-nums; color: var(--ink); background: var(--ground2); -webkit-tap-highlight-color: transparent; }
+h1, h2, h3 { font-weight: 700; line-height: 1.02; letter-spacing: -.005em; text-wrap: balance; }
+h1 { font-size: 46px; letter-spacing: -.01em; }
+h2 { font-size: 28px; }
+h3 { font-size: 21px; }
+p { text-wrap: pretty; }
+b { font-weight: 700; }
+small { font-size: 15.5px; }
+ul, ol { list-style: none; padding: 0; }
+button, input, select, textarea { font: inherit; word-spacing: inherit; color: inherit; font-variant-numeric: inherit; }
+button { cursor: pointer; border: 0; background: none; text-align: inherit; padding: 0; }
+button:disabled { opacity: .4; cursor: default; }
+:focus-visible { outline: 1.6px solid var(--act); outline-offset: 2px; }
+
+#ground { position: fixed; inset: 0; width: 100%; height: 100%; background: radial-gradient(ellipse at 50% 40%, var(--ground1), var(--ground2) 78%); }
+#scene { position: fixed; inset: 0; }
+#scene canvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+#scene canvas:active { cursor: grabbing; }
+#ui { position: fixed; inset: 0; pointer-events: none; transition: opacity .9s; }
+#ui > * { pointer-events: auto; }
+
+.icon { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.icon.big { width: 34px; height: 34px; stroke-width: 1.5; }
+.icon .z { stroke: var(--live); }
+.icon .s { stroke: var(--force); }
+.icon .d { fill: var(--live); stroke: none; }
+
+/* a sheet is a membrane: half clear, with an edge as thin as a hair; its corners are those of a cell */
+.sheet { background: var(--panel); box-shadow: inset 0 0 0 1px var(--hair), 0 14px 40px var(--shade); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); border-radius: var(--r-panel); }
+
+.main { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 48px; padding: 0 24px 2px; border-radius: var(--r-act); background: var(--act); color: var(--on-act); font-weight: 700; font-size: 20px; white-space: nowrap; text-decoration: none; }
+.main .icon path { stroke: currentColor; }
+.main:hover:not(:disabled) { filter: brightness(1.06); }
+.second { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 0 15px 1px; font-weight: 700; background: var(--tile); border-radius: var(--r-tile); text-decoration: none; color: inherit; line-height: 1.15; }
+.second:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--live); }
+.round { display: grid; place-items: center; width: 44px; height: 44px; flex: none; border-radius: var(--r-cell); }
+.round:hover:not(:disabled) { color: var(--live); }
+.link { display: inline-flex; gap: 7px; align-items: center; min-height: 34px; font-weight: 700; color: var(--live); text-decoration: none; line-height: 1.15; }
+.link:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
+.quiet { font-size: 16.5px; line-height: 1.34; color: var(--ink2); }
+.warn { color: var(--warn); }
+
+/* a choice is a cell with a thin edge */
+.pair { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.pair button { min-height: 38px; padding: 0 14px 2px; font-size: 17px; color: var(--ink2); white-space: nowrap; background: var(--tile); border-radius: var(--r-tile); }
+.pair button:hover { color: var(--ink); }
+.pair button[aria-pressed=true] { color: var(--ink); box-shadow: var(--chosen); background: color-mix(in srgb, var(--act) 13%, transparent); }
+
+input[type=text], input[type=password], input[type=number], textarea, select { background: var(--tile); border: 0; box-shadow: inset 0 0 0 1px var(--hair); border-radius: 16px 13px 17px 12px; min-height: 42px; padding: 0 12px; width: 100%; min-width: 0; }
+select { cursor: pointer; }
+select option { background: var(--solid); color: var(--ink); }
+textarea { padding: 11px 14px; resize: none; display: block; line-height: 1.25; }
+input[type=number] { appearance: textfield; -moz-appearance: textfield; }
+input[type=number]::-webkit-inner-spin-button { display: none; }
+::placeholder { color: var(--ink2); opacity: 1; }
+input[type=text]:focus, input[type=password]:focus, input[type=number]:focus, textarea:focus, select:focus { outline: 0; box-shadow: inset 0 0 0 1.6px var(--act); }
+/* a thin rail with one cell on it; what is filled is --v, set beside the value */
+input[type=range] { appearance: none; -webkit-appearance: none; width: 100%; height: 26px; background: none; display: block; cursor: pointer; --c: var(--live); }
+input[type=range]::-webkit-slider-runnable-track { height: 3px; border-radius: 3px; background: linear-gradient(90deg, var(--c) var(--v, 0%), var(--rail) var(--v, 0%)); }
+input[type=range]::-moz-range-track { height: 3px; border-radius: 3px; background: linear-gradient(90deg, var(--c) var(--v, 0%), var(--rail) var(--v, 0%)); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 19px; height: 18px; margin-top: -7.5px; border-radius: var(--r-cell); background: var(--c); box-shadow: 0 1px 4px #0003; }
+input[type=range]::-moz-range-thumb { width: 19px; height: 18px; border: 0; border-radius: var(--r-cell); background: var(--c); box-shadow: 0 1px 4px #0003; }
+
+/* a switch: a cell that moves along its rail */
+.switch { position: relative; width: 42px; height: 22px; border-radius: 12px; box-shadow: inset 0 0 0 1.4px var(--ink2); flex: none; }
+.switch::after { content: ''; position: absolute; left: 4px; top: 4px; width: 15px; height: 14px; border-radius: var(--r-cell); background: var(--ink2); transition: transform .18s; }
+[aria-checked=true] > .switch, .switch[aria-checked=true] { background: var(--live); box-shadow: none; }
+[aria-checked=true] > .switch::after, .switch[aria-checked=true]::after { transform: translateX(19px); background: var(--ground2); }
+
+#toast { position: fixed; left: 50%; top: 78px; transform: translate(-50%, -16px); opacity: 0; pointer-events: none; background: var(--ink); color: var(--ground2); padding: 12px 20px 13px; border-radius: var(--r-tile); font-weight: 700; max-width: min(520px, calc(100vw - 32px)); transition: .22s; z-index: 60; }
+#toast.on { opacity: 1; transform: translate(-50%, 0); }
+:root[data-theme=rosa] #toast { color: #f4fbfd; }
+
+@media (max-width: 760px) { body { font-size: 17px; } h1 { font-size: 34px; } h2 { font-size: 24px; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
