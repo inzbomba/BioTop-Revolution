@@ -13,7 +13,7 @@ os.environ.setdefault("BIOTOP_GA_WORKERS", "4")
 
 import uvicorn
 
-from biotopo.ai.router import AIRouter
+from biotopo.ai.router import AIRouter, NotWithoutAI
 from biotopo.bridges.blender_bridge import BlenderBridge
 from biotopo.bridges.freecad_bridge import FreeCADBridge
 from biotopo.engine.bionic_sdf import generate_bionic_mesh
@@ -48,7 +48,10 @@ def main() -> None:
             spec = PRESETS[args.preset]
             used = f"preset:{args.preset}"
         else:
-            spec, used, warn = router.generate_spec(args.prompt, provider=args.provider)
+            try:
+                spec, used, warn = router.generate_spec(args.prompt, provider=args.provider)
+            except NotWithoutAI as exc:
+                raise SystemExit(f"[BioTopo] {exc.pl}\n{exc.en}") from None
             if warn:
                 print(f"[BioTopo UWAGA] {warn}")
 

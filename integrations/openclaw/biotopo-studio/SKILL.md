@@ -115,7 +115,7 @@ Jeśli `has_pending` jest `true`, przeczytaj `task.prompt`, `task.design_prefere
 
 ## 4. Alternatywnie: Serwer MCP (`biotopo-studio`)
 
-Jeśli Twój klient OpenClaw ma podpięty serwer MCP z `integrations/openclaw/mcp-config.example.json`, używaj natywnych narzędzi MCP (17 narzędzi):
+Jeśli Twój klient OpenClaw ma podpięty serwer MCP z `integrations/openclaw/mcp-config.example.json`, używaj natywnych narzędzi MCP (39 narzędzi, najczęściej używane):
 - Kontekst i schemat: `biotopo_get_spec_schema`, `biotopo_get_state`, `biotopo_export_exchange_bundle`, `biotopo_list_references`
 - Skrzynka zadań i Krytyk: `biotopo_get_pending_task`, `biotopo_complete_pending_task`, `biotopo_submit_critic_review`, `biotopo_critique_current_model`
 - Modelowanie i walidacja: `biotopo_load_preset`, `biotopo_scale_layout`, `biotopo_validate_spec`, `biotopo_apply_spec`, `biotopo_patch_spec`

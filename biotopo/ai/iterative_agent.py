@@ -35,7 +35,9 @@ from biotopo.engine.first_fit import _ORDER, status
 from biotopo.engine.flowing import words_for_the_ai
 from biotopo.engine.force_sketch import restore_plates, slim
 from biotopo.ai.router import (
+    AnswerStopped,
     AIRouter,
+    NotWithoutAI,
     SYSTEM_PROMPT,
     priorities_text,
     apply_design_preferences,
@@ -1666,6 +1668,13 @@ def run_iterative_design(
         if on_progress:
             on_progress({"step": step, "current_iter": current_iter, "max_iterations": max_iters})
 
+    def stand_in(why: Any) -> BionicSpec:
+        """The AI gave nothing: a ready pattern when one fits these words, else the loop ends with the reason, not with the example bracket."""
+        try:
+            return router._synthesize_bionic_spec(user_prompt, None, design_preferences=design_preferences)
+        except NotWithoutAI:
+            raise RuntimeError(f"AI ({provider}) nie dało projektu, a bez niego program tej rzeczy nie umie. Nic się nie zmieniło. / The AI gave no design and without it the program cannot make this thing. Nothing has changed. ({why})") from None
+
     warnings: List[str] = []
     use_heuristic_only = provider == "heuristic_bionic"
     architect_plan: str = ""
@@ -1835,7 +1844,7 @@ def run_iterative_design(
                             spec = (
                                 prev_spec.model_copy(deep=True)
                                 if prev_spec
-                                else router._synthesize_bionic_spec(user_prompt, None, design_preferences=design_preferences)
+                                else stand_in(parse_err2)
                             )
                             builder_fallback_this_iter = True
                 except DesignCancelledError:
@@ -1843,6 +1852,11 @@ def run_iterative_design(
                 except Exception as exc:
                     if "ANTIGRAVITY_INBOX_ONLY" in str(exc):
                         raise
+                    if isinstance(exc, AnswerStopped):                # the next round would ask for the same: the user decides
+                        if not candidates:
+                            raise
+                        warnings.append(f"Runda {it}: {exc}. Zostaje najlepsza bryła z wcześniejszych rund.")
+                        break
                     warnings.append(f"Iteracja {it} ({provider}) błąd: {exc}; fallback heurystyczny.")
                     builder_fallback_this_iter = True
                     if it > 1 and prev_spec is not None and candidates:
@@ -1861,7 +1875,7 @@ def run_iterative_design(
                         spec = (
                             prev_spec.model_copy(deep=True)
                             if prev_spec
-                            else router._synthesize_bionic_spec(user_prompt, None, design_preferences=design_preferences)
+                            else stand_in(exc)
                         )
                 spec, said = mend_ai_form(spec, user_prompt, design_preferences)
                 if said is not None and said[0] not in warnings:

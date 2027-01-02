@@ -2,6 +2,25 @@
 
 All notable changes to **BIOTOP / BioTop Studio** (*Stwarzarka / Stwarzanie Organiczne*) are documented in this file.
 
+## [v1.8.1] — 2027-01-02
+
+### Added
+- **Joints that click: Calyx and Smooth calyx.** Three petals of one part go deep between three petals of the other, and their sides lean by 4 degrees, so the last push wedges them together: push until the second click. After the first one the parts still come apart. They fit in one position only, dots show which. Four pairs cut by the program (branches of 19-27 mm, PLA) were printed upright and could not be pulled apart by hand; a flattened branch of 60 × 22 mm came apart only with pliers. In a whole small tree, where one part has joints in several directions and not all of them print upright, they hardly clicked and one was loose: such a joint needs glue, and the program names it before printing. No force has been measured. Other shapes are computed and not printed yet, and the program says so at the joint.
+- **The cup that holds the tip of a branch during printing comes off by hand:** a wider gap, thinner bridges, open on two sides. In the first print the cups had to be torn off; the new ones are not printed yet.
+- **A joint made for the section it stands in:** round and flat branches, legs, thicker beams. Petals follow rules taken from the round calyx, and the program measures how soft every joint came out. Thin tops and plates are usually still glued, each with its reason and a hint what would help.
+- **The program proposes where to divide** before it divides: up to three layouts, each place with its reason. Move, add or remove a place, then divide (`POST /api/split/proposals`, MCP `biotopo_propose_cuts`). Dividing runs in the background and can be asked about (`biotopo_split_progress`).
+- **Parts stand on the bed with the joint upright,** on small stands that are snapped off. When a part has joints at both ends, the program warns before printing.
+
+### Fixed
+- **The whole force of the list is computed after an AI designed the thing.** A seat may come out narrower than drawn, and then its pressure gave 247 kg instead of the listed 400 kg and the verdict stayed “Undecided”. When the force stands in its right place and is only too small, the program sets it to the list after the build and before the check, and says so in one sentence. It never lowers a force; where the place or direction is not clear, or the user changed the loads, the button asks as before.
+- **A provider that cuts its own answer off is told plainly.** When a safety filter stopped a design (often a false alarm), the program took the words that came instead for a broken design and lost minutes on a “repair”. Now it says “The provider of the AI cut its answer off” with “Try once more” and “Change the AI”. Nothing is asked again by itself and the description is never reworded to get past the filter.
+- **The MCP server asks for its password on every way over the network.** With `BIOTOPO_MCP_TOKEN` set, `--transport sse` used to let everybody in; now it asks like `streamable-http`. Without a token both listen on this computer only and refuse another address at the start, with the reason.
+- **The API key is no longer accepted in the address (`?api_key=...`)**, because it stays in the history of the browser and in logs. Use the header `X-API-Key` or `Authorization: Bearer`.
+- **The installation no longer depends on `numba`.** It makes the check quicker, and where it cannot be installed (Windows, macOS, Linux, Docker) the program now installs all the same, says so, and gives the same numbers more slowly.
+- **Without an AI the program says what it cannot design.** For a thing it has no pattern for (a ladder, a stem of a bicycle) it used to give back the example bracket with the description changed, without a word. Now it refuses in one sentence and points to “My chat”; the project on the screen stays. The same in the Atlas, the classic Studio, the API, the loop and the command line.
+- **A true number of MCP tools (39) everywhere in the papers**, counted by a test; the note about missing thin cladding is gone. Tests no longer need `bash` on Windows, and CI reads the modules of the Atlas too.
+- A clamp around a tube is no longer taken for a hand or a foot on a tiny patch; “Strengthen” says what to do with a form grown from forces; the line of “Flex” is no longer shown twice.
+
 ## [v1.8.0] — 2027-01-01
 
 ### Added

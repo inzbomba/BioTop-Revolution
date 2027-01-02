@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -250,7 +251,8 @@ def test_mac_linux_launcher_and_venv_failure_handling(
     assert "brew install python@3.12" in mac_linux_sh
     assert "python3-venv" in mac_linux_sh
 
-    subprocess.run(["bash", "-n", str(REPO_ROOT / "start_mac_linux.sh")], check=True)
+    if sys.platform != "win32" and shutil.which("bash"):                 # on Windows `bash` may be only a door to WSL
+        subprocess.run(["bash", "-n", str(REPO_ROOT / "start_mac_linux.sh")], check=True)
 
     # _ensure_venv handles venv creation failure cleanly with distro/OS hints
     fake_root = tmp_path / "repo_linux"
@@ -296,7 +298,7 @@ def test_render_video_mp4_and_ai_backdrop_endpoints(monkeypatch: pytest.MonkeyPa
         h = client.get("/api/health").json()
         tools = h.get("tools", {})
         assert "ffmpeg_available" in tools
-        assert isinstance(tools.get("ffmpeg_install_hint"), str) and "ffmpeg" in tools["ffmpeg_install_hint"]
+        assert isinstance(tools.get("ffmpeg_install_hint"), str) and "ffmpeg" in tools["ffmpeg_install_hint"].lower()
         assert tools.get("ai_backdrop_available") is False
 
         r_bg = client.post(

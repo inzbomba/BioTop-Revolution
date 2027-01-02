@@ -52,6 +52,8 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "py_314_note": "[BioTopo INFO] Wykryto Python {ver}. Jeśli na Windows/macOS któryś pakiet naukowy sprawi problem, zalecany jest Python 3.11 lub 3.12.",
         "rebuilding_venv": "[BioTopo] Odtwarzanie środowiska wirtualnego w {venv} ...",
         "creating_venv": "[BioTopo] Tworzenie środowiska wirtualnego w {venv} ...",
+        "installing_speed": "[BioTopo] Instalacja numba (szybsza kontrola wytrzymałości, ok. 200 MB)...",
+        "speed_skipped": "[BioTopo] Numba się nie zainstalowała. Program działa normalnie i liczy to samo, tylko kontrola trwa dłużej. Spróbować ponownie można przez --reinstall.",
         "installing_deps": "[BioTopo] Instalacja zależności BioTopo Studio (pierwsze uruchomienie może potrwać minutę)...",
         "git_pulling": "[BioTopo] Aktualizacja repozytorium przez `git pull --ff-only` (workspace/ i .env pozostają nienaruszone)...",
         "git_pull_warn": "[BioTopo UWAGA] `git pull --ff-only` nie zakończył się czysto. Rozwiąż lokalne zmiany Git lub wykonaj kopię przed aktualizacją.",
@@ -114,6 +116,8 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "py_314_note": "[BioTopo NOTE] Detected Python {ver}. If any scientific wheel fails to build on Windows/macOS, Python 3.11 or 3.12 is recommended.",
         "rebuilding_venv": "[BioTopo] Rebuilding virtual environment in {venv} ...",
         "creating_venv": "[BioTopo] Creating virtual environment in {venv} ...",
+        "installing_speed": "[BioTopo] Installing numba (a quicker strength check, about 200 MB)...",
+        "speed_skipped": "[BioTopo] Numba was not installed. The program works and gives the same numbers, only the check takes longer. To try again use --reinstall.",
         "installing_deps": "[BioTopo] Installing BioTopo Studio dependencies (first-time setup may take a minute)...",
         "git_pulling": "[BioTopo] Updating repository via `git pull --ff-only` (workspace/ and .env are preserved)...",
         "git_pull_warn": "[BioTopo WARN] `git pull --ff-only` did not complete cleanly. Resolve local git changes manually or back up before pulling.",
@@ -378,12 +382,34 @@ def _ensure_venv(lang: str, reinstall: bool = False) -> Path:
         try:
             subprocess.check_call([str(py_bin), "-m", "pip", "install", "--upgrade", "pip"])
             subprocess.check_call([str(py_bin), "-m", "pip", "install", "--prefer-binary", "-r", str(req_file)])
+            _install_speed(py_bin, lang)
             hash_file.write_text(expected_hash, encoding="utf-8")
         except subprocess.CalledProcessError as exc:
             print(_msg(lang, "deps_install_failed", code=exc.returncode))
             raise SystemExit(1) from None
 
     return py_bin
+
+
+def _install_speed(py_bin: Path, lang: str) -> bool:
+    """numba makes the check quicker and is no condition of the installation: whatever goes wrong here, the program stays ready to work."""
+    speed_file = ROOT_DIR / "requirements-speed.txt"
+    if not speed_file.is_file():
+        return False
+    print(_msg(lang, "installing_speed"))
+    pip = [str(py_bin), "-m", "pip"]
+    try:                                                                # together with the rest, so that pip keeps versions that fit both
+        subprocess.check_call([*pip, "install", "--prefer-binary", "-r", str(ROOT_DIR / "requirements.txt"), "-r", str(speed_file)])
+    except (subprocess.CalledProcessError, OSError):
+        print(_msg(lang, "speed_skipped"))
+        return False
+    try:
+        subprocess.check_call([str(py_bin), "-c", "import importlib.util as u; u.find_spec('numba') is None or __import__('numba')"])
+    except (subprocess.CalledProcessError, OSError):                    # installed, but does not start here (e.g. a missing system library): a broken one is worse than none
+        subprocess.call([*pip, "uninstall", "-y", "numba", "llvmlite"])
+        print(_msg(lang, "speed_skipped"))
+        return False
+    return True
 
 
 def _fetch_latest_github_release(repo: str, current_ver: str) -> Optional[Dict[str, Any]]:
@@ -523,6 +549,7 @@ def _run_update(lang: str, py_bin: Path) -> None:
             subprocess.check_call(
                 [str(py_bin), "-m", "pip", "install", "--upgrade", "--prefer-binary", "-r", str(req_file)]
             )
+            _install_speed(py_bin, lang)
             venv_ver = _venv_python_version(py_bin)
             py_mm = f"{venv_ver[0]}.{venv_ver[1]}" if venv_ver else f"{sys.version_info[0]}.{sys.version_info[1]}"
             hash_file.write_text(release_mod.compute_deps_hash(req_file, py_mm), encoding="utf-8")

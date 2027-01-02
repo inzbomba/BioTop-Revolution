@@ -132,7 +132,7 @@ export function partFacts(report, id, isEn) {
   if (p.number?.engraved === false) facts.push(two(isEn, 'Bez wygrawerowanego numeru, bo się nie zmieścił', 'No engraved number, there was no room for it'));
   const seams = (report.seams || []).filter(s => (s.pairs || [s.parts]).some(q => q.includes(id))).map(s => {
     const others = [...new Set((s.pairs || [s.parts]).filter(q => q.includes(id)).flat())].filter(q => q !== id).sort((a, b) => a - b);
-    const how = !s.glue ? '' : s.holds_when_pulled ? two(isEn, 'zaczepia, sklej', 'hooks in, glue it') : two(isEn, 'na klej', 'glued');
+    const how = !s.glue ? '' : s.glue === 'drop' ? two(isEn, 'klika dwa razy, bez kleju', 'clicks twice, no glue') : s.holds_when_pulled ? two(isEn, 'zaczepia, sklej', 'hooks in, glue it') : two(isEn, 'na klej', 'glued');
     const shows = s.visible_because ? two(isEn, ` Szew zostaje widoczny: ${say(s.visible_because, false)}.`, ` The seam stays visible: ${say(s.visible_because, true)}.`) : '';
     return { seam: s.seam, with: others, title: [say(s.name, isEn), s.look === 'hidden' ? two(isEn, 'schowany szew', 'hidden seam') : '', how].filter(Boolean).join(', '), why: say(s.why, isEn).replace(/^./, c => c.toUpperCase()) + shows };
   });

@@ -332,7 +332,7 @@ const LABELS = [
   ['Tytan Ti6Al4V DMLS (4.43 g/cm³)', 'Titanium Ti6Al4V DMLS (4.43 g/cm³)'], ['Geometria 3D', '3D geometry'], ['Mosty CAD', 'CAD bridges'], ['Pola & Pakiety', 'Fields & packages'], ['(Na boku +Y)', '(on its side, +Y)'],
   ['Z (Odwrócony -Z)', 'Z (upside down, -Z)'], ['(Na boku +X)', '(on its side, +X)'], ['Masa (', 'Mass ('], ['Panele', 'Panels'], ['Wzrost', 'Growth'], ['Ostatnie referencje:', 'Recent references:'],
   ['Szkicownik Adnotacji 2D (dla modelu Vision)', '2D sketch with notes (for a vision model)'], ['Strefa keep_out', 'Zone kept empty'], ['Kotwienie (anchor)', 'Support'], ['Dramatyczne', 'Dramatic'], ['Glina / Clay', 'Clay'],
-  ['Fala bioniczna', 'Bionic wave'], ['Fala czaszkowa', 'Cranial wave'], ['Kielich', 'Calyx'], ['Szew pancerza', 'Shell suture'], ['Osteomorficzne', 'Osteomorphic'],
+  ['Fala bioniczna', 'Bionic wave'], ['Fala czaszkowa', 'Cranial wave'], ['Kielich', 'Calyx'], ['Gładki kielich', 'Smooth calyx'], ['Szew pancerza', 'Shell suture'], ['Osteomorficzne', 'Osteomorphic'],
   ['Proporcje autofuzji strategii natury', 'Shares of the strategies of nature'], ['Dostosuj parametry RTG / CT / Kurtyny', 'Adjust X-ray / CT / curtain'], ['Efekty & Sceny WOW', 'Effects & WOW scenes'],
   ['Szybkie sceny WOW', 'Quick WOW scenes'], ['Impulsy Wolffa w RTG', 'Wolff pulses in X-ray'], ['Kora RTG:', 'X-ray skin:'], ['Rozstrzelenie D8/D9:', 'Exploded view:'], ['Rozstrzelenie części:', 'Exploded view:'],
   ['RTG Bio', 'Bio X-ray'], ['Klasyczny CAD', 'Classic CAD'], ['Auto (wg skali)', 'Auto (by scale)'], ['Auto (wg trybu)', 'Auto (by mode)'], ['Linijka mm', 'Ruler, mm'], ['Czyste Studio', 'Clean studio'],

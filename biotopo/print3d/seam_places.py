@@ -7,16 +7,29 @@ Coordinates: the local frame of the cut (u, v, h). All lengths in mm.
 
 from __future__ import annotations
 
+import ctypes
 import math
+import sys
+import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import manifold3d as mf
 import numpy as np
-from biotopo.engine.cancel import check_cancelled
+from biotopo.engine.cancel import check_cancelled, report_progress
 
 from biotopo.print3d import grown_seams as gs
+from biotopo.print3d import wedge_calyx as wc
+from biotopo.print3d import wedge_field as wf
 
-GROWN = ("grown_bud", "grown_liana", "grown_calyx", "grown_suture")
+GROWN = ("grown_bud", "grown_liana", "grown_calyx", "grown_smooth", "grown_suture")
+
+
+def plain(style: str) -> str:
+    """The older joint that stands in for a smooth one where the wedge has no room."""
+    return "grown_calyx" if style == "grown_smooth" else style
+
+
+SCALES = (1.0, 0.78, 0.60)                                    # of the petals of `wedge_field`
 SHIFTS = (0.0, 5.0, -5.0, 10.0, -10.0, 15.0, -15.0)          # along the branch, looking for a straight stretch without a fork
 ROUND = 1.3                                                  # a turned seam looks along the branch for a section no longer than this against its width: on a flat one its petals come out thin and lie almost level
 APART_MPA = 0.05                                             # above this the section is pulled apart somewhere
@@ -48,6 +61,9 @@ class Longer(NoPlace):
 
 def grown_fits(style: str, site: Dict[str, Any], alone: bool) -> Optional[Dict[str, str]]:
     """None when the seam suits the place by size and shape, else the reason."""
+    if style in wc.CLICKS and not site.get("quiet") and style not in site.get("no_wedge", {}) and click_fits(style, site) is None:
+        return None
+    style = plain(style)
     kind, d, t = site["kind"], site["inscribed"], site["thick"]
     round_enough = site["long"] <= 1.75 * site["short"]
     if kind in ("shell", "lattice"):
@@ -98,6 +114,76 @@ def hide_fits(style: str, site: Dict[str, Any], nozzle: float) -> Optional[Dict[
         return two(f"gałąź ma {_mm(d, 1)} mm, a schowane płatki przy dyszy {_mm(nozzle, 1)} mm potrzebują co najmniej {_mm(least, 1)} mm, inaczej ich ścianki wyjdą za cienkie",
                    f"the branch is {d:.1f} mm and hidden petals need at least {least:.1f} mm with a {nozzle:.1f} mm nozzle, otherwise their walls come out too thin")
     return None
+
+
+def proven_shape(style: str, site: Dict[str, Any]) -> bool:
+    """A single, roughly round branch of the sizes that were printed: it keeps the very joint that held (`wedge_calyx`). Everything else gets petals drawn for its own section (`wedge_field`)."""
+    smooth = 2.0 * wc.INSET if style == "grown_smooth" else 0.0
+    return site["kind"] in ("rod", "block") and wc.SMALLEST + smooth <= site["inscribed"] <= wc.LARGEST + smooth and site["long"] <= wc.ROUNDEST * site["short"]
+
+
+def least_wall(style: str, site: Dict[str, Any]) -> float:
+    """The thinnest section a joint that clicks goes into: a round rod has to hold six petals side by side (14 mm is the thinnest that was printed; at 12 mm they no longer fit), a wall only a row of them."""
+    return (wc.SMALLEST if site["long"] <= 1.6 * site["short"] else wf.THIN) + (2.0 * wc.INSET if style == "grown_smooth" else 0.0)
+
+
+def click_fits(style: str, site: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    """None when a calyx or a smooth joint in this place may be the one that clicks (`wedge_calyx`, `wedge_field`), else the reason why it stays the older one, for glue."""
+    if site["kind"] == "tube":
+        return two("gałąź jest w środku pusta, a płatki klina potrzebują pełnego materiału", "the branch is hollow, and the petals of the wedge need solid material")
+    if site["kind"] == "lattice":
+        return two("to ażur, a płatki klina potrzebują pełnego materiału", "this is openwork, and the petals of the wedge need solid material")
+    wall, least = min(site.get("thick", site["inscribed"]), site["inscribed"]), least_wall(style, site)
+    if wall < least - 0.2:
+        return two(f"grubość wynosi tu {_mm(wall, 1)} mm, a płatki klina mieszczą się od ok. {_mm(least)} mm", f"the thickness is {wall:.1f} mm here, and the petals of the wedge fit from about {least:.0f} mm")
+    press = pressure(site)
+    if press is not None and press * site["area"] > wc.press_limit_n(wedge_area(style, site)):
+        most = press_limit(style, site)
+        return two(f"siła ściska tu gałąź mocniej, niż klin zniesie z zapasem (ok. {most} N), i rozparłaby gniazdo", f"the force presses the branch here harder than the wedge can take with a margin (about {most} N), and it would drive the socket apart")
+    return None
+
+
+def click_help(style: str, site: Dict[str, Any]) -> Dict[str, str]:
+    """What to change in the design so that a joint clicks in this place; goes with every reason of `click_fits` and `NoPlace`."""
+    least = math.ceil(least_wall(style, site))
+    if site["kind"] in ("tube", "lattice"):
+        return two(f"daj tu pełny materiał o grubości co najmniej {least} mm na odcinku ok. 50 mm", f"make it solid here, at least {least} mm thick, over about 50 mm")
+    if min(site.get("thick", site["inscribed"]), site["inscribed"]) < least - 0.2:
+        return two(f"pogrub to miejsce do co najmniej {least} mm na odcinku ok. 50 mm", f"make this place at least {least} mm thick over about 50 mm")
+    press = pressure(site)
+    if press is not None and press * site["area"] > wc.press_limit_n(wedge_area(style, site)):
+        return two("pogrub gałąź albo przenieś szew tam, gdzie siła ściska ją mniej", "make the branch thicker or move the seam where the force presses it less")
+    side = 17 if proven_shape(style, site) else 24
+    return two(f"odsuń rozwidlenie albo zakręt: szew potrzebuje prostego odcinka o równej grubości, ok. {side} mm w każdą stronę", f"move the fork or the bend away: the seam needs a straight stretch of even thickness, about {side} mm to each side")
+
+
+CANNOT = {
+    "splits": ("żeby je wcisnąć, trzeba by siły, która rozparłaby gniazdo", "to push it in would take a force that splits the socket"),
+    "thin": ("przekrój jest tu za cienki na płatki", "the section is too thin for petals here"),
+    "little flank": ("na boki klina zostałoby tu za mało miejsca", "too little room would be left for the flanks of the wedge here"),
+    "two positions": ("para pasowałaby tu w dwóch ustawieniach", "the pair would fit in two positions here"),
+    "no petals": ("przekrój nie mieści tu płatków dookoła", "the section has no room for petals all round here"),
+    "branch ends": ("gałąź kończy się zaraz za szwem", "the branch ends right behind the seam"),
+    "the body still holds together elsewhere": ("na tak dużym przekroju płatki nie rozdzieliły części czysto", "on a section this large the petals did not part the pieces cleanly"),
+    "no petals at the skin": ("przekrój nie mieści tu płatków dookoła", "the section has no room for petals all round here"),
+}
+
+
+def wedge_area(style: str, site: Dict[str, Any]) -> float:
+    """Section of the core that carries the wedge: in a smooth joint the sepals take their share of the branch."""
+    return float(site["area"]) * ((1.0 - 2.0 * wc.INSET / max(site["inscribed"], 4.0 * wc.INSET)) ** 2 if style == "grown_smooth" else 1.0)
+
+
+def press_limit(style: str, site: Dict[str, Any]) -> int:
+    """Pressure along the branch in newtons, rounded down to five."""
+    return int(5.0 * math.floor(wc.press_limit_n(wedge_area(style, site)) / 5.0))
+
+
+def pressure(site: Dict[str, Any]) -> Optional[float]:
+    """Mean pressure along the branch in MPa, 0 when it is pulled; None when nobody knows."""
+    load = site.get("forces")
+    mean = load["pull_mpa"] if load is not None else site.get("traction_mpa")
+    return None if mean is None else max(0.0, -float(mean))
 
 
 # --------------------------------------------------------------------------------------
@@ -255,6 +341,7 @@ def _stretch(loc: mf.Manifold, sec: gs.Section, z0: float, z1: float, petals: bo
 
 
 def _build(style: str, sec: gs.Section, way: Dict[str, Any], kind: str, towards: Optional[np.ndarray], pull: Optional[float], about: Optional[np.ndarray] = None, line: Any = None, quiet: bool = False, least: int = 0) -> Any:
+    style = plain(style)
     if quiet:
         return gs.hidden(sec, style, pull, way.get("lead") if way["kind"] == "screw" else None, about)
     if style == "grown_calyx":
@@ -272,6 +359,11 @@ def _half(style: str, site: Dict[str, Any]) -> float:
     d, kind = site["inscribed"], site["kind"]
     if style in site.get("need", {}):
         return site["need"][style]
+    if site.get("click") and style in wc.CLICKS:
+        if not proven_shape(style, site):
+            return 1.20 * wf.tallest(min(d, site["thick"])) * site.get("scale", 1.0) + 7.6
+        return 14.8 + 0.06 * d                                            # sepals and the way the wedge may still go: a little more on a thick branch
+    style = plain(style)
     if site.get("quiet") and style in gs.HIDDEN:
         return (gs.HIDDEN[style][1] + gs.HIDDEN_DOME) * d + 1.5
     if style == "grown_calyx":
@@ -287,6 +379,21 @@ def _half(style: str, site: Dict[str, Any]) -> float:
 
 
 def set_seam(body: mf.Manifold, site: Dict[str, Any], centre: np.ndarray, style: str, way: Dict[str, Any], taken: Sequence[np.ndarray] = (), rot: Optional[np.ndarray] = None,
+             towards: Optional[np.ndarray] = None, shifts: Sequence[float] = SHIFTS) -> Dict[str, Any]:
+    """`_set_seam`; a joint drawn for its own section comes lower where the straight stretch is short."""
+    if not (site.get("click") and style in wc.CLICKS) or proven_shape(style, site):
+        return _set_seam(body, site, centre, style, way, taken, rot, towards, shifts)
+    for scale in SCALES:
+        site["scale"] = scale
+        try:
+            return _set_seam(body, site, centre, style, way, taken, rot, towards, shifts)
+        except NoPlace:
+            if scale == SCALES[-1]:
+                raise
+    raise AssertionError
+
+
+def _set_seam(body: mf.Manifold, site: Dict[str, Any], centre: np.ndarray, style: str, way: Dict[str, Any], taken: Sequence[np.ndarray] = (), rot: Optional[np.ndarray] = None,
              towards: Optional[np.ndarray] = None, shifts: Sequence[float] = SHIFTS) -> Dict[str, Any]:
     """A place for the seam `style` on this branch, or `NoPlace`. Nothing is cut and the seam itself is not built yet: `grow` does that.
 
@@ -330,6 +437,8 @@ def set_seam(body: mf.Manifold, site: Dict[str, Any], centre: np.ndarray, style:
             m = gs.frame(q, axis, side)
             loc = crop.transform(m.tolist())
             sec = gs.section_at(loc, 0.0, step=0.5 if d < 14.0 else 0.9)
+            if site.get("click") and style in wc.CLICKS and not proven_shape(style, site):
+                sec.more = wf.MORE
             if min(sec.d, sec.short) < 0.8 * min(outer, site["short"]):
                 raise NoPlace("gałąź jest tu cieńsza niż w miejscu cięcia", "the branch is thinner here than at the cut")
             if not 0.6 < sec.area / max(site["area"], 1e-9) < 1.5:
@@ -349,7 +458,7 @@ def set_seam(body: mf.Manifold, site: Dict[str, Any], centre: np.ndarray, style:
                     shape = False
                     raise NoPlace("zaraz obok jest inny szew", "another seam is right next to it")
             about = (m[:, :3] @ np.array([*way["point"], 0.0]) + m[:, 3])[:2] if way["kind"] == "screw" else None
-            spot = {"m": m, "seam": None, "style": style, "way": way, "least": -1 if site.get("even") else 0, "quiet": bool(site.get("quiet")) and style in gs.HIDDEN, "about": about, "line": _line_in(m, site), "off": off, "kind": kind, "slide": slide, "pull": pull, "half": half, "wide": 0.75 * float(np.hypot(site["long"], site["short"])) + 60.0}
+            spot = {"m": m, "seam": None, "style": style, "way": way, "least": -1 if site.get("even") else 0, "quiet": bool(site.get("quiet")) and plain(style) in gs.HIDDEN, "click": bool(site.get("click")) and style in wc.CLICKS, "own_shape": not proven_shape(style, site), "scale": site.get("scale", 1.0), "room": float(site.get("extra_room", 0.0)), "about": about, "line": _line_in(m, site), "off": off, "kind": kind, "slide": slide, "pull": pull, "half": half, "wide": 0.75 * float(np.hypot(site["long"], site["short"])) + 60.0}
             oval = sec.long / max(sec.short, 1e-6)
             if not turned or oval <= ROUND:
                 return spot
@@ -383,6 +492,29 @@ def make_seam(body: mf.Manifold, spot: Dict[str, Any]) -> None:
     back = gs.inverse(spot["m"])
     loc = _crop(body, back[:, 3], spot["wide"]).transform(spot["m"].tolist())
     sec = gs.section_at(loc, 0.0)
+    if spot.get("own_shape") and spot.get("click"):
+        sec.more = wf.MORE
+    if spot.get("click"):
+        bad = _stretch(loc, sec, -spot["half"] - 1.0, spot["half"] + 1.0, True, False)
+        if bad:
+            raise NoPlace(bad["pl"], bad["en"])
+        try:
+            if spot.get("own_shape"):
+                for scale in [q for q in SCALES if q <= spot["scale"] + 1e-6]:      # lower petals bend less with the branch
+                    try:
+                        _soft_joint(loc, sec, spot, scale)
+                        return
+                    except gs.CannotGrow as exc:
+                        if str(exc) != "bent" or scale == SCALES[-1]:
+                            raise
+            spot["seam"], spot["added"] = wc.build(loc, sec, spot["room"], smooth=spot["style"] == "grown_smooth")
+        except gs.CannotGrow as exc:
+            if str(exc) in CANNOT:
+                raise NoPlace(*CANNOT[str(exc)]) from exc
+            if str(exc) != "bent":                                       # the truth, not the most frequent reason
+                raise NoPlace("programowi nie udało się ułożyć płatków w tym przekroju", "the program did not manage to lay petals in this section") from exc
+            raise NoPlace("gałąź jest w tym miejscu za mocno wygięta albo za szybko zmienia grubość, a działki zsuwają się prosto", "the branch bends or changes its thickness too much here, and sepals slide straight") from exc
+        return
     seam = _build(spot["style"], sec, spot["way"], spot["kind"], spot["slide"], spot["pull"], spot.get("about"), spot.get("line"), bool(spot.get("quiet")), spot.get("least", 0))
     def too_long(q: Any) -> Optional[Dict[str, str]]:                    # longer than foreseen: is the branch still simple there
         if q.span[1] <= spot["half"] + 2.0 and q.span[0] >= -spot["half"] - 2.0:
@@ -398,6 +530,56 @@ def make_seam(body: mf.Manifold, spot: Dict[str, Any]) -> None:
         spot["half"] = max(-seam.span[0], seam.span[1])
         raise Longer(bad["pl"], bad["en"])
     spot["seam"] = seam
+
+
+LONG_S = 60.0                                                # seconds for the layouts of one joint; then the best one so far stays
+SOFTER = 1.3                                                 # how much rounder, when the finished joint measured worse than the round calyx
+
+
+def _give_back() -> None:
+    """Hand the memory of bodies that are gone back to the system. The C library on Linux keeps it, some 400 MB after every joint, and a stool with six joints once filled 4 GB (2027-01-01)."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        ctypes.CDLL(None).malloc_trim(0)
+    except (AttributeError, OSError):                                    # another C library: it has no such call
+        pass
+
+
+def _soft_joint(loc: mf.Manifold, sec: gs.Section, spot: Dict[str, Any], scale: float) -> None:
+    """Build the joint, cut it, measure its surface, and take the next layout of petals or round it further until it is as good as the round calyx of 27 mm; the best try stays, with its measure in `spot["soft"]`."""
+    from biotopo.print3d import seam_softness
+
+    best, smooth, done, began = None, spot["style"] == "grown_smooth", 0, time.monotonic()
+    if not spot.get("measure", True):
+        spot["seam"], spot["added"] = wf.build(loc, sec, spot["room"], smooth, scale, 1.0, spot["pull"])
+        return
+    tries: List[Tuple[float, Any]] = [(1.0, None)]
+    while tries:
+        more, known = tries.pop(0)
+        report_progress(f"Dopasowuję płatki do przekroju {sec.long:.0f}×{sec.short:.0f} mm, próba {done + 1}…", f"Fitting petals to the section of {sec.long:.0f}×{sec.short:.0f} mm, try {done + 1}…")
+        try:
+            seam, added = wf.build(loc, sec, spot["room"], smooth, scale, more, spot["pull"], known)
+            up, low = gs.cut(loc if added is None else loc + added, seam, wc.SEAT)
+            got = {**seam_softness.measure(up, low, seam), **seam_softness.details(up, low, seam), **({} if added is None else {"step": max(0.0, seam_softness.ledge(loc, loc + added, seam))})}
+        except gs.CannotGrow:
+            if best is None and not tries:
+                raise
+            continue
+        up = low = None
+        _give_back()
+        short = seam_softness.shortfall(got)
+        worse = sum(short.values())
+        if best is None:                                                 # the first one: now the other layouts are known, and how the same one looks rounder
+            tries = [(1.0, q) for q in seam.ranked[1:3]] + [(SOFTER, seam.chosen)] + [(1.0, q) for q in seam.ranked[3:]]
+        if best is None or worse < best[0]:
+            best = (worse, seam, added, {**got, **({"short": short} if short else {})})
+        done += 1
+        if worse == 0.0 or done >= 3 and best[0] < 0.3 or time.monotonic() - began > LONG_S:                  # a hair's breadth short of it after three layouts: another one is not worth the wait
+            break
+    if wf.push_n(best[1].areas["flanks"]) > wc.press_limit_n(100.0 * best[1].areas["cut"]):
+        raise gs.CannotGrow("splits")                                    # what has to be pushed harder than the socket bears is no joint that clicks
+    spot["seam"], spot["added"], spot["soft"] = best[1], best[2], {**best[3], "ok": best[0] == 0.0}
 
 
 def _world_box(m: np.ndarray, sec: gs.Section, half: float, rot: np.ndarray) -> np.ndarray:
@@ -464,9 +646,11 @@ def swell(body: mf.Manifold, spot: Dict[str, Any]) -> Optional[mf.Manifold]:
     if spot["seam"] is None:
         make_seam(body, spot)
     m, seam = spot["m"], spot["seam"]
+    back = gs.inverse(m)
+    if spot.get("click"):                                                # the sepals are part of the joint, nobody has to ask for them
+        return spot["added"].transform(back.tolist()) if spot["added"] is not None else None
     if spot["kind"] != "rod" or seam.sec.d < 10.0:
         return None
-    back = gs.inverse(m)
     r = 3.2 * seam.sec.d + seam.span[1] + 20.0
     loc = _crop(body, back[:, 3], r).transform(m.tolist())
     span = 1.4 * seam.sec.d

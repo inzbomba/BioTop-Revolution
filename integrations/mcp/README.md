@@ -17,11 +17,12 @@ BIOTOPO_MCP_TOKEN="change-me-strong-token" \
 
 - Health check (no auth required): `GET http://127.0.0.1:8082/health`
 - MCP endpoint: `POST/GET http://127.0.0.1:8082/mcp` (requires `Authorization: Bearer <BIOTOPO_MCP_TOKEN>` when the env var is set)
+- Without `BIOTOPO_MCP_TOKEN` the server listens on this computer only: another `--host` is refused at the start. The same holds for the older `--transport sse` (`/sse`), which asks for the same token.
 - Stateless mode (for serverless / horizontal deployments): add `--stateless`
 
 ## 3. MCP 2.0 Primitives Exposed
 
-- **Tools (36 total, with `ToolAnnotations`)**: 34 knowledge/generator/pipeline/critic/DfAM/CAD tools (design with `biotopo_get_design_knowledge`, build and correct with `biotopo_build_form`) + `biotopo_open_3d_viewer` (MCP App launcher) + `biotopo_viewer_get_mesh` (`visibility: ["app"]`).
+- **Tools (39 total, with `ToolAnnotations`)**: 37 knowledge/generator/pipeline/critic/DfAM/CAD tools (design with `biotopo_get_design_knowledge`, build and correct with `biotopo_build_form`) + `biotopo_open_3d_viewer` (MCP App launcher) + `biotopo_viewer_get_mesh` (`visibility: ["app"]`).
 - **Resources (8 total)**:
   - `biotopo://state` (`application/json`)
   - `biotopo://metrics` (`application/json`)

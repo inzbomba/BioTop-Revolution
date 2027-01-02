@@ -146,7 +146,7 @@ function bar() {
 /** What stands at the foot of the screen, one above the other, so that nothing covers anything: the scale of colours, on a phone the way to print, the field for a change. */
 function foot(card) {
   if (phone() && (card || st.tray || st.place)) return '';
-  const rows = [st.effects.flex ? flexHud() : st.layer === 'forces' && !st.tray && !st.busy && st.stress?.source ? legend() : '', phone() && !st.busy && !onSketch() ? `<div class="corner">${st.guest ? '' : `<button class="second verdict-chip" data-act="card|verdict">${toneIcon(verdict().tone)}${esc(verdict().title.replace(/ ·.*/, ''))}</button>`}${takeButton()}</div>` : '', bar()].join('');
+  const rows = [st.effects.flex && (!st.tray || st.busy) ? flexHud() : st.layer === 'forces' && !st.tray && !st.busy && st.stress?.source ? legend() : '', phone() && !st.busy && !onSketch() ? `<div class="corner">${st.guest ? '' : `<button class="second verdict-chip" data-act="card|verdict">${toneIcon(verdict().tone)}${esc(verdict().title.replace(/ ·.*/, ''))}</button>`}${takeButton()}</div>` : '', bar()].join('');
   return rows ? `<div class="foot" data-takes="b">${rows}</div>` : '';
 }
 const takeButton = () => `<button class="main" data-act="card|take">${L('Zabierz do druku', 'Take it to print')}</button>`;

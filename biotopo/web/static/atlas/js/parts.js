@@ -19,7 +19,7 @@ const bed = () => (st.program.printer_presets?.[st.printer]?.bed_mm || st.progra
 
 /** Brings the meshes of the parts, once for every split. */
 async function load() {
-  const mark = report()?.zip_url || JSON.stringify(report()?.parts?.map((p) => p.url));
+  const mark = JSON.stringify([report()?.zip_url, report()?.parts?.map((p) => p.url)]);      // the package keeps its name after another split, the parts do not
   if (loaded === mark && scene.now?.parts) return true;
   try { scene.now.setParts(await binary('/api/atlas/parts')); loaded = mark; return true; } catch (e) { toast(e.message); return false; }
 }
@@ -54,7 +54,7 @@ export function printerSelect() {
 export function splitCard() {
   const fits = st.program.bed_fit?.fits_on_bed && !st.printer;
   return `<h2>${divided() ? L('Inna drukarka?', 'Another printer?') : L('Podział na części', 'Dividing into parts')}</h2><p>${divided() ? L('Program podzieli bryłę od nowa, pod wybrany stół.', 'The program will divide the body again, for the bed you pick.') : L('Program prowadzi szwy z dala od największych sił. Łączenie dobiera do miejsca: pąk, liana, kielich albo fala. Części wiąże klej.', 'The program leads the seams away from the highest forces. The joint suits the place: a bud, a liana, a calyx or a wave. Glue binds the parts.')}</p>
-    ${printerSelect()}${st.splitSaid ? `<p class="warn">${esc(st.splitSaid)}</p>` : ''}<button class="main" data-act="split" ${fits && !divided() ? 'disabled' : ''}>${icon('cut')}${L('Podziel', 'Divide')}</button>${fits && !divided() ? `<p class="quiet">${L('Na ten stół wejdzie w jednym kawałku.', 'It fits this bed in one piece.')}</p>` : ''}`;
+    ${printerSelect()}${st.splitSaid ? `<p class="warn">${esc(st.splitSaid)}</p>` : ''}<button class="main" data-act="split" ${fits && !divided() ? 'disabled' : ''}>${icon('cut')}${L('Podziel', 'Divide')}</button>${fits ? '' : `<button class="second" data-act="cut-show">${icon('place')}${L('Najpierw pokaż, gdzie', 'First show where')}</button>`}${fits && !divided() ? `<p class="quiet">${L('Na ten stół wejdzie w jednym kawałku.', 'It fits this bed in one piece.')}</p>` : ''}`;
 }
 
 export function partCard() {

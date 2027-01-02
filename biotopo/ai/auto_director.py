@@ -1071,7 +1071,7 @@ def _heuristic_auto_plan(
 ) -> Dict[str, Any]:
     """Infer all project parameters and weighted nature strategy autofusion from the main prompt."""
     active_router = router if isinstance(router, AIRouter) else AIRouter(Path("."))
-    base = active_router._synthesize_bionic_spec(prompt or "Bioniczny wspornik", current_spec=current_spec)
+    base = active_router._synthesize_bionic_spec(prompt or "Bioniczny wspornik", current_spec=current_spec, any_thing=True)       # only the settings are taken from it
     p_low = (prompt or "").lower()
 
     # Select rich 2-3 strategy autofusion tailored to object & bionic-math intention

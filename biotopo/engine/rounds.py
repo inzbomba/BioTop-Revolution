@@ -192,14 +192,21 @@ def _ends(st: OrganicStroke) -> Tuple[np.ndarray, np.ndarray]:
     return np.asarray(st.points[0], float), np.asarray(st.points[-1], float)
 
 
+def unconfirmed(fc: Dict[str, Any]) -> bool:
+    """The weakest place has the need, only the closer look could not confirm it; short memory is no reason to add material."""
+    spot = fc.get("spot") or {}
+    return status(fc) == "incomplete" and spot.get("status") == "unclear" and factor(fc) >= 1.0 and not fc.get("coarser_for_memory")
+
+
 def plan(spec: BionicSpec, fc: Dict[str, Any], voxel_mm: float, bounds: Any, keep: Iterable[str] = (), slim: bool = True, push: float = 1.0,
-         volume_mm3: float = 0.0, blend_of_project: Optional[float] = None, ease: float = 1.0, use: Any = None, failed: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+         volume_mm3: float = 0.0, blend_of_project: Optional[float] = None, ease: float = 1.0, use: Any = None, failed: Optional[Dict[str, Any]] = None, doubt: bool = False) -> Optional[Dict[str, Any]]:
     """{'patch', 'thicker': {name: %}, 'slimmer': {name: %}} for the checked body, None when a change of thickness has nothing to offer.
 
     `keep`: parts that stay. `slim=False`: only thicken. `push`: more than 1 after a round that was too timid.
     `use`: how to use the material (`purpose.effort`), when not as the project says.
     `ease`: below 1 after a round that slimmed too much: the same way, a shorter step.
     `failed`: the check of the round that was thrown away just before. What it showed as too weak grows now too, or the same round would come again.
+    `doubt`: the weakest place has the need, but no grid could confirm it, and the verdict says "make it thicker": do it, by what the check may still hide.
     `volume_mm3`: of the body, to leave out slimming that saves next to nothing. `blend_of_project`: `joint_blend` before the first round.
     """
     if not isinstance(fc, dict) or fc.get("error") or spec.external_body is not None:
@@ -217,6 +224,10 @@ def plan(spec: BionicSpec, fc: Dict[str, Any], voxel_mm: float, bounds: Any, kee
     spot = fc.get("spot") or {}
     if spot.get("part") in rows and spot.get("factor") is not None and (spot.get("status") in ("weak", "peak") or spot.get("confirmed_h_mm")):       # the closer look found less than the grid
         rows[spot["part"]]["factor"] = min(rows[spot["part"]]["factor"], float(spot["factor"]))
+    if doubt and unconfirmed(fc) and spot.get("part") in rows:
+        from biotopo.engine.spot_zoom import EDGES
+
+        rows[spot["part"]]["factor"], slim = min(rows[spot["part"]]["factor"], float(spot.get("factor") or need) / EDGES), False
     last_step = LAST_STEP <= factor(fc) < 1.0
     if last_step:                                                                        # only the place of the verdict: the part it names and the one the grid found there, by the smaller number of the two looks
         near = [r["part"] for r in rows.values() if spot.get("at_mm") and r.get("at_mm") and math.dist(r["at_mm"], spot["at_mm"]) <= max(3.0 * float(fc.get("h_mm") or voxel_mm), float(spot.get("thickness_mm") or 0.0)) and r["factor"] < 1.15 * need]

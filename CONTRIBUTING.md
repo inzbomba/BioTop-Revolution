@@ -22,7 +22,7 @@ cd BioTop-Revolution
 
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
-.venv/bin/pip install -r requirements.txt pytest
+.venv/bin/pip install -r requirements.txt -r requirements-speed.txt pytest
 
 # Opcjonalnie uruchomienie serwera Web UI
 python3 start.py
@@ -79,7 +79,7 @@ cd BioTop-Revolution
 
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
-.venv/bin/pip install -r requirements.txt pytest
+.venv/bin/pip install -r requirements.txt -r requirements-speed.txt pytest
 
 # Launch local Web UI
 python3 start.py

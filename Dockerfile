@@ -18,12 +18,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-COPY pyproject.toml requirements.txt LICENSE README.md ./
+COPY pyproject.toml requirements.txt requirements-speed.txt LICENSE README.md ./
 COPY main.py ./
 COPY biotopo/ ./biotopo/
 COPY docs/ ./docs/
 
 RUN pip install --no-cache-dir -r requirements.txt \
+    && { pip install --no-cache-dir -r requirements.txt -r requirements-speed.txt || echo "numba was not installed: BioTop works, the check is slower"; } \
     && pip install --no-cache-dir --no-deps . \
     && mkdir -p /app/workspace/outputs /app/workspace/ai_references /app/workspace/ai_inbox /app/workspace/sessions \
     && chown -R biotop:biotop /app

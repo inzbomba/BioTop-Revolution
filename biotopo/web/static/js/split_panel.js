@@ -7,15 +7,16 @@
 const two = (isEn, pl, en) => (isEn ? en : pl);
 
 export const JOINTS = {
-  auto: ['program wybiera', 'the program picks'], grown_bud: ['pąk', 'twisted bud'], grown_liana: ['liana', 'liana'], grown_calyx: ['kielich', 'calyx'], grown_suture: ['szew pancerza', 'shell suture'],
+  auto: ['program wybiera', 'the program picks'], grown_bud: ['pąk', 'twisted bud'], grown_liana: ['liana', 'liana'], grown_calyx: ['kielich', 'calyx'], grown_smooth: ['gładki kielich', 'smooth calyx'], grown_suture: ['szew pancerza', 'shell suture'],
   bio_wave_2d: ['fala', 'wave'], flat: ['płaskie cięcie', 'flat cut'],
 };
 const MIX_START = ['grown_bud', 'grown_liana', 'grown_calyx', 'grown_suture', 'bio_wave_2d'];
-export const DRAWN = new Set(['grown_bud', 'grown_liana', 'grown_calyx', 'grown_suture', 'bio_wave_2d']);
+export const DRAWN = new Set(['grown_bud', 'grown_liana', 'grown_calyx', 'grown_smooth', 'grown_suture', 'bio_wave_2d']);
 const ABOUT = {
   grown_bud: ['Skręcone płatki wchodzą w siebie jak w pąku. Wkręć w prawo, do oporu. Zaczepia przy ciągnięciu; wiąże klej. Od 10 mm.', 'Twisted petals close into one another like a bud. Turn right until it stops. It hooks when pulled; glue binds it. From 10 mm.'],
   grown_liana: ['Dwa długie płatki owijają się wokół siebie jak pędy. Wkręć w prawo, do oporu. Zaczepia przy ciągnięciu; wiąże klej. Od 10 mm.', 'Two long petals wind round each other like shoots. Turn right until it stops. It hooks when pulled; glue binds it. From 10 mm.'],
-  grown_calyx: ['Płatki wchodzą prosto i nie dają się obrócić. Trzyma klej. Od 5,5 mm; w rurze tworzą koronę, a środek zostaje pusty.', 'Petals go straight in and cannot turn. Glue holds it. From 5.5 mm; in a tube they make a crown and the inside stays open.'],
+  grown_calyx: ['Wciskaj do drugiego kliknięcia. Po pierwszym można jeszcze rozłączyć, po drugim trzyma na stałe. Działki obejmują gałąź, więc przy łączeniu jest grubsza. Klika na gałęziach, nogach i grubszych belkach. Cienkie blaty i płyty wychodzą zwykle na klej, a program mówi dlaczego.', 'Push until the second click. After the first one it can still be taken apart, after the second one it holds for good. The sepals hold the branch, so it is thicker at the joint. It clicks on branches, legs and thicker beams. Thin boards and plates usually end up glued, and the program says why.'],
+  grown_smooth: ['Wciskaj do drugiego kliknięcia. Po pierwszym można jeszcze rozłączyć, po drugim trzyma na stałe. Skóra bez progu, zostaje jedna linia. Gałęzie, nogi i belki od 13 mm, okrągłe od 18 mm.', 'Push until the second click. After the first one it can still be taken apart, after the second one it holds for good. No step on the skin, one line stays. Branches, legs and beams from 13 mm, round ones from 18 mm.'],
   grown_suture: ['Wsuń z boku, aż się zatrzyma. Zaczepia; wiąże klej. Pręt od 12 mm, płyta od 6 mm.', 'Slide in from the side until it stops. It hooks; glue binds it. A strut from 12 mm, a plate from 6 mm.'],
   bio_wave_2d: ['Jedna fala przez całe cięcie. Ustawia części, a trzyma je klej. Pasuje prawie wszędzie.', 'One wave through the whole cut. It lines the parts up, glue holds them. Fits almost anywhere.'],
 };

@@ -112,7 +112,8 @@ def test_rest_discovery_docs_cors_and_auth(monkeypatch: pytest.MonkeyPatch) -> N
         assert client.get("/api/version", headers={"X-API-Key": "wrong"}).status_code == 401
         assert client.get("/api/version", headers={"X-API-Key": "secret-test-key"}).status_code == 200
         assert client.get("/api/version", headers={"Authorization": "Bearer secret-test-key"}).status_code == 200
-        assert client.get("/api/version?api_key=secret-test-key").status_code == 200
+        in_address = client.get("/api/version?api_key=secret-test-key")                  # since 1.8.1: it would stay in the history and in logs
+        assert in_address.status_code == 401 and "X-API-Key" in in_address.json()["detail"] and "secret-test-key" not in in_address.text
 
 
 def test_pipeline_run_and_python_sdk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

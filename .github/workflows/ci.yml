@@ -35,12 +35,22 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest
+          pip install -r requirements.txt -r requirements-speed.txt pytest
 
       - name: Check Web UI JavaScript syntax
         run: |
           for f in biotopo/web/static/js/*.js; do
             node --check "$f"
+          done
+          # the Atlas is made of modules: node reads them as such under the name .mjs
+          for f in biotopo/web/static/atlas/js/*.js; do
+            cp "$f" "$RUNNER_TEMP/module.mjs"
+            node --check "$RUNNER_TEMP/module.mjs" || { echo "::error file=$f::syntax error"; exit 1; }
+          done
+          # the Atlas is made of modules: node reads them as such under the name .mjs
+          for f in biotopo/web/static/atlas/js/*.js; do
+            cp "$f" "$RUNNER_TEMP/module.mjs"
+            node --check "$RUNNER_TEMP/module.mjs" || { echo "::error file=$f::syntax error"; exit 1; }
           done
 
       - name: Run pytest suite

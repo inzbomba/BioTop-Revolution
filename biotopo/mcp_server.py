@@ -5,6 +5,7 @@ import argparse
 import base64
 import functools
 import hmac
+import ipaddress
 import json
 import os
 import time
@@ -17,6 +18,7 @@ from mcp.server.mcpserver import Context, Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+from biotopo.ai import short_schema
 from biotopo.ai.design_knowledge import CORE, get_cards, guess_lang, knowledge_full, knowledge_index, look_block, process_text, select_cards
 from biotopo.ai.router import ANTIGRAVITY_MODELS, EFFORT_LEVELS, PRIORITIES, SYSTEM_PROMPT, clean_priorities, priorities_text
 from biotopo.ai.validator import format_validation_feedback, validate_bionic_spec
@@ -54,11 +56,11 @@ mcp = MCPServer(
         "Generator robi też rzeczy dokładne, więc nie są powodem do własnego kodu: płaski wierzch (`flat_top: true`), płaski spód (`flat_base_cut: true`), otwór na śrubę (strefa `anchor` z `hole_radius`), miejsce wolne (`keep_out`), wycięcie (`cutout`), wymiary w milimetrach, druk bez podpór (`design_scope: print_3d`).\n"
         "Prostopadłościan, belka i płyta z przyzwyczajenia to nawyk ze zwykłego CAD-a. Prosta forma jest dobra, gdy wynika z sił, z funkcji albo ze słów użytkownika. Charakteru (gładki, ażurowy, rozgałęziony) nie dodawaj od siebie.\n"
         "W każdej odpowiedzi przeczytaj `next_step` i `notices`: program pisze tam, co dalej, czego nie zrobił tak, jak kazano, i którym liczbom nie wierzyć. Przekaż to użytkownikowi. Uwaga z `fix` ma gotową zmianę (`fix.patch`): po zgodzie użytkownika podaj ją do `biotopo_patch_spec`; liczbę opisaną w `fix.ask` (np. siła pchnięcia z boku) może wybrać sam.\n"
-        "Narzędzia pomocnicze: `biotopo_force_sketch` pokazuje drogi sił, gdy nie wiesz, którędy pójdą (pręty i płyty, to podgląd, nie projekt). `biotopo_check_body` sprawdza bryłę, którą użytkownik już ma. Schemat wszystkich pól: `biotopo_get_spec_schema`; zlecenia z ekranu: `biotopo_get_pending_task`; podział do druku: etap 4 z `split_mode=\"auto\"`; praca z kartą koncepcji dla klienta: `biotopo_concept_start`.\n"
+        "Narzędzia pomocnicze: `biotopo_force_sketch` pokazuje drogi sił, gdy nie wiesz, którędy pójdą (pręty i płyty, to podgląd, nie projekt). `biotopo_check_body` sprawdza bryłę, którą użytkownik już ma. Schemat wszystkich pól: `biotopo_get_spec_schema`; zlecenia z ekranu: `biotopo_get_pending_task`; podział do druku: etap 4 z `split_mode=\"auto\"`; części wciskane bez kleju: etap 4 z `split_mode=\"manual\"`, `split_style=\"grown_calyx\"`, a już w projekcie podstawa mniejsza niż stół drukarki, miejsca łączeń od 14 mm grubości i ok. 50 mm prostego odcinka między rozwidleniami (najpewniejsza okrągła gałąź 19–27 mm); praca z kartą koncepcji dla klienta: `biotopo_concept_start`.\n"
         "EN: YOU DESIGN, THE GENERATOR MAKES THE BODY, THE PROGRAM CHECKS IT. 1. `biotopo_get_design_knowledge(task)`. 2. Describe the task by its forces first, without the name of the thing (a name suggests a catalogue pattern), derive the whole form, check against the words of the user that it does what it is for, and write the project; `biotopo_build_form(project=...)` returns a picture, notices and the STL (`body_file`). "
         "3. Look, name 1–3 concrete flaws, correct only those with `biotopo_build_form(changes=...)`, at least once. 4. `biotopo_final_check`. 5. Hand over `body_file` as it is. Flat tops, screw holes, free places and exact sizes are made by the generator too, so they are no reason for own code: such a body is a dead mesh to the user. "
         "Write the forces in words to `loads.forces` too (id, label, value, unit: 'kg'|'kg/m2'|'N'|'kPa', direction, why, source: 'described' = the user's number, 'assumed' = yours, carried_by). A push from any side (`any_side`) is carried by no zone but by four `load_cases`, `push_x+`, `push_x-`, `push_y+`, `push_y-` with `push_n` (N); its `carried_by` stays []. The check compares the sizes: a zone with a smaller force than the list says stops “Holds”. One good form with corrections is enough; three different forms are only for the concept card or when the user wants to choose. The window shows the forces beside what was really computed. "
-        "`biotopo_force_sketch` is only a preview of the force paths; `biotopo_check_body` checks a body the user already has. Read `next_step` and `notices`; a notice with `fix` has a ready change (`fix.patch`) for `biotopo_patch_spec`, and the user may choose the number named in `fix.ask`."
+        "Parts that push together without glue: stage 4 with `split_mode='manual'`, `split_style='grown_calyx'`; design for it from the start: a base smaller than the bed, at least 14 mm of thickness where it is joined, about 50 mm of straight length between forks (the surest is a round branch of 19–27 mm). `biotopo_force_sketch` is only a preview of the force paths; `biotopo_check_body` checks a body the user already has. Read `next_step` and `notices`; a notice with `fix` has a ready change (`fix.patch`) for `biotopo_patch_spec`, and the user may choose the number named in `fix.ask`."
     ),
 )
 
@@ -160,6 +162,31 @@ def _follow_check(wait_s: float, ctx: Optional[Context], tool_name: str, number:
     return out
 
 
+def _follow_split(wait_s: float, ctx: Optional[Context], tool_name: str, number: int) -> Dict[str, Any]:
+    """Waits for a division at most `wait_s`. Finished: the state with the parts; refused: the same error as ever; still running: what it does now and how to ask again."""
+    end = time.monotonic() + max(0.0, min(1500.0, float(wait_s)))
+    while True:
+        c = _api("GET", f"/api/split/progress?wait_s={max(0.0, min(4.0, end - time.monotonic())):.1f}&id={int(number or 0)}", timeout=40.0, tool_name=tool_name)
+        if ctx is not None:
+            try:
+                anyio.from_thread.run(ctx.report_progress, float(c.get("elapsed_s") or 0.0), None, f"{c.get('pl', '')} / {c.get('en', '')}")
+            except Exception:                                        # a client that takes no progress still gets the result
+                ctx = None
+        if c["state"] != "running" or time.monotonic() >= end:
+            break
+    about = {"split_id": c.get("id"), "elapsed_s": c.get("elapsed_s")}
+    if c["state"] == "running":
+        return {"split_status": "running", **about, "now": c.get("pl"), "now_en": c.get("en"), "steps": (c.get("steps") or [])[-4:],
+                "next_step": f"Podział liczy się dalej w programie, nic nie przepadło. Wywołaj `biotopo_split_progress(split_id={c.get('id')})` po wynik. Nie zaczynaj go od nowa i nie zmieniaj w tym czasie projektu. / Still computing, nothing is lost: call `biotopo_split_progress(split_id={c.get('id')})` for the result; do not start again."}
+    if c["state"] == "error":
+        raise RuntimeError(f"Błąd BioTop Studio HTTP {c.get('http_status', 500)}: {json.dumps({'detail': c.get('error')}, ensure_ascii=False)}")
+    if c["state"] != "done" or c.get("replaced"):
+        told = {"cancelled": "Podział przerwano, bryła została bez zmian. / The division was stopped; the body stays as it was.", "done": "Te części zastąpił już nowszy podział albo nowa bryła. / A newer division or a new body has replaced these parts.",
+                "idle": "Żaden podział nie był zaczęty. / No division has been started."}.get(c["state"], "Program nie pamięta już tego podziału: uruchom go jeszcze raz. / The program no longer remembers this division: run it again.")
+        return {"split_status": "replaced" if c["state"] == "done" else c["state"], **about, "next_step": told}
+    return {"split_status": "completed", **about, **_compact_state(_api("GET", "/api/state", timeout=60.0, tool_name=tool_name), include_spec=False)}
+
+
 _register_tool = mcp.tool
 
 
@@ -210,7 +237,7 @@ def _api(
     except httpx.TimeoutException as exc:
         raise RuntimeError(
             f"Przekroczono limit czasu ({int(timeout)}s) żądania {method} {path} do BioTop Studio — "
-            "dla dużych prototypów wykonuj etapy krok po kroku (`biotopo_run_stage(2)` -> `biotopo_run_stage(3)` -> `biotopo_run_stage(4)`)."
+            "program może liczyć dalej. Zanim ponowisz, sprawdź `biotopo_get_state`. Długie prace wykonuj krok po kroku (`biotopo_run_stage(2)` -> `(3)` -> `(4)`). / The program may still be computing: look at `biotopo_get_state` before you repeat."
         ) from exc
     except httpx.ConnectError as exc:
         start_py_path = str(Path(__file__).resolve().parents[1] / "start.py")
@@ -359,9 +386,10 @@ def _compact_state(data: Dict[str, Any], include_spec: bool = False) -> Dict[str
             "stress_guided_used": sr.get("stress_guided_used"),
             "zip_path": sr.get("zip_path"),
             **({k: sr[k] for k in ("split_mode", "styles_used", "notices", "problems") if sr.get(k)}),
-            **({"seams": [{k: q.get(k) for k in ("seam", "parts", "style", "load", "why", "glue", "pins", "clearance_mm", "look", "visible_because")} for q in sr["seams"]]} if sr.get("seams") else {}),
+            **({"seams": [{k: q.get(k) for k in ("seam", "parts", "style", "load", "why", "glue", "pins", "clearance_mm", "look", "visible_because", "grown", "dots")} for q in sr["seams"]]} if sr.get("seams") else {}),
             **({"assembly": [{k: q.get(k) for k in ("step", "moving", "fixed", "direction", "twist", "motion", "text", "ok")} for q in sr["assembly_plan"]]} if sr.get("assembly_plan") else {}),
-            **({"plates": [{"plate": q["plate"], "parts": [p["part_id"] for p in q["parts"]], "height_mm": q["height_mm"]} for q in sr["bed_layout"]["plates"]], "not_on_any_plate": sr["bed_layout"]["not_placed"]} if sr.get("bed_layout") else {}),
+            **({"assembly_verification": {k: sr["assembly_verification"].get(k) for k in ("ok", "codes", "insertion_ok", "all_watertight")}} if sr.get("assembly_verification") else {}),
+            **({"plates": [{"plate": q["plate"], "parts": [p["part_id"] for p in q["parts"]], "height_mm": q["height_mm"], **({"on_stands": [p["part_id"] for p in q["parts"] if p.get("stand")]} if any(p.get("stand") for p in q["parts"]) else {})} for q in sr["bed_layout"]["plates"]], "not_on_any_plate": sr["bed_layout"]["not_placed"]} if sr.get("bed_layout") else {}),
             **({"bone_core": {k: v for k, v in sr["bone_core"].items() if k not in ("parts", "section_url")}} if sr.get("bone_core") else {}),
             **({"assembly_ready": sr["assembly_view"]["ready"], "assembly_why_not": None if sr["assembly_view"]["ready"] else sr["assembly_view"]["why"]} if sr.get("assembly_view") else {}),
             **({"assembly_manifest": sr.get("assembly_manifest")} if sr.get("assembly_manifest") and not sr.get("seams") else {}),
@@ -615,16 +643,37 @@ def biotopo_edit_sketch(sketch_id: str, edits: List[Dict[str, Any]] | Dict[str, 
 
 
 @mcp.tool(annotations=_ANN_READ)
-def biotopo_get_spec_schema() -> Dict[str, Any]:
-    """Zwraca schemat BionicSpec, reguły projektowe, kształty, listę materiałów i stan skrzynki zadań. Projekt według niego oddaj do `biotopo_build_form`.
+def biotopo_get_spec_schema(part: Optional[str] = None) -> Dict[str, Any]:
+    """Schemat projektu (BionicSpec) w skrócie: pola, wartości, materiały, drukarki i stan skrzynki zadań. Projekt według niego oddaj do `biotopo_build_form`.
 
+    part: pełny opis jednej części, np. "strokes", "zones", "bionic", "loads", "optimizer", "FormworkSettings"; "guidelines" = polecenie projektowe (to samo oddaje `biotopo_get_design_knowledge`);
+    "all" = wszystko naraz, ok. 100 tys. znaków, za dużo dla większości agentów. The project format in short; `part` gives the full schema of one piece.
     Generator robi też rzeczy użytkowe: płaską półkę (`plate` z `flat_top`), gniazda śrub (strefa `anchor` z `hole_radius`), płaski spód (`flat_base_cut`), wycięcia (`cutout`, `keep_out`) i druk (`design_scope: print_3d`).
     """
+    wanted = str(part or "").strip()
+    if wanted == "guidelines":
+        return {"design_guidelines": SYSTEM_PROMPT}
+    if wanted and wanted != "all":
+        piece = short_schema.part(wanted)
+        if piece is None:
+            raise ValueError(f"Nie ma części „{wanted}”. Do wyboru: guidelines, all, {', '.join(short_schema.names())}. / There is no such part; choose one of these.")
+        return {"part": wanted, "schema": piece}
     pending = None
     try:
         pending = _api("GET", "/api/ai/pending_task", timeout=10.0, tool_name="biotopo_get_spec_schema")
     except Exception:
         pending = None
+    if wanted != "all":
+        return {
+            "start_here": _START,
+            "how_to_read": "Pole: typ, zakres, wartość domyślna, opis. `part=\"strokes\"` daje pełny opis jednej części, `part=\"guidelines\"` polecenie projektowe. / Field: type, range, default, meaning; `part` gives one piece in full.",
+            "schema": short_schema.short(),
+            "materials": {k: f"{m.name}: E {m.E_mpa:g} MPa, R {m.yield_mpa:g} MPa, {m.density_kg_m3:g} kg/m3" for k, m in MATERIALS.items()},
+            "printers": {k: " x ".join(f"{float(v):g}" for v in p["bed_mm"]) + " mm" for k, p in PRINTER_PROFILES.items() if p.get("bed_mm")},
+            "presets": list(PRESETS),
+            "design_knowledge_cards": {"tool": "biotopo_get_design_knowledge", "ids": [c["id"] for c in knowledge_index()]},
+            "antigravity_pending_task": pending,
+        }
     return {
         "start_here": _START,
         "design_guidelines": SYSTEM_PROMPT,
@@ -1439,15 +1488,23 @@ def biotopo_run_stage(
     seam_look: str = "visible",
     cut_places: Optional[List[Dict[str, Any]]] = None,
     bone_core: Optional[Union[bool, Dict[str, Any]]] = None,
+    wait_s: float = 45.0,
+    ctx: Optional[Context] = None,
 ) -> Dict[str, Any]:
     """Uruchamia wybrany etap rurociągu (1=Layout, 2=MES 3D, 3=Siatka HD + CAD, 4=DfAM/Podział pod stół).
 
+    Podział liczy się w tle. Po `wait_s` dostajesz wynik albo `split_status: running` z numerem; wtedy pytaj `biotopo_split_progress(split_id)`, nie zaczynaj od nowa. To samo zlecenie wysłane drugi raz dołącza do trwającego.
+    The split runs in the background: with `split_status: running` ask `biotopo_split_progress(split_id)` for the result, do not start again.
+
     Podział modelu większego niż stół (stage 4, `split_for_bed=True`): daj `split_mode="auto"`. Program tnie i łączy każdą gałąź osobno, przy każdym szwie mówi, dlaczego takie łączenie, i sprawdza składanie.
     "manual" = jedno łączenie (`split_style`) wszędzie, "mix" = kilka (`mix_styles`). Gdy łączenie nie pasuje, dostaniesz odmowę z propozycją; `allow_substitute=True` pozwala dać tam łączenie na klej dobrane przez program.
-    Łączenia, które wyrastają z formy: `grown_bud` (pąk, wkręcany), `grown_liana` (dwa długie płatki), `grown_calyx` (kielich, na klej; w rurze korona), `grown_suture` (szew pancerza, z boku). Auto bierze je samo. Proste zamki (`tapered_dovetail`, `branch_bayonet`, `locking_suture`, `voussoir_wedge`) tylko na wyraźne życzenie.
+    Łączenia, które wyrastają z formy: `grown_bud` (pąk, wkręcany), `grown_liana` (dwa długie płatki), `grown_calyx` (Kielich: wciskany prosto do drugiego kliknięcia, bez kleju), `grown_smooth` (gładki kielich: to samo bez progu na skórze, tylko na życzenie), `grown_suture` (szew pancerza, z boku). Auto bierze je samo. Proste zamki (`tapered_dovetail`, `branch_bayonet`, `locking_suture`, `voussoir_wedge`) tylko na wyraźne życzenie.
     `seam_look="hidden"` chowa płatki pąka, liany i kielicha w gałęzi: na zewnątrz widać jedną spokojną linię, a zaczep jest słabszy. Tylko na życzenie. Gdzie gałąź jest za cienka albo łączenie idzie przez całą ściankę, szew zostaje widoczny z powodem w `visible_because`. Hides the petals inside, only when asked; where it cannot be done the seam stays visible and says why.
     Łączenie ustawia części i ułatwia składanie, a wiąże je klej: zalecaj sklejenie każdego łączenia na całej powierzchni; na sucho tylko do przymiarki i lekkich rzeczy. The joint lines the parts up, glue binds them: recommend glue over the whole face of every joint, dry assembly only for a trial fit and light things.
-    `cut_places` [{point_mm: [x,y,z], joint, clearance_mm, look, slide_direction}] tnie w poprzek wskazanych gałęzi zamiast całego modelu. `swell_seams=True` pogrubia gałęzie przy szwach i dodaje materiał.
+    WYJĄTEK, Kielich na klik: gdy `split_report.seams[].grown.clicks` jest true, powiedz człowiekowi: „Wciskaj do drugiego kliknięcia. Po pierwszym można jeszcze rozłączyć, po drugim trzyma na stałe.” Bez kleju, chyba że uwaga `joint_leans` albo `joint_down` wymienia to łączenie: wtedy może nie kliknąć i trzeba mieć klej. Prośba „podziel na części i połącz Kielichem” = `split_for_bed=True, split_mode="manual", split_style="grown_calyx", allow_substitute=True`. Pasuje w dowolnym pełnym przekroju od 9 mm (okrągły pręt od 14 mm, gładki o 4 mm więcej): gałąź, noga, belka, kilka gałęzi naraz. Cienkie blaty i płyty wychodzą zwykle na klej: nie obiecuj tam kliku. `grown.printed` false = policzone, jeszcze niewydrukowane: powiedz to i zaproponuj próbkę; `push_n` i `how_to_push` mówią, jak wciskać. Najpierw pokaż miejsca: `biotopo_propose_cuts`. Gdzie nie pasuje, `clicks` jest false, powód jest w `clicks_not_because`, a łączenie trzeba skleić. Nie obiecuj siły: nikt jej nie zmierzył. Klin nie lubi ściskania wzdłuż gałęzi, `press_limit_n` to zgrubny rachunek; nie polecaj go tam, gdzie ktoś staje.
+    Do druku daj `plates/*.3mf` z paczki: części z Kielichem stoją tam łączeniem do góry, na odłamywanych podstawkach. Uwagę `joint_leans` (łączenie, które wyjdzie gorzej) przekaż wprost. For printing give `plates/*.3mf`: the joint stands upright there, on stands to snap off; pass the notice `joint_leans` on.
+    EXCEPTION, the Calyx that clicks: when `grown.clicks` is true tell the person: “Push until the second click. After the first one it can still be taken apart, after the second one it holds for good.” No glue needed. Where it does not fit `clicks_not_because` says why and that joint needs glue. Promise no strength; do not use it where somebody stands on the branch (`press_limit_n` is a rough calculation).
+    `cut_places` [{point_mm: [x,y,z], joint, clearance_mm, look, slide_direction}] tnie w poprzek wskazanych gałęzi zamiast całego modelu. Przy Kielichu zostaw puste: program sam szuka miejsc, w których zaskoczy. Zły punkt przesuwa na najbliższe dobre miejsce tej samej gałęzi (uwaga `place_moved`). Gdy się nie da, `clicks_if` i uwaga `clicks_need_shape` mówią, co zmienić w projekcie. Leave it empty for the Calyx: the program finds the places itself. `swell_seams=True` pogrubia gałęzie przy szwach i dodaje materiał.
     `seam_clearance_mm` podawaj tylko na życzenie: jeden luz dla wszystkich szwów. Bez niego bierze go kalibracja drukarki, a gdy jej nie ma: 0,10 mm w pąku, lianie, kielichu, koronie i szwie pancerza, 0,20 mm w fali i płaskim cięciu.
     0,10 mm pochodzi z jednej próby (PLA, szwy ok. 10 mm, pąk, liana, kielich i szew pancerza). Korony, fali i dużych szwów nie drukowano; przy innym materiale albo drukarce zaproponuj małą próbę. Nie obiecuj wytrzymałości ani tego, że trzymają bez kleju.
     Leave `seam_clearance_mm` out unless asked: the program picks 0.10 mm for joints that grow from the form (one PLA test print, seams about 10 mm) and 0.20 mm for waves and plain cuts. Do not promise strength or a hold without glue.
@@ -1512,10 +1569,38 @@ def biotopo_run_stage(
             payload["joinery_target"] = joinery_target
         if wedge_angle_deg is not None:
             payload["wedge_angle_deg"] = float(wedge_angle_deg)
-        data = _api("POST", "/api/stage/print_prep", payload=payload, tool_name="biotopo_run_stage")
+        data = _api("POST", "/api/stage/print_prep", payload={**payload, "background": True}, tool_name="biotopo_run_stage")
+        if data.get("status") == "started":
+            return _follow_split(wait_s, ctx, "biotopo_run_stage", int(data["id"]))
     else:
         raise ValueError("Parametr stage musi wynosić 1, 2, 3 lub 4.")
     return _compact_state(data, include_spec=False)
+
+
+@mcp.tool(annotations=_ANN_ANALYZE, structured_output=False)
+def biotopo_propose_cuts(printer_profile: Optional[str] = None, split_style: str = "grown_calyx") -> List[Any]:
+    """Zanim podzielisz: gdzie program proponuje cięcia i dlaczego, z obrazem. Where the program would divide the body, with a picture, before anything is cut.
+
+    Zwraca 1–3 układy (najmniej części, najładniej). Pokaż je człowiekowi albo wybierz pierwszy. Potem `biotopo_run_stage(4, split_for_bed=True, split_mode="manual", split_style=..., allow_substitute=True, cut_places=layouts[i].places)`.
+    Miejsca możesz przesunąć, usunąć albo dodać: to lista punktów w mm. Show the layouts to the person or take the first; then divide with its `places` as `cut_places`.
+    """
+    payload = {"split_style": split_style, **({"printer_profile": printer_profile} if printer_profile else {})}
+    out = _api("POST", "/api/split/proposals", payload=payload, timeout=600.0, tool_name="biotopo_propose_cuts")
+    pictures = [Image(data=_api_bytes(q["picture_url"], tool_name="biotopo_propose_cuts"), format="png") for q in out["layouts"]]
+    out["next_step"] = ("Bryła mieści się na stole w całości, nie trzeba jej dzielić. / The body fits the bed as it is." if out["fits"] else out["why"]["pl"] + " / " + out["why"]["en"] if not out["layouts"] else
+                        "Obrazy są w kolejności układów. Podziel: `biotopo_run_stage(4, split_for_bed=True, split_mode=\"manual\", split_style=..., allow_substitute=True, cut_places=<places wybranego układu>)`. / Pictures come in the order of the layouts; divide with the `places` of the chosen one as `cut_places`.")
+    return [*pictures, json.dumps(out, ensure_ascii=False)]
+
+
+@mcp.tool(annotations=_ANN_ANALYZE)
+def biotopo_split_progress(split_id: Optional[int] = None, wait_s: float = 45.0, cancel: bool = False, ctx: Optional[Context] = None) -> Dict[str, Any]:
+    """Wynik albo postęp podziału na części zaczętego przez `biotopo_run_stage(4, split_for_bed=True)`. Result or progress of the running split.
+
+    Czeka najwyżej `wait_s`. Gotowe: `split_status: completed` i części w `split_report`. Nadal liczy: co robi teraz; wywołaj jeszcze raz. split_id: numer z odpowiedzi, która go zaczęła (bez niego: ostatni). cancel=true przerywa, bryła zostaje.
+    """
+    if cancel:
+        _api("POST", f"/api/split/cancel?id={int(split_id or 0)}", timeout=15.0, tool_name="biotopo_split_progress")
+    return _follow_split(wait_s, ctx, "biotopo_split_progress", int(split_id or 0))
 
 
 @mcp.tool(annotations=_ANN_EXPORT)
@@ -1953,7 +2038,7 @@ async def _health_route(request: Any) -> Any:
 
 
 class _BearerAuthMiddleware:
-    """Optional Bearer token guard for remote Streamable HTTP MCP deployments."""
+    """Bearer token guard for both ways over the network: Streamable HTTP and SSE."""
 
     def __init__(self, app: Any, token: str, exempt_paths: tuple[str, ...] = ("/health",)) -> None:
         self.app = app
@@ -1997,10 +2082,31 @@ def build_http_app(
         stateless_http=stateless_http,
         host=host,
     )
-    tok = (bearer_token if bearer_token is not None else os.getenv("BIOTOPO_MCP_TOKEN", "")).strip()
-    if tok:
-        return _BearerAuthMiddleware(app, token=tok)
-    return app
+    return _guarded(app, bearer_token)
+
+
+def build_sse_app(*, host: str = "127.0.0.1", bearer_token: Optional[str] = None) -> Any:
+    """The older SSE way (/sse, /messages/) with the same guard as Streamable HTTP."""
+    return _guarded(mcp.sse_app(host=host), bearer_token)
+
+
+def _token(given: Optional[str] = None) -> str:
+    return (given if given is not None else os.getenv("BIOTOPO_MCP_TOKEN", "")).strip()
+
+
+def _guarded(app: Any, bearer_token: Optional[str] = None) -> Any:
+    tok = _token(bearer_token)
+    return _BearerAuthMiddleware(app, token=tok) if tok else app
+
+
+def _only_this_computer(host: str) -> bool:
+    name = host.strip().strip("[]").lower()
+    if name == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(name).is_loopback
+    except ValueError:                                                 # "" and "0.0.0.0" listen everywhere, a name may point anywhere
+        return False
 
 
 def main(argv: Optional[List[str]] = None) -> None:
@@ -2019,17 +2125,23 @@ def main(argv: Optional[List[str]] = None) -> None:
     global _REMOTE
     _REMOTE = args.transport != "stdio"
 
-    if args.transport == "streamable-http":
+    if _REMOTE:
+        if not _only_this_computer(args.host) and not _token():
+            raise SystemExit(
+                f"Serwer MCP nie wystartował: adres {args.host!r} jest widoczny w sieci, a hasła nie ma. Ustaw BIOTOPO_MCP_TOKEN albo użyj --host 127.0.0.1.\n"
+                f"The MCP server did not start: the address {args.host!r} can be reached from the network and there is no password. Set BIOTOPO_MCP_TOKEN or use --host 127.0.0.1."
+            )
         import uvicorn
 
-        asgi_app = build_http_app(
-            streamable_http_path=args.path,
-            stateless_http=args.stateless,
-            host=args.host,
-        )
+        if args.transport == "sse":
+            asgi_app = build_sse_app(host=args.host)
+        else:
+            asgi_app = build_http_app(
+                streamable_http_path=args.path,
+                stateless_http=args.stateless,
+                host=args.host,
+            )
         uvicorn.run(asgi_app, host=args.host, port=args.port, log_level="info")
-    elif args.transport == "sse":
-        mcp.run(transport="sse", host=args.host, port=args.port)
     else:
         mcp.run(transport="stdio")
 

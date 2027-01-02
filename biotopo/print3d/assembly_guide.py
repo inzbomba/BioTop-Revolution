@@ -46,7 +46,7 @@ T = {
     "grey": ("Kolor ma część, którą dokładasz w danym kroku. Szare już stoją.", "The part you add in a step is in colour. The grey ones are already in place."),
     "checked": ("Program policzył, że części nie nachodzą na siebie i że droga każdego kroku jest wolna.", "The program has calculated that the parts do not overlap and that the way in is free in every step."),
     "unproven": ("Tego zestawu nikt jeszcze nie wydrukował. Wytrzymałości łączeń nie liczono: zanim obciążysz całość, sprawdź ją ostrożnie.", "Nobody has printed this set yet. The strength of the joints was not calculated: test the whole with care before you load it."),
-    "petals": ("Płatki (pąk, liana, kielich, korona) najłatwiej wychodzą, gdy gałąź stoi na stole. Na leżącej wiszą w powietrzu i potrzebują drobnych podpór; oczyść je przed składaniem.",
+    "petals": ("Płatki (pąk, liana, kielichy, korona) najłatwiej wychodzą, gdy gałąź stoi na stole. Na leżącej wiszą w powietrzu i potrzebują drobnych podpór; oczyść je przed składaniem.",
                "Petals (bud, liana, calyx, crown) print best when the branch stands on the bed. On a branch lying down they hang in the air and need small supports; clean them before assembly."),
     "gap_from": ("Luz 0,10 mm pochodzi z jednej próby: PLA, szwy ok. 10 mm. Na innej drukarce, z innego materiału albo przy dużo większych szwach najpierw wydrukuj małą próbę.",
                  "The 0.10 mm gap comes from one test print: PLA, seams of about 10 mm. With another printer, another material or much larger seams, print a small sample first."),
@@ -55,6 +55,8 @@ T = {
     "brim": ("Przed składaniem usuń resztki obrzeża (brim) z krawędzi szwów.", "Before assembly remove what is left of the brim from the edges of the seams."),
     "gluing": ("Sklej każde łączenie na całej powierzchni styku. Kształt ustawia części i ułatwia składanie, a wiąże je klej. Na sucho składaj do przymiarki albo gdy rzecz jest lekka.",
                "Glue every joint over its whole face. The shape lines the parts up and makes assembly easier, the glue binds them. Dry assembly is for a trial fit or for light things."),
+    "click": ("Kielich i gładki kielich: ustaw kropki jedna nad drugą i wciskaj prosto do drugiego kliknięcia. Po pierwszym można jeszcze rozłączyć, po drugim trzyma na stałe, więc najpierw przymierz. Część siada do ok. 2 mm głębiej niż na obrazku. Drukuj z plików plates/*.3mf: łączenie stoi tam pionowo, a podpory slicera ustaw „tylko ze stołu”, żeby nie weszły między płatki. Gdy mimo to musisz rozebrać, odginaj na boki, nie szarp: może pęknąć. Przy dużej sile daj w środek kroplę kleju. Nie stawaj na tak złączonej gałęzi: ściskana mocno wzdłuż osi może pęknąć przy łączeniu.",
+              "Calyx and smooth calyx: bring the dots into one line and push straight until the second click. After the first one it can still be taken apart, after the second one it holds for good, so try the fit first. The part goes in up to about 2 mm deeper than in the picture. Print from the plates/*.3mf files: the joint stands upright there; set the supports of the slicer to “on build plate only”, so that none get between the petals. If you must take it apart all the same, bend it to the sides, do not jerk: it may break. For a large force put a drop of glue inside. Do not stand on a branch joined like this: pressed hard along its length it may crack at the joint."),
     "hidden": ("Szwy schowane: płatki są w środku, na zewnątrz widać jedną falistą linię. Pąk i lianę kręć w prawo, aż ta linia się zejdzie. Zaczepiają słabiej niż widoczne.",
                "Hidden seams: the petals are inside and one wavy line shows outside. Turn a bud or a liana to the right until that line closes. They hook less than visible ones."),
     "stl_flat": ("Pliki plates/*.3mf mają części ułożone na stołach. Pliki STL leżą na płaskiej stronie cięcia.", "The plates/*.3mf files have the parts laid out on the plates. The STL files lie on the flat side of the cut."),
@@ -144,11 +146,13 @@ def guide_html(lang: str, project: str, rows: Sequence[Dict[str, Any]], layout: 
     head = t("how" if n == 1 else "title")
     before = [t("stl_bone" if middle else "stl_flat" if stl_flat else "stl"), *([t("brim")] if n > 1 else []), *([t("dry"), t("checked"), t("unproven")] if plan["ready"] else [t("unproven")] if n > 1 else [])]
     styles = {str(s.get("style")) for s in seams}
-    if styles & {"grown_bud", "grown_liana", "grown_calyx"}:
+    if styles & {"grown_bud", "grown_liana", "grown_calyx", "grown_smooth"}:
         before.insert(1, t("petals"))
     if any(s.get("look") == "hidden" for s in seams):
         before.insert(-1, t("hidden"))
-    if any(s.get("glue") for s in seams):
+    if any(s.get("glue") == "drop" for s in seams):
+        before.insert(-1, t("click"))
+    if any(s.get("glue") == "full" for s in seams):
         before.insert(-1, t("gluing"))
     if styles & {"grown_bud", "grown_liana"}:
         before.insert(-1, t("hold"))

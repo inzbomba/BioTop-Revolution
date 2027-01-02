@@ -2332,6 +2332,7 @@ def _one_check(
     buckling_level: Optional[str] = None,
     step_limit_s: Optional[float] = None,
     wanted_h_mm: Optional[float] = None,
+    as_listed: bool = False,
 ) -> Dict[str, Any]:
     """Analyse the finished body `mesh` (trimesh.Trimesh or path) with BCs from `spec` zones.
 
@@ -2367,6 +2368,7 @@ def _one_check(
     Deflections and stresses are ready first and go to `cancel.partial_scope`; cancelling later keeps them.
 
     v1.6: `view_points` (N, 3) adds `view` with fields for the 3D view (`_view_fields`); numbers do not change.
+    `as_listed`: before anything is solved, stop with {"as_listed": (project, PL, EN)} when a force of the list is in its place and only too small (`force_amounts.as_listed`).
     `wanted_h_mm`: the grid that was given up, because the memory was short (`run_final_check`) or to save time (`check_of_a_round`); close places have to hold on that one.
     """
     import trimesh
@@ -2380,7 +2382,7 @@ def _one_check(
         if body is not None and len(body.faces):
             return thin_skin.check(spec, body, dict(h_mm=h_mm, temperature_uniform_k=temperature_uniform_k, load_cases=load_cases, modal=modal, real_scale=real_scale, self_weight=self_weight, e_mode=e_mode, climate_loads=climate_loads,
                                                     coating=coating, orthotropic_print_axis=orthotropic_print_axis, fatigue_cycles=fatigue_cycles, buckling_target_factor=buckling_target_factor,
-                                                    precast_joints=precast_joints, view_points=view_points))
+                                                    precast_joints=precast_joints, view_points=view_points, as_listed=as_listed))
     t0 = time.perf_counter()
     raw_engine = engine if engine is not None else getattr(spec, "engine", "classic")
     engine_requested = str(raw_engine or "classic").strip().lower()
@@ -3066,6 +3068,8 @@ def _one_check(
         out["forces_computed"] = {i: {"value": float(f"{r['value']:.6g}"), **({"only": r["only"]} if "only" in r else {}), **({"one_way": True} if r["one_way"] else {})} for i, r in amounts_.items() if r["value"] is not None}
     if small_:
         out["forces_too_small"] = small_
+        if as_listed and load_cases is None and load_spec is spec and spec.external_body is None and (larger_ := force_amounts.as_listed(load_spec, seen_, small_)) is not None:
+            return {"as_listed": larger_}
     if left_:
         out["loads_left_out"] = left_
     if listed_:

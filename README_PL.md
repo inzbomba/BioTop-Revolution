@@ -4,7 +4,7 @@
 
 > 🌐 **Język / Language:** 🇬🇧 **[English (`README.md`)](README.md)** · 🇵🇱 Polski (poniżej)
 >
-> **`v1.8.0`** | **`Python 3.10+`** | **`FFT RVE + Hex8 MES · Tsai-Wu · Wyboczenie · BioTop-Bench`** | **`wgpu/Numba · 37-Tool MCP 2.0 + 3D App`** | **Dual-License: [`PolyForm NC 1.0.0 / Commercial`](LICENSE)**
+> **`v1.8.1`** | **`Python 3.10+`** | **`FFT RVE + Hex8 MES · Tsai-Wu · Wyboczenie · BioTop-Bench`** | **`wgpu/Numba · 39-Tool MCP 2.0 + 3D App`** | **Dual-License: [`PolyForm NC 1.0.0 / Commercial`](LICENSE)**
 >
 > 🌐 **[QuantumIdea.pl](https://quantumidea.pl)** · **[QuantumIdea.tech](https://quantumidea.tech)** · ✨ **[Dusza Projektu](docs/DUSZA_PROJEKTU.md)** · 📋 **[Changelog](CHANGELOG.md)** · 🤝 **[Contributing](CONTRIBUTING.md)** · 🔒 **[Security](SECURITY.md)**
 
@@ -27,13 +27,13 @@
 | :---: | :---: |
 | ![Hala w Atlasie](docs/showcase/08_atlas_hall.jpg) | ![Studio w Atlasie](docs/showcase/09_atlas_studio.jpg) |
 
-> Wynik kontroli to obliczenie sklejonej bryły z jednego materiału, a nie projekt budowlany. Duże budynki wychodzą dziś cięższe, niż trzeba: siatka nie pokazuje jeszcze cienkiego poszycia.
+> Wynik kontroli to obliczenie sklejonej bryły z jednego materiału, a nie projekt budowlany.
 
 ---
 
 ## ⬇️ Pobierz i zainstaluj (najnowsza wersja)
 
-👉 **[Pobierz najnowszą wersję (`v1.8.0`)](https://github.com/inzbomba/BioTop-Revolution/releases/latest)**
+👉 **[Pobierz najnowszą wersję (`v1.8.1`)](https://github.com/inzbomba/BioTop-Revolution/releases/latest)**
 
 Wolisz dawny program? **BioTop Classic 1.5.x** zostaje do pobrania: [wydanie v1.5.1](https://github.com/inzbomba/BioTop-Revolution/releases/tag/v1.5.1), gałąź [`classic-1.5`](https://github.com/inzbomba/BioTop-Revolution/tree/classic-1.5). Jego kontrola wytrzymałości jest mniej ostra niż w 1.8.
 
@@ -41,9 +41,9 @@ Wolisz dawny program? **BioTop Classic 1.5.x** zostaje do pobrania: [wydanie v1.
 
 | System | Co pobrać (z Releases) | Jak zainstalować (1 krok) | Codzienne uruchamianie |
 | :--- | :--- | :--- | :--- |
-| **Windows** | `BioTopStudio-Setup-1.8.0.exe` *(zalecany instalator 1-klik)* | Kliknij dwukrotnie `.exe` i przejdź kreator (automatycznie zainstaluje Python 3.12 + `.venv` + skrót na Pulpicie). *Z ZIP/źródeł:* uruchom `install_windows.bat` (GUI) lub `install_windows_cli.bat` (terminal). | Skrót **BioTop Studio** na Pulpicie / w Menu Start lub `start_windows.bat` |
-| **macOS** | `BioTopStudio-1.8.0-macos.dmg` | Otwórz `.dmg`, przeciągnij **BioTop Studio.app** do **Applications** i uruchom. *Ze źródeł:* `./install_mac_linux.sh`. | **BioTop Studio.app** lub `./start_mac_linux.sh` |
-| **Linux** | `biotop-studio_1.8.0_all.deb` *(Ubuntu/Debian)* lub `BioTopStudio-1.8.0-linux.tar.gz` | `.deb`: `sudo apt install ./biotop-studio_*.deb` · `.tar.gz`: rozpakuj i uruchom `./install_mac_linux.sh`. | Menu aplikacji **BioTop Studio** lub `./start_mac_linux.sh` |
+| **Windows** | `BioTopStudio-Setup-1.8.1.exe` *(zalecany instalator 1-klik)* | Kliknij dwukrotnie `.exe` i przejdź kreator (automatycznie zainstaluje Python 3.12 + `.venv` + skrót na Pulpicie). *Z ZIP/źródeł:* uruchom `install_windows.bat` (GUI) lub `install_windows_cli.bat` (terminal). | Skrót **BioTop Studio** na Pulpicie / w Menu Start lub `start_windows.bat` |
+| **macOS** | `BioTopStudio-1.8.1-macos.dmg` | Otwórz `.dmg`, przeciągnij **BioTop Studio.app** do **Applications** i uruchom. *Ze źródeł:* `./install_mac_linux.sh`. | **BioTop Studio.app** lub `./start_mac_linux.sh` |
+| **Linux** | `biotop-studio_1.8.1_all.deb` *(Ubuntu/Debian)* lub `BioTopStudio-1.8.1-linux.tar.gz` | `.deb`: `sudo apt install ./biotop-studio_*.deb` · `.tar.gz`: rozpakuj i uruchom `./install_mac_linux.sh`. | Menu aplikacji **BioTop Studio** lub `./start_mac_linux.sh` |
 
 ---
 
@@ -60,17 +60,17 @@ Wolisz dawny program? **BioTop Classic 1.5.x** zostaje do pobrania: [wydanie v1.
 
 ## Dlaczego BIOTOP? (Unikalne przewagi wobec Text-to-3D i klasycznego CAD)
 
-| Wymiar | Generatory Text-to-3D AI (np. Meshy / Tripo) | Klasyczny CAD / CAE | **BIOTOP — BioTop Studio (`v1.8.0`)** |
+| Wymiar | Generatory Text-to-3D AI (np. Meshy / Tripo) | Klasyczny CAD / CAE | **BIOTOP — BioTop Studio (`v1.8.1`)** |
 | :--- | :--- | :--- | :--- |
 | **Fundament geometrii** | Wyłącznie estetyczna, pusta skorupa bez fizyki | Ręczne rysowanie prymitywów lub drogie moduły *lattice* | **Synteza z pierwszych zasad fizyki:** dwuskalowy **FFT RVE + Hex8 MES** + wtórny **`final_check` 1:1** (wiatr, śnieg, termika, modalne Hz, powłoka+rdzeń) |
 | **Interfejsy i wodoszczelność** | Często otwarte/wadliwe siatki bez tolerancji | Precyzyjny B-Rep, ale trudna organika | **Hybryda SDF + `manifold3d` B-Rep:** organiczne struktury + deterministyczne otwory śrubowe, gniazda i płaska baza (`is_watertight`) |
 | **Wytwarzanie poza zwykłym drukiem** | Brak audytu DfAM i podziału funkcjonalnego | Wymaga osobnych narzędzi i pluginów | **`Splitter 2.0`** (części zazębiają się jak kości: każda gałąź cięta i łączona osobno, łączenie dobrane do miejsca, cięcie prowadzone naprężeniami, składanie sprawdzane komputerowo na kolizje), **`modular_mold`** (formy bez podcięć), **`Coated-Skeleton Fab`** (galwanizacja, błony kapilarne, natrysk) i **FGM `.3mf`** |
 | **Pętla z rzeczywistością** | Brak kalibracji pod realny materiał/drukarkę | Ręczne tabele tolerancji | **Zamknięty `Reality Bridge`:** kupon `65×28×8 mm` → 5 współczynników kalibracji (skurcz, luzy, offset ścianek, nośność, zwisy) |
-| **Prywatność i Agenci AI** | Chmura / brak weryfikacji fizycznej | Zamknięte licencje enterprise | **100% offline** (instalatory 1-klik + `wgpu`/Numba, sandbox VPS `BIOTOP_PUBLIC_DEMO=1` — wspólne projekty gości), **25-narzędziowy MCP 2.0 + 3D WebGL App** oraz **`BioTop-Bench` (25 zadań)** |
+| **Prywatność i Agenci AI** | Chmura / brak weryfikacji fizycznej | Zamknięte licencje enterprise | **100% offline** (instalatory 1-klik + `wgpu`/Numba, sandbox VPS `BIOTOP_PUBLIC_DEMO=1` — wspólne projekty gości), **39-narzędziowy MCP 2.0 + 3D WebGL App** oraz **`BioTop-Bench` (25 zadań)** |
 
 ---
 
-## Filary Przełomowe (*Stwarzarka Organiczna* — `v1.8.0`)
+## Filary Przełomowe (*Stwarzarka Organiczna* — `v1.8.1`)
 
 1. **Tryb Koncepcyjny Zero-Bias, 9 Rdzeni Wewnętrznych (`internal_core_mode`) & Dwuskalowa Fizyka (FFT RVE + `final_check` 1:1):**
    - Ścisłe rozdzielenie czystej optymalizacji fizycznej (`conceptual` — bez ograniczeń stołu drukarki czy dyszy) od twardego audytu DfAM (`print_3d`), z wyborem **9 architektur struktury wewnętrznej** (rdzeń kostny/Wolff, TPMS, spinodoid/Voronoi, kość ptasia z przegrodami, pusta powłoka/rura, kratownica mikro, gradient FGM, sieć Murraya, lity monolit), metryką **Core Efficiency (Bone Index)**, alertem **Technology Gap**, homogenizacją **FFT RVE** (tensor $6\times6$ `C_eff`), asymetrią rozciąganie/ściskanie oraz pełnoskalową weryfikacją **dwumateriałowego MES Hex8 (`final_check`)** (obciążenia klimatyczne, termika, analiza modalna Hz, **ortotropowy FDM Tsai-Wu**, **wyboczenie liniowe $K_G$**, **zmęczenie Goodmana**, powłoka+rdzeń).
@@ -83,8 +83,8 @@ Wolisz dawny program? **BioTop Classic 1.5.x** zostaje do pobrania: [wydanie v1.
    - **Formwork & `modular_mold`:** drukowane szalunki tracone, zrywalne, jednoczęściowe formy otwarte (`open_top`), formy 2-częściowe ZIP oraz **wielosektorowe formy samoklinujące bez podcięć (`modular_mold`)** z kalkulatorem dla **14 materiałów zalewowych** i **9 zbrojeń**.
    - **`Coated-Skeleton Fab`:** audyt i kompozytowy MES szkieletów pod **galwanizację Cu/Ni/Cr** (ekranowanie Faradaya), **kąpiel kapilarną** (*efekt skrzydła ważki* `dip_membrane_bridge`) oraz **natrysk (`spray_skin`)**.
    - **Eksport FGM `.3mf` i zamknięty `Reality Bridge`:** wielomateriałowe pakiety `.3mf` z modyfikatorami wypełnienia dla Bambu Studio / OrcaSlicer / PrusaSlicer oraz domknięta pętla 5 współczynników kalibracji z kuponu `65×28×8 mm`.
-5. **Architektura, Studio 3D, `BioTop-Bench` & 25-Narzędziowy MCP 2.0:**
-   - Kreatory statyki architektonicznej (`arch_statics`, `shell_formfinding`, `tree_statics`), idealnie płaskie dachy `plate` (`flat_top`), mapa naprężeń płyty ze świetlikami (`plate_stress_map`), tryb makiety (`scale_model_mode`), edycja stref **`Click-on-Mesh` 3D**, panel **Pause & Steer AI Deck**, **sandbox VPS (`BIOTOP_PUBLIC_DEMO=1` — uwaga: goście współdzielą projekty i pliki)**, **siatka pomiarowa dla Vision Critica**, **`BioTop-Bench` (benchmark 25 zadań fizyki 3D dla agentów AI)**, strumień **SSE (`/api/events`)** z anulowaniem obliczeń (`cancel_event`), przenośna akceleracja **`wgpu` + `numba` + Narrow-Band SDF** (niepodpięty prototyp R&D `Sparse Block SDF` / `Matrix-Free Hex8`) i **25-narzędziowy serwer MCP 2.0** (Streamable HTTP `/mcp`, Resources, Prompts i wbudowany **WebGL 3D Viewer MCP App**).
+5. **Architektura, Studio 3D, `BioTop-Bench` & 39-Narzędziowy MCP 2.0:**
+   - Kreatory statyki architektonicznej (`arch_statics`, `shell_formfinding`, `tree_statics`), idealnie płaskie dachy `plate` (`flat_top`), mapa naprężeń płyty ze świetlikami (`plate_stress_map`), tryb makiety (`scale_model_mode`), edycja stref **`Click-on-Mesh` 3D**, panel **Pause & Steer AI Deck**, **sandbox VPS (`BIOTOP_PUBLIC_DEMO=1` — uwaga: goście współdzielą projekty i pliki)**, **siatka pomiarowa dla Vision Critica**, **`BioTop-Bench` (benchmark 25 zadań fizyki 3D dla agentów AI)**, strumień **SSE (`/api/events`)** z anulowaniem obliczeń (`cancel_event`), przenośna akceleracja **`wgpu` + `numba` + Narrow-Band SDF** (niepodpięty prototyp R&D `Sparse Block SDF` / `Matrix-Free Hex8`) i **39-narzędziowy serwer MCP 2.0** (Streamable HTTP `/mcp`, Resources, Prompts i wbudowany **WebGL 3D Viewer MCP App**).
 
 ---
 
@@ -224,7 +224,7 @@ curl -fsS -X POST http://127.0.0.1:8080/api/pipeline/run \
 - [`biotopo/web/static/help.html`](biotopo/web/static/help.html) — wbudowana przeglądarka dokumentacji offline (`/help`)
 - [`biotopo/client.py`](biotopo/client.py) — lekki Python SDK (`BiotopoClient`)
 - [`biotopo/cli.py`](biotopo/cli.py) i [`biotop_cli.sh`](biotop_cli.sh) — zdalny interfejs CLI
-- [`biotopo/mcp_server.py`](biotopo/mcp_server.py) — serwer MCP (`biotopo-studio`, **20 narzędzi** w tym `biotopo_final_check` i `biotopo_coating_audit`) dla agentów AI
+- [`biotopo/mcp_server.py`](biotopo/mcp_server.py) — serwer MCP (`biotopo-studio`, **39 narzędzi** w tym `biotopo_final_check` i `biotopo_coating_audit`) dla agentów AI
 - [`biotopo/models.py`](biotopo/models.py) — modele Pydantic `BionicSpec`, `FormworkSettings` i 11 wbudowanych presetów (w tym szalunki i formy odlewnicze)
 - [`biotopo/materials.py`](biotopo/materials.py) — baza materiałów konstrukcyjnych/druku (w tym `concrete`, `reinforced_concrete`, **`gypsum`**) i presetów grawitacji
 - [`biotopo/formwork_materials.py`](biotopo/formwork_materials.py) — baza 14 materiałów zalewowych (pianki PU, żywice 2K, betony/UHPC, gips, silikon), 9 zbrojeń włóknistych/prętowych oraz kalkulator kompozytu, ciśnienia zalewu, reologii wlewu i egzotermii

@@ -5,7 +5,7 @@ import { hasBody, showBody } from './program.js';
 import { showParts } from './parts.js';
 
 const DONE = 'biotop_view_done', NAMED = { iso: [0.72, -0.92, 0.65], front: [0, -1, 0], side: [1, 0, 0], top: [0, -0.002, 1] };
-let scene, last = '';
+let scene, last = '', again = 0;
 export const useAgentView = (s) => { scene = s; };
 /** From the body towards the viewer (mm, z up) to the two angles of the scene. */
 const angles = ([x, y, z]) => [Math.atan2(x, -y), Math.asin(z / Math.hypot(x, y, z))];
@@ -31,7 +31,9 @@ export async function firstLook() {
 /** Called whenever the state of the program is fresh. Every request is answered once in a window. */
 export async function answerView() {
   const v = st.program?.view_request, mark = v ? JSON.stringify(v) : '';
-  if (!v || mark === last || st.busy || !hasBody()) return;
+  if (!v || mark === last || !hasBody()) return;
+  clearTimeout(again);
+  if (st.busy) { again = setTimeout(answerView, 400); return; }     // the window is still watching the work before: ask again, nothing else will
   try { if (sessionStorage.getItem(DONE) === mark) return; } catch { /* a private window */ }
   const here = ['body', 'lab'].includes(st.view);
   if (!here && !v.capture) return;                                 // nobody looks at the body now: it can wait

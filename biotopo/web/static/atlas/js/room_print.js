@@ -23,7 +23,7 @@ export function splitRequest(substitute = false) {
   if (v('seam_clearance_mm') !== null) out.seam_clearance_mm = v('seam_clearance_mm');
   if (!whole) { out.split_mode = mode; out.allow_substitute = substitute; if (v('swell_seams')) out.swell_seams = true; if (v('seam_look') === 'hidden') out.seam_look = 'hidden'; }
   if (mode === 'mix') out.mix_styles = v('mix_styles');
-  if (['auto', 'manual'].includes(mode) && v('cut_places').length) out.cut_places = v('cut_places');
+  if (['auto', 'manual'].includes(mode) && v('cut_places').length) out.cut_places = v('cut_places').map(({ point_mm, normal, cut, joint, clearance_mm, look, slide_direction }) => JSON.parse(JSON.stringify({ point_mm, normal, cut, joint, clearance_mm, look, slide_direction })));
   if (v('bone_core')) out.bone_core = v('bone_core');
   if (v('split_trigger') === 'intentional_modular') out.target_modules = v('target_modules');
   if (whole && ONE_PIECE_STYLES.includes(out.split_style)) out.joinery_target = v('joinery_target');
@@ -37,8 +37,8 @@ export async function divide(substitute = false) {
   const lab = openLab();
   if (v('split_mode') === 'mix' && v('mix_styles').length < 2) { lab.refused = { text: L('Zaznacz co najmniej dwa łączenia.', 'Mark at least two joints.') }; set({}); return; }
   lab.refused = null;
-  const sent = { ...lab.split }, printer = st.printer;
-  const r = await split(splitRequest(substitute), (e) => { lab.refused = { text: e.message, substitute: Boolean(e.detail?.suggest?.or?.allow_substitute) && !substitute }; });
+  const sent = { ...lab.split }, printer = st.printer, known = pointable() && v('cut_places').some((p) => p.glued);      // a place shown as „for glue” has been accepted with the layout
+  const r = await split(splitRequest(substitute || known), (e) => { lab.refused = { text: e.message, substitute: Boolean(e.detail?.suggest?.or?.allow_substitute) && !substitute }; });
   if (!r) { set({}); return; }
   Object.assign(lab, { split: unsent(lab.split, sent), room: 'print' });
   Object.assign(st, { printer: st.printer === printer ? null : st.printer, how: 'apart', at: 0 });
@@ -50,7 +50,8 @@ export async function divide(substitute = false) {
 const JOINTS = {
   grown_bud: ['Pąk', 'Bud', 'Skręcone płatki. Wkręcasz do oporu, trzyma też przy ciągnięciu. Gałąź od 10 mm.', 'Twisted petals. You turn them until they stop; they also hold when pulled. A branch from 10 mm.'],
   grown_liana: ['Liana', 'Liana', 'Dwa długie pędy owinięte wokół siebie. Wkręcasz do oporu. Gałąź od 10 mm.', 'Two long shoots wound round each other. You turn them until they stop. A branch from 10 mm.'],
-  grown_calyx: ['Kielich', 'Calyx', 'Wchodzi prosto i nie da się obrócić. Trzyma klej. Gałąź od 5,5 mm.', 'Goes straight in and cannot turn. Glue holds it. A branch from 5.5 mm.'],
+  grown_calyx: ['Kielich', 'Calyx', 'Wciskaj do drugiego kliknięcia. Po pierwszym można jeszcze rozłączyć, po drugim trzyma na stałe. Klika na gałęziach, nogach i grubszych belkach. Cienkie blaty i płyty wychodzą zwykle na klej, a program mówi dlaczego.', 'Push until the second click. After the first one it can still be taken apart, after the second one it holds for good. It clicks on branches, legs and thicker beams. Thin boards and plates usually end up glued, and the program says why.'],
+  grown_smooth: ['Gładki kielich', 'Smooth calyx', 'Wciskaj do drugiego kliknięcia. Po pierwszym można jeszcze rozłączyć, po drugim trzyma na stałe. Skóra bez progu. Gałęzie, nogi i belki od 13 mm, okrągłe od 18 mm.', 'Push until the second click. After the first one it can still be taken apart, after the second one it holds for good. No step on the skin. Branches, legs and beams from 13 mm, round ones from 18 mm.'],
   grown_suture: ['Szew pancerza', 'Shell suture', 'Wsuwasz z boku, aż zaczepi. Dobry do płyt od 6 mm.', 'You slide it in from the side until it hooks. Good for plates from 6 mm.'],
   bio_wave_2d: ['Fala', 'Wave', 'Jedna fala przez całe cięcie. Ustawia części, trzyma je klej. Pasuje prawie wszędzie.', 'One wave through the whole cut. It lines the parts up, glue holds them. Fits almost anywhere.'],
   flat: ['Płaskie', 'Flat', 'Równe cięcie na klej. Najprostsze do oszlifowania.', 'A plain cut for glue. The easiest to sand.'],
@@ -85,14 +86,59 @@ function result() {
 }
 const refused = () => { const r = openLab().refused; return r ? `<div class="said-back" role="alert"><p class="warn">${esc(r.text)}</p>${r.substitute ? `<button class="second" data-act="lab-divide|1">${L('Daj tam łączenie na klej, które pasuje', 'Put a glued joint that fits there')}</button>` : ''}</div>` : ''; };
 
+// ---------------------------------------------------------------- where the program would cut, before anything is cut
+const pointable = () => ['auto', 'manual'].includes(v('split_mode'));
+/** Asks for the layouts and puts the first one on the body; places set by hand stay. */
+export async function proposeCuts(byHand = false) {
+  const lab = openLab(), style = v('split_mode') === 'manual' && GROWN.concat('grown_smooth').includes(v('split_style')) ? v('split_style') : 'bio_wave_2d';
+  if (!pointable() || lab.proposing || v('split_trigger') !== 'bed_overflow' || (!byHand && v('cut_places').some((p) => !p.why))) return;
+  lab.proposing = true; lab.proposals = null; set({});
+  try {
+    lab.proposals = await post('/api/split/proposals', { split_style: style, ...(st.printer ? { printer_profile: st.printer } : {}) });
+    const first = lab.proposals.layouts.find((q) => q.chosen);
+    if (first) takeLayout(first.key); else if (!byHand) put('split.cut_places', []);
+  } catch (e) { lab.proposals = null; if (byHand) toast(e.message, 8000); }
+  lab.proposing = false; set({});
+}
+const takeLayout = (key) => {
+  const lab = openLab(), q = lab.proposals?.layouts.find((x) => x.key === key);
+  if (!q) return;
+  put('split.cut_places', q.places.map((p) => ({ point_mm: p.point_mm, normal: p.normal, ...(p.cut === undefined ? {} : { cut: p.cut }), joint: 'auto', why: p.why, glued: p.clicks === false })));
+  Object.assign(lab, { layout: key, cutPlace: null });
+};
+function proposed() {
+  const lab = openLab(), got = lab.proposals;
+  if (!pointable()) return '';
+  if (lab.proposing) return note(L('Szukam dobrych miejsc podziału…', 'Looking for good places to divide…'));
+  const ask = `<div class="row"><button class="second" data-act="cut-propose">${icon('cut')}${got ? L('Zaproponuj od nowa', 'Propose again') : L('Pokaż, gdzie podzielić', 'Show where to divide')}</button></div>`;
+  if (!got) return ask;
+  if (got.fits) return note(L('Cała bryła mieści się na stole, nie trzeba jej dzielić.', 'The whole body fits the bed; there is no need to divide it.'));
+  if (!got.layouts.length) return `${note(say(got.why))}${ask}`;
+  return `<div class="layouts" role="group" aria-label="${L('Układy cięć', 'Layouts of cuts')}">${got.layouts.map((q) => `<button data-act="cut-layout|${q.key}" aria-pressed="${lab.layout === q.key}"><img src="${esc(q.picture_url)}" alt="" loading="lazy"><b>${say(q.name)}</b><span>${say(q.why)}</span></button>`).join('')}</div>${ask}`;
+}
+const changedPrinter = changes.printer;
+changes.printer = (x) => { changedPrinter(x); if (openLab().room === 'print') proposeCuts(); };
+
 // ---------------------------------------------------------------- places to cut
 const SLIDES = [[null, 'sama', 'by itself'], [[0, 0, -1], 'z góry', 'from above'], [[0, 0, 1], 'z dołu', 'from below'], [[1, 0, 0], 'od lewej', 'from the left'], [[-1, 0, 0], 'od prawej', 'from the right'], [[0, 1, 0], 'od przodu', 'from the front'], [[0, -1, 0], 'od tyłu', 'from the back']];
-POINTED.cut = ({ at }) => { put('split.cut_places', [...v('cut_places'), { point_mm: at, joint: 'auto' }]); openLab().cutPlace = v('cut_places').length - 1; };
+/** A place of the program lies on a cut with a number: the whole cut moves along, its other places keep their branches. A place of its own simply goes where it was put. */
+POINTED['cut-move'] = ({ at }) => {
+  const list = v('cut_places'), i = openLab().cutPlace, old = list[i];
+  const by = old.cut === undefined ? 0 : old.normal.reduce((s, n, k) => s + n * (at[k] - old.point_mm[k]), 0);
+  put('split.cut_places', list.map((p, j) => {
+    if (old.cut !== undefined) { if (p.cut !== old.cut) return p; const { why, glued, ...rest } = p; return { ...rest, point_mm: p.point_mm.map((x, k) => Math.round((x + by * old.normal[k]) * 10) / 10) }; }
+    if (j !== i) return p;
+    const { why, glued, normal, ...rest } = p; return { ...rest, point_mm: at };
+  }));
+  openLab().layout = null;
+};
+POINTED.cut = ({ at }) => { openLab().layout = null; put('split.cut_places', [...v('cut_places'), { point_mm: at, joint: 'auto' }]); openLab().cutPlace = v('cut_places').length - 1; };
 const option = (id, text, on) => `<option value="${esc(id)}"${on ? ' selected' : ''}>${text}</option>`;
 function cuts() {
   const list = v('cut_places'), open = openLab().cutPlace;
   if (!['auto', 'manual'].includes(v('split_mode'))) return note(L('Miejsca wskazuje się przy „Samo” i „Ręcznie”.', 'Places are pointed at with “By itself” and “By hand”.'));
-  return `${list.length ? `<ul class="places">${list.map((p, i) => `<li class="${open === i ? 'open' : ''}"><button data-act="cut-open|${i}" aria-expanded="${open === i}"><i>${i + 1}</i><b>${L('Cięcie', 'Cut')} ${i + 1}</b><span>${jointWord(p.joint)}</span></button>${open !== i ? '' : `<div class="place-edit">
+  return `${list.length ? `<ul class="places">${list.map((p, i) => `<li class="${open === i ? 'open' : ''}"><button data-act="cut-open|${i}" aria-expanded="${open === i}"><i>${i + 1}</i><b>${L('Cięcie', 'Cut')} ${i + 1}</b><span>${jointWord(p.joint)}</span></button>${open !== i ? '' : `<div class="place-edit">${p.why ? `<p class="quiet">${say(p.why)}</p>` : ''}
+    <div class="row">${pointButton('cut-move', L('Przesuń: wskaż nowe miejsce', 'Move: point at a new place'), 'cut')}</div>
     <label><span>${L('Łączenie', 'Joint')}</span><select data-in="cut|${i}|joint" data-key="cut-${i}-joint">${option('auto', jointWord('auto'), p.joint === 'auto')}${Object.keys(JOINTS).map((id) => option(id, jointWord(id), p.joint === id)).join('')}</select></label>
     <label><span>${L('Luz', 'Gap')}</span><input type="number" inputmode="decimal" min="0.05" max="0.6" step="0.01" value="${p.clearance_mm ?? ''}" placeholder="${L('jak reszta', 'like the rest')}" data-in="cut|${i}|clearance_mm" data-key="cut-${i}-gap"><i>mm</i></label>
     <label><span>${L('Szew', 'Seam')}</span><select data-in="cut|${i}|look" data-key="cut-${i}-look">${[['', L('jak reszta', 'like the rest')], ['visible', L('widoczny', 'visible')], ['hidden', L('schowany', 'hidden')]].map(([id, t]) => option(id, t, (p.look || '') === id)).join('')}</select></label>
@@ -151,12 +197,14 @@ const HOW = [['auto', 'p-plant_venation', 'Samo', 'By itself', 'Program dobiera 
   ['whole', 'section', 'Na wprost', 'Straight', 'Proste cięcia przez całą bryłę. Dobre na belki, łuki i szalunki.', 'Straight cuts through the whole body. Good for beams, arches and formwork.']];
 const core = () => v('bone_core');
 export const printRoom = () => `${result()}
-  ${group('bed', L('Drukarka i podział', 'Printer and division'), `${printerSelect()}${choice('split.split_mode', HOW)}${joints()}<button class="main" data-act="lab-divide|">${icon('cut')}${divided() ? L('Podziel od nowa', 'Divide again') : L('Podziel na części', 'Divide into parts')}</button>${refused()}`)}
+  ${group('bed', L('Drukarka i podział', 'Printer and division'), `${printerSelect()}${choice('split.split_mode', HOW)}${joints()}`)}
+  ${pointable() && v('split_trigger') === 'bed_overflow' ? group('place', L('Gdzie podzielić', 'Where to divide'), `${proposed()}${cuts()}`) : ''}
+  ${group('cut', L('Podział', 'Division'), `<button class="main" data-act="lab-divide|">${icon('cut')}${divided() ? L('Podziel od nowa', 'Divide again') : L('Podziel na części', 'Divide into parts')}</button>${refused()}`)}
   ${group('p-trabecular_bone', L('Środek jak w kości', 'A middle like in a bone'), `${flip('split.bone_core', L('Opróżnij środek części', 'Empty the middle of the parts'), L('Pusto tam, gdzie siły są małe, pełno przy szwach i śrubach. Lżej i mniej materiału. Drukuj ze 100% wypełnienia.', 'Empty where the forces are small, full at seams and screws. Lighter, less material. Print with 100% infill.'))}${core() ? slider('split.bone_core.strength', 'margin', L('Lżej czy mocniej', 'Lighter or stronger'), [0, 100, 5], '%', L('0% to najcieńsza skórka i najwięcej pustego, 100% odwrotnie.', '0% is the thinnest skin and the most empty space, 100% the opposite.'), 100) : ''}`)}
   ${all(() => `${group('wall', L('Szwy', 'Seams'), `${choice('split.seam_look', [['visible', 'view-front', 'Widoczne', 'Visible', 'Płatki łączenia widać na skórze jak szew.', 'The petals of the joint show on the skin like a seam.'], ['hidden', 'fill', 'Schowane', 'Hidden', 'Na zewnątrz jedna spokojna linia, płatki są w środku. Trzyma słabiej, więc sklej.', 'One calm line outside, the petals are inside. It holds less, so glue it.']])}
       ${flip('split.gap_auto', L('Luz dobiera program', 'The program picks the gap'), L('Bierze go z kalibracji drukarki, a bez niej 0,10 mm w płatkach i 0,20 mm w fali.', 'From the calibration of the printer, and without it 0.10 mm in petals and 0.20 mm in a wave.'), v('seam_clearance_mm') === null)}${v('seam_clearance_mm') === null ? '' : slider('split.seam_clearance_mm', 'cell', L('Luz w szwie', 'Gap in the seam'), [0, 0.6, 0.01], 'mm', L('Za ciasno: części nie wejdą. Za luźno: klej ma więcej do wypełnienia.', 'Too tight: the parts do not go in. Too loose: more for the glue to fill.'))}
       ${flip('split.swell_seams', L('Zgrubienie przy szwie', 'Thicker at the seam'), L('Jak nasada kości. Więcej miejsca na łączenie, trochę więcej materiału.', 'Like the end of a bone. More room for the joint, a little more material.'))}${flip('split.stress_guided', L('Szwy z dala od największych sił', 'Seams away from the highest forces'), L('Wyłącz, gdy ważniejszy jest równy podział.', 'Turn it off when an even division matters more.'))}${flip('split.add_dowel_pins', L('Gniazda na kołki 4,2 mm', 'Sockets for 4.2 mm dowels'), L('Tam, gdzie się zmieszczą: łatwiej trafić częścią w część.', 'Where they fit: easier to line the parts up.'))}`)}
-    ${group('place', L('Gdzie ciąć', 'Where to cut'), `${cuts()}${pick('split.split_trigger', L('Kiedy dzielić', 'When to divide'), [['bed_overflow', 'gdy za duża na stół', 'too large for the bed'], ['intentional_modular', 'zawsze, na tyle części', 'always, into so many']])}${v('split_trigger') === 'intentional_modular' ? amount('split.target_modules', L('Ile części', 'How many parts'), '', [2, 15, 1]) : ''}
+    ${group('place', L('Inne cięcia', 'Other cuts'), `${pick('split.split_trigger', L('Kiedy dzielić', 'When to divide'), [['bed_overflow', 'gdy za duża na stół', 'too large for the bed'], ['intentional_modular', 'zawsze, na tyle części', 'always, into so many']])}${v('split_trigger') === 'intentional_modular' ? amount('split.target_modules', L('Ile części', 'How many parts'), '', [2, 15, 1]) : ''}
       ${pick('split.custom_cut_axis', L('Jedno równe cięcie', 'One straight cut'), [[null, 'nie', 'no'], ['x', 'w poprzek długości (X)', 'across the length (X)'], ['y', 'w poprzek głębokości (Y)', 'across the depth (Y)'], ['z', 'poziomo (Z)', 'level (Z)']])}${v('custom_cut_axis') ? amount('split.custom_cut_offset_mm', L('Położenie cięcia', 'Place of the cut'), 'mm', [-5000, 5000, 1], L('Liczone od środka bryły.', 'Counted from the middle of the body.')) : ''}`)}
     ${core() ? group('p-trabecular_bone', L('Środek jak w kości: liczby', 'A middle like in a bone: numbers'), `${note(L('Puste pole: program dobiera sam.', 'An empty field: the program chooses.'))}${amount('split.bone_core.cortical_shell_mm', L('Skórka', 'Skin'), 'mm', [0.8, 20, 0.2], L('Grubsza jest mocniejsza.', 'Thicker is stronger.'), 'auto')}${amount('split.bone_core.trabecular_porosity', L('Pustego najwyżej', 'Empty at most'), '%', [10, 80, 5], L('Tyle powietrza tam, gdzie siły są najmniejsze.', 'So much air where the forces are smallest.'), 'auto', 100)}${amount('split.bone_core.trabecular_scale_mm', L('Wielkość oczek', 'Size of the cells'), 'mm', [2, 60, 0.5], L('Drobne drukują się dłużej.', 'Small ones take longer to print.'), 'auto')}`) : ''}
     ${group('stl', L('Co jest w pliku całej bryły', 'What the file of the whole body holds'), insideSettings())}
@@ -188,7 +236,10 @@ Object.assign(acts, {
   },
   'joint-mix': (id) => { const l = v('mix_styles'); put('split.mix_styles', l.includes(id) ? l.filter((q) => q !== id) : [...l, id]); set({}); },
   'cut-open': (i) => { openLab().cutPlace = openLab().cutPlace === Number(i) ? null : Number(i); set({}); },
-  'cut-drop': (i) => { put('split.cut_places', v('cut_places').filter((_p, j) => j !== Number(i))); openLab().cutPlace = null; set({}); },
+  'cut-drop': (i) => { const list = v('cut_places'), old = list[Number(i)]; put('split.cut_places', list.filter((p, j) => j !== Number(i) && (old.cut === undefined || p.cut !== old.cut))); Object.assign(openLab(), { cutPlace: null, layout: null }); set({}); },
+  'cut-show': () => { acts.lab('print'); proposeCuts(true); },
+  'cut-propose': () => { proposeCuts(true); },
+  'cut-layout': (key) => { takeLayout(key); set({}); },
   'lab-parts': (k) => { Object.assign(st, { layer: k === 'beds' ? 'beds' : 'parts', how: k === 'beds' ? 'apart' : k }); set({}); showParts(); },
   'lab-assemble': () => { acts.lab('0'); acts.layer('parts'); acts.how('steps'); },
   coupons: () => acts.file(`calibration_coupons_stl?profile_id=${encodeURIComponent(chosenPrinter())}`),

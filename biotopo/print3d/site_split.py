@@ -21,12 +21,14 @@ All lengths in mm. Work on a cut happens in a permuted frame (u, v, h) with h al
 
 from __future__ import annotations
 
+import logging
 import math
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import manifold3d as mf
 import numpy as np
 
+from biotopo.engine.cancel import ComputationCancelled, OutOfTime, report_progress
 from biotopo.print3d import bed_edges, branch_cuts
 from biotopo.print3d import interlocking as il
 from biotopo.print3d import seam_places as sp
@@ -40,6 +42,7 @@ JOINTS: Dict[str, Dict[str, Any]] = {
     "grown_bud": {"pl": "pąk", "en": "twisted bud", "holds": True, "family": "grown"},
     "grown_liana": {"pl": "liana", "en": "liana", "holds": True, "family": "grown"},
     "grown_calyx": {"pl": "kielich", "en": "calyx", "holds": False, "family": "grown"},
+    "grown_smooth": {"pl": "gładki kielich", "en": "smooth calyx", "holds": False, "family": "grown"},
     "grown_suture": {"pl": "szew pancerza", "en": "shell suture", "holds": True, "family": "grown"},
     "flat": {"pl": "płaskie cięcie", "en": "flat cut", "holds": False, "family": "field"},
     "bio_wave_2d": {"pl": "fala bioniczna", "en": "bionic wave", "holds": False, "family": "field"},
@@ -355,10 +358,56 @@ def petals_pl(n: int) -> str:
     return f"{n} płatki" if 2 <= n <= 4 else f"{n} płatków"
 
 
+PRINTED = (18.5, 27.5)                                             # mm: round branches whose pairs, cut by this program, were printed and pushed together (2026-12-31)
+BY_HAND, WITH_WEIGHT = 120.0, 300.0                                # N: what two hands push, what the weight of a person pushes on a table
+
+
+def click_facts(site: Dict[str, Any]) -> Dict[str, Any]:
+    """What the report says about a calyx: does it click, how deep it may still go, how much pressure the wedge may get, how large its faces are and how hard it goes in."""
+    if site.get("click"):
+        spot = site["spot"]
+        style = spot["style"]
+        area = sp.wf.areas_of(spot["seam"])
+        round_ = sp.proven_shape(style, site)
+        push = 5.0 * round(sp.wf.push_n(area["flanks"]) / 5.0)
+        return {"clicks": True, "deeper_mm": round(spot["seam"].most, 1), "press_limit_n": sp.press_limit(style, site), "shape": "round" if round_ else "own",
+                "printed": bool(round_ and PRINTED[0] <= site["inscribed"] <= PRINTED[1]), "glue_cm2": round(area["joint"], 1), "cut_cm2": round(area["cut"], 1), "glue_times": round(area["joint"] / max(area["cut"], 1e-9), 1),
+                "push_n": int(push), "how_to_push": how_to_push(push, site["long"]), **({"soft": spot["soft"]} if spot.get("soft") else {})}
+    return {"clicks": False, "clicks_not_because": site["no_click"], "clicks_if": sp.click_help(site["style"], site)} if site.get("no_click") and site.get("style") in sp.wc.CLICKS else {"clicks": False, "clicks_not_because": site["no_click"]} if site.get("no_click") else {}
+
+
+def why_no_click(wanted: Sequence[str], site: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    """A joint that clicks was asked for and this place got another one: the reason, always."""
+    style = next((q for q in wanted if q in sp.wc.CLICKS), None)
+    if style is None or site.get("click"):
+        return None
+    return (site.get("no_wedge") or {}).get(style) or next((r for q, r in site.get("tried") or () if q == style), None) or site.get("no_click") or sp.click_fits(style, site) or two("w tym miejscu brakuje prostego odcinka na płatki", "there is no straight stretch for the petals here")
+
+
+def row_of(spot: Dict[str, Any], back: np.ndarray) -> np.ndarray:
+    """The long side of the section of a joint, in the world."""
+    return back @ (np.asarray(spot["seam"].sec.along) @ np.asarray(spot["m"])[:2, :3])
+
+
+def how_to_push(push: float, long: float) -> Dict[str, str]:
+    """By hand, with one's weight or with a clamp; a long seam goes in step by step."""
+    if push <= BY_HAND and long <= 80.0:
+        return two("wciśniesz rękami", "two hands are enough")
+    if long > 80.0:
+        n = max(2, int(math.ceil(long / 70.0)))
+        return two(f"użyj ścisku stolarskiego z podkładkami: dociskaj po trochu od jednego końca do drugiego, w {n} miejscach, i wróć na początek, aż siądzie równo",
+                   f"use a carpenter's clamp with pads: press a little at a time from one end to the other, in {n} places, and start again until it sits evenly")
+    if push <= WITH_WEIGHT:
+        return two("oprzyj na stole i dociśnij ciężarem ciała", "stand it on a table and push with your weight")
+    return two("użyj ścisku stolarskiego z podkładkami i dociskaj po osi", "use a carpenter's clamp with pads and press along the axis")
+
+
 def seam_name(style: str, site: Dict[str, Any]) -> Dict[str, str]:
     """Name of the joint in this place: a calyx through the wall of a tube is a crown."""
     if style == "grown_calyx" and site["kind"] == "tube":
         return two("korona", "crown")
+    if style in sp.wc.CLICKS and not site.get("click") and not (site.get("quiet") and style == "grown_calyx"):
+        return two("kielich na klej", "glued calyx")
     return two(JOINTS[style]["pl"], JOINTS[style]["en"])
 
 
@@ -367,7 +416,7 @@ def _grown_reason(style: str, site: Dict[str, Any]) -> Tuple[str, str]:
     n = int(getattr(seam, "n", 0) or 3)
     places = len(site.get("bundle") or [0])
     known = site.get("forces") is not None or site.get("load") in ("tension", "bending")
-    if site.get("quiet"):
+    if site.get("quiet") and style != "grown_smooth":
         name = {"grown_bud": ("pąk schowany, 3 płatki w środku", "a hidden bud, 3 petals inside"), "grown_liana": ("liana schowana, 2 skręcone płatki w środku", "a hidden liana, two twisted petals inside"),
                 "grown_calyx": ("kielich schowany, 3 płatki w środku", "a hidden calyx, 3 petals inside")}[style]
         more = (f"; te części łączą się w {places} miejscach wokół jednej osi, więc wkręcają się razem", f"; these parts meet in {places} places round one axis, so they are turned in together") if places > 1 and style != "grown_calyx" else ("", "")
@@ -380,9 +429,23 @@ def _grown_reason(style: str, site: Dict[str, Any]) -> Tuple[str, str]:
             return (f"{what[0]}; te części łączą się w {places} miejscach wokół jednej osi, więc wkręcają się razem, jak jeden duży pąk. Zaczepia; sklej całą powierzchnię",
                     f"{what[1]}; these parts meet in {places} places round one axis, so they are turned in together like one large bud. It hooks; glue the whole face")
         return f"{what[0]}, {because[0]}; sklej całą powierzchnię", f"{what[1]}, {because[1]}; glue the whole face"
-    if style == "grown_calyx":
+    if style in sp.wc.CLICKS:
         if site["kind"] == "tube":
             return f"korona, {petals_pl(n)} przez całą ściankę; środek zostaje pusty, trzyma klej", f"a crown, {n} petals through the whole wall; the inside stays open, glue holds it"
+        if site.get("click"):
+            most, fact = sp.press_limit(style, site), click_facts(site)
+            pl, en = ("gładki kielich, skóra bez progu" if style == "grown_smooth" else "kielich, działki obejmują gałąź"), ("a smooth calyx, no step on the skin" if style == "grown_smooth" else "a calyx, its sepals hold the branch")
+            if fact["shape"] == "own":
+                pl, en = f"{pl}, {petals_pl(n)} w kształcie tego przekroju", f"{en}, {n} petals drawn for this section"
+            known_pl, known_en = ("Taką gałąź sprawdzono wydrukiem", "A branch like this was tried in print") if fact["printed"] else ("Policzone, jeszcze niewydrukowane: najpierw wydrukuj próbkę samego szwu", "Calculated, not yet printed: print a sample of the seam alone first")
+            under_pl, under_en = (" Tę część ściska ciężar, a klin pod ściskaniem rozpiera gniazdo: daj jej pełne oparcie albo sklej.", " Weight presses this part, and under pressure the wedge drives the socket apart: give it full support or glue it.") if site.get("load") == "compression" else ("", "")
+            return (f"{pl}. Wciskaj do drugiego kliknięcia. Po pierwszym można jeszcze rozłączyć, po drugim trzyma na stałe. {known_pl}. Siła wciskania ok. {fact['push_n']} N (zgrubny szacunek, nikt jej nie mierzył): {fact['how_to_push']['pl']}. "
+                    f"Gdybyś chciał skleić: {pl_mm(fact['glue_cm2'], 1)} cm², {pl_mm(fact['glue_times'], 1)} raza tyle, co przy płaskim cięciu. Nie ściskaj wzdłuż gałęzi siłą ponad ok. {most} N (zgrubny rachunek), bo klin rozeprze gniazdo.{under_pl}".rstrip("."),
+                    f"{en}. Push until the second click. After the first one it can still be taken apart, after the second one it holds for good. {known_en}. It takes about {fact['push_n']} N to push in (a rough estimate, nobody has measured it): {fact['how_to_push']['en']}. "
+                    f"Should you want to glue it: {fact['glue_cm2']:.1f} cm², {fact['glue_times']:.1f} times a plain cut. Do not press along the branch with more than about {most} N (a rough calculation), or the wedge drives the socket apart.{under_en}".rstrip("."))
+        if site.get("no_click"):
+            fix = sp.click_help(style, site)
+            return (f"kielich na klej, {petals_pl(n)}. Kielicha na klik tu nie ma, bo {site['no_click']['pl']}. Żeby klikał: {fix['pl']}", f"a glued calyx with {n} petals. No Calyx that clicks here, because {site['no_click']['en']}. To make it click: {fix['en']}")
         if site.get("load") == "compression" and not pulled_apart(site):
             return f"kielich, {petals_pl(n)}, bo siła dociska tu części; na wyrwanie trzyma klej", f"a calyx with {n} petals, because the force presses the parts here; glue holds it when pulled"
         return f"kielich, {petals_pl(n)} ustawia{'ją' if n < 5 else ''} części i nie daje się obrócić; trzyma klej".replace("ustawiają części i nie daje", "ustawiają części i nie dają"), f"a calyx, {n} petals line the parts up and cannot turn; glue holds it"
@@ -808,11 +871,15 @@ class SiteSplitter:
         self.removed = 0.0                                              # material taken by gaps and locks, exactly
         self.work = 0                                                  # triangles pushed through trial cuts: a limit that does not depend on the speed of the computer
         self.places: List[Dict[str, Any]] = []                         # cuts across branches that the user pointed at
+        self.glue_at: List[np.ndarray] = []                            # joints that caught during assembly in an earlier attempt: no petals there
         self.avoid: List[Tuple[str, float]] = []                       # places that gave a knife edge in an earlier attempt
         self.swell, self.hidden = bool(swell), bool(hidden)
+        self.model: Optional[mf.Manifold] = None                       # the whole body: what was parted off earlier must not get the sepals of a later joint
         self.swollen: List[mf.Manifold] = []                           # what the swellings added, in the world: only when the user asked for them
 
-    def gap(self, style: str) -> float:
+    def gap(self, style: str, site: Optional[Dict[str, Any]] = None) -> float:
+        if site is not None and site.get("click") and style in sp.wc.CLICKS:
+            return sp.wc.SEAT                                             # the wedge closes its own gap
         return default_gap(style) if self.asked is None else self.asked
 
     def look(self, s: Dict[str, Any], style: str, turned: bool = False) -> None:
@@ -821,6 +888,15 @@ class SiteSplitter:
         if turned and why_not is None and s.get("wants_hidden", self.hidden):
             why_not = two("kilka gałęzi wkręca się tu razem ukosem, a schowane płatki przebiłyby skórę", "several branches are turned in together here at a slant, and hidden petals would come out through the skin")
         s["quiet"], s["shows"] = bool(s.get("wants_hidden", self.hidden)) and why_not is None, why_not
+        s["click"], s["no_click"] = False, None
+        if style == "grown_smooth":
+            s["quiet"], s["shows"] = False, None                         # already one line on the skin: there is nothing to hide
+        if style in sp.wc.CLICKS and not s["quiet"] and s["kind"] != "tube":
+            s["no_click"] = s.get("no_wedge", {}).get(style) or sp.click_fits(style, s)
+            s["click"] = s["no_click"] is None
+            if style == "grown_smooth" and not s["click"]:
+                s["quiet"] = sp.hide_fits("grown_calyx", s, self.nozzle) is None and "grown_smooth" not in s.get("no_quiet", {})
+            s["extra_room"] = max(0.0, (self.asked or 0.0) - 0.20)       # a printer known to be tight asks for more room than the 0.20 of the test print
 
     # ---- does it fit
     def fits(self, man: mf.Manifold) -> bool:
@@ -949,11 +1025,14 @@ class SiteSplitter:
         world = np.concatenate([np.min([sc.box(b["man"])[:3] for b in bodies], 0), np.max([sc.box(b["man"])[3:] for b in bodies], 0)])
         window, later = None, []
         if only:
-            mid = len(only) // 2
+            mid = 0 if len(only[0]) > 3 else len(only) // 2              # cuts planned one after another keep their order
             window, later = only[mid], only[:mid] + only[mid + 1:]
         if len(self.parts) + 2 > self.max_parts:
             self._too_many()
+        report_progress(f"Cięcie {len(self.cuts) + 1}: szukam miejsca i dobieram łączenia…", f"Cut {len(self.cuts) + 1}: looking for a place and choosing the joints…")
         tries = self.candidates([b["man"] for b in bodies], world, window)
+        if window is not None and len(window) > 3:
+            tries = [{**q, "planned": window[3]} for q in tries]
         # Drafts first: places, joints and motions on flat halves. Seams that grow from the branches are cut only at the place that wins.
         drafts: List[Dict[str, Any]] = []
         last: Optional[Dict[str, Any]] = None
@@ -1055,10 +1134,10 @@ class SiteSplitter:
                 lock = {"box": np.concatenate([bb[:3] + sp.gs.PAD, bb[3:] - sp.gs.PAD])}
                 seam = s["spot"]["seam"]
                 extra = {"grown": {"height_mm": round(seam.span[1] - seam.span[0] - 3.0, 1), **({"petals": seam.n} if hasattr(seam, "n") else {"lobes": seam.lobes, "neck_mm": round(seam.neck, 1)}),
-                                   **({"added_cm3": round(grown["added_mm3"] / 1000.0, 2)} if grown.get("added_mm3") else {}), "shifted_mm": s["spot"]["off"]}}
+                                   **({"added_cm3": round(grown["added_mm3"] / 1000.0, 2)} if grown.get("added_mm3") else {}), "shifted_mm": s["spot"]["off"], **click_facts(s)}, **({"row": row_of(s["spot"], back)} if s["click"] else {})}
             self.seams.append({
                 "style": s["style"], "kind": s["kind"], "load": s["load"], "size_mm": [round(s["long"], 1), round(s["thick"] if s["kind"] in ("plate", "tube", "shell") else s["short"], 1)],
-                "center_mm": centre, "normal": normal, "tried": s["tried"], "site": s, "spots": spots, "cut": len(self.cuts) + 1, "gap_mm": self.gap(s["style"]), "hidden": bool(s["quiet"]), "shows": s["shows"],
+                "center_mm": centre, "normal": normal, "tried": s["tried"], "site": s, "spots": spots, "cut": len(self.cuts) + 1, "gap_mm": self.gap(s["style"], s), "hidden": bool(s["quiet"]), "shows": s["shows"],
                 "grid": ends, "side_a": sides[0], "side_b": sides[1], "ball": min(0.4, 0.15 * s["inscribed"]),
                 "slope_deg": s["relief"]["slope_deg"] if s["relief"] else 0.0, "lean_deg": round(math.degrees(math.atan(float(np.linalg.norm(s["grad"])))), 1),
                 **({"lock": {k: v for k, v in lock.items() if k in ("depth_mm", "undercut_mm", "heads", "clearance_mm")}} if lock and not grown else {}), **({"lock_box": lock["box"]} if lock else {}), **extra,
@@ -1067,7 +1146,7 @@ class SiteSplitter:
                 self.locks.append(lock["box"])
             for heavy in ("crop", "known", "pack", "grown", "swell", "group"):
                 s.pop(heavy, None)
-        self.cuts.append({"axis": "XYZ"[cut.axis], "at_mm": round(cut.at, 2), "seams": list(range(first + 1, len(self.seams) + 1)), **{k: v for k, v in res["place"].items() if k not in ("axis", "at")}})
+        self.cuts.append({"axis": "XYZ"[cut.axis], "at_mm": round(cut.at, 2), "seams": list(range(first + 1, len(self.seams) + 1)), **{k: v for k, v in res["place"].items() if k not in ("axis", "at", "planned")}})
         if self.progress:
             self.progress(f"{len(self.cuts)}")
         cut.bodies = []
@@ -1095,6 +1174,8 @@ class SiteSplitter:
     @staticmethod
     def _crosses(bodies: List[Dict[str, Any]], w: Tuple[int, float, float]) -> bool:
         lo, hi = min(sc.box(b["man"])[w[0]] for b in bodies), max(sc.box(b["man"])[w[0] + 3] for b in bodies)
+        if len(w) > 3:                                                   # a planned cut belongs to the piece that holds its places
+            return any(branch_cuts._holds(b["man"], np.asarray(p["point"])) for p in w[3] for b in bodies)
         edge = 1.0 if w[1] == w[2] else 6.0                              # a plane asked for by the user may run close to the end
         return lo + edge < 0.5 * (w[1] + w[2]) < hi - edge
 
@@ -1136,6 +1217,8 @@ class SiteSplitter:
                 return {"ok": False, "grows": False, "badness": 40, "code": "unclear_site", "pl": "Przekrój w tym miejscu jest zbyt poszarpany. Zmień liczbę modułów, płaszczyznę cięcia albo skalę.", "en": "The section is too ragged at this place. Change the number of modules, the plane of the cut or the scale."}
             pairs.setdefault(s["pair"], []).append(k)
             self._load_site(cut, k, s)
+            own = [p for p in place.get("planned", ()) if p["joint"] != "auto" and float(np.linalg.norm(cut.rot @ p["point"] - cut.centre3(s))) < 0.5 * s["long"] + 2.0]
+            s["own_joint"] = own[0]["joint"] if own else None
             s["tried"], s["among_small"], s["spot"], s["grown"], s["swell"] = [], thin_ones >= 3, None, None, None
             s["room"] = self._room(cut, state["pieces"], s)
         # 3. places that go together in one move, choice of joints
@@ -1147,6 +1230,9 @@ class SiteSplitter:
             s["full"] = self._queue(s, given)
             if not s["alone"] and any(q in sp.GROWN for q in s["full"]):      # one move for all of them: the older locks bring a way in of their own
                 s["full"] = [q for q in s["full"] if JOINTS[q]["family"] != "key"] or s["full"]
+            if any(float(np.linalg.norm(cut.rot @ p - cut.centre3(s))) < 25.0 for p in self.glue_at):
+                s["full"] = [q for q in s["full"] if q not in sp.GROWN] or ["bio_wave_2d", "flat"]
+                s["no_wedge"] = {q: two("z płatkami w tym miejscu sąsiednie części zahaczałyby przy składaniu", "with petals in this place the neighbouring parts would catch during assembly") for q in sp.wc.CLICKS}
             s["queue"] = self._start(s)
             first = next((q for q in s["queue"] if joint_fits(q, s, s["single"], self.nozzle) is None), None)
             if first:
@@ -1319,10 +1405,12 @@ class SiteSplitter:
                 if len(ks) > 1 and any(s["style"] == "locking_suture" or s["slide"] is not None for s in group):
                     self._align(cut, group)
             fresh = [s for s in live if s["spot"] and s["grown"] is None] if not draft else []
-            if self.swell and not draft:                                   # every round: a joint that gave way takes its swelling with it
+            if not draft and (self.swell or any(s["click"] for s in live) or any(a is not b for a, b in zip(cut.bodies, base))):      # every round: a joint that gave way takes its swelling with it, the last one too
                 for s in fresh:
+                    if not self.swell and not s["click"]:
+                        continue
                     try:
-                        s["swell"] = sp.swell(base[s["body"]], s["spot"])
+                        s["swell"] = self._clear(sp.swell(base[s["body"]], s["spot"]), cut, ctx, base)
                     except (sp.NoPlace, sp.gs.CannotGrow):
                         s["swell"] = None                                  # `grow` below meets the same trouble and says so
                 for k, b in enumerate(base):
@@ -1332,7 +1420,7 @@ class SiteSplitter:
                 for s in fresh:
                     try:
                         plane = np.column_stack([s["outer"], [cut.at + float(s["grad"] @ (p - s["centre"])) for p in s["outer"]]])
-                        s["grown"] = sp.grow(cut.bodies[s["body"]], s, plane, s["spot"], self.gap(s["style"]))
+                        s["grown"] = sp.grow(cut.bodies[s["body"]], s, plane, s["spot"], self.gap(s["style"], s))
                         s["grown"]["added_mm3"] = float((s["swell"] - base[s["body"]]).volume()) if s["swell"] is not None else 0.0
                     except sp.Longer as exc:
                         need = s.setdefault("need", {})
@@ -1344,10 +1432,15 @@ class SiteSplitter:
                             s.update({"chosen": False, "spot": None, "grown": None, "swell": None})
                         again = True
                     except (sp.NoPlace, sp.gs.CannotGrow, RuntimeError) as exc:
+                        if s["click"]:
+                            self.no_wedge(s, exc.why if isinstance(exc, sp.NoPlace) else two("w tym miejscu przekrój jest zbyt nieregularny", "the section is too irregular here"))
+                            again = True
+                            continue
                         self._drop(s, exc.why if isinstance(exc, sp.NoPlace) else two("w tym miejscu przekrój jest zbyt nieregularny", "the section is too irregular here"))
                         again = True
                 if again:
                     continue
+                sp._give_back()
             built = self._build(cut, ctx["origins"], ctx["state"], live, draft)
             if built["ok"]:
                 thin = [] if draft else self._thin(cut, live, built)      # walls are measured on the real seams only
@@ -1356,6 +1449,11 @@ class SiteSplitter:
                     s.setdefault("no_quiet", {})[s["style"]] = two("ścianki schowanych płatków wyszłyby tu za cienkie", "the walls of hidden petals would come out too thin here")
                     s.update({"chosen": False, "spot": None, "grown": None, "swell": None})
                 if shown:
+                    continue
+                clicks = [s for s in thin if s["click"]]
+                for s in clicks:
+                    self.no_wedge(s, two("brzegi działek wyszłyby tu za cienkie", "the edges of the sepals would come out too thin here"))
+                if clicks:
                     continue
                 turned = [p for p in ctx["packs"] if len(p["ways"]) > 1 and p["ways"][0]["kind"] == "screw" and any(s is q for s in thin for q in p["sites"])]
                 for p in turned:
@@ -1385,6 +1483,8 @@ class SiteSplitter:
                 for s in grown if not turned else ():
                     if built.get("code") == "too_big" and s["spot"]["off"] * built.get("taller", 1.0) > 0.0:      # closer to the cut the part may still fit
                         s.update({"stay": abs(s["spot"]["off"]) - 0.1, "chosen": False, "spot": None, "grown": None, "swell": None})
+                    elif s["click"]:
+                        self.no_wedge(s, two(built["why"]["pl"], built["why"]["en"]))
                     elif not self._smaller(s):
                         self._drop(s, two(built["why"]["pl"], built["why"]["en"]))
                 continue
@@ -1404,6 +1504,22 @@ class SiteSplitter:
             for s in blame:
                 self._drop(s, two(built["why"]["pl"], built["why"]["en"]))
         return {"ok": False, "grows": False, "badness": 35, "code": "blocked", "pl": "W tym miejscu żadne łączenie nie przechodzi kontroli. Spróbuj trybu Auto, innej liczby modułów albo skali.", "en": "No joint passes the check at this place. Try Auto, another number of modules or another scale."}
+
+    def _clear(self, more: Optional[mf.Manifold], cut: _Cut, ctx: Dict[str, Any], base: Sequence[mf.Manifold]) -> Optional[mf.Manifold]:
+        """Sepals at the end of a wall that an earlier cut has parted stop there: beyond it lies another part."""
+        if more is None or self.model is None or not self.cuts:
+            return more
+        if "others" not in ctx:
+            rest = _apply(self.model, cut.rot) - mf.Manifold.batch_boolean(list(base), mf.OpType.Add)
+            keep = [p for p in rest.decompose() if float(p.volume()) > 200.0]
+            ctx["others"] = mf.Manifold.batch_boolean(keep, mf.OpType.Add) if keep else None
+        if ctx["others"] is None:
+            return more
+        bb = sc.box(more)
+        near = ctx["others"] ^ mf.Manifold.cube((bb[3:] - bb[:3] + 2.0).tolist()).translate((bb[:3] - 1.0).tolist())
+        wide = mf.Manifold.batch_boolean([near.translate(v) for v in ((0.0, 0.0, 0.0), *(tuple(0.5 * sign * (k == a) for k in range(3)) for a in range(3) for sign in (1.0, -1.0)))], mf.OpType.Add)      # with room to slide past
+        left = [p for p in (more - wide).decompose() if float(p.volume()) > 1.0]
+        return max(left, key=lambda p: float(p.volume())) if left else None
 
     def _near_fork(self, s: Dict[str, Any]) -> bool:
         """A branch thick and round enough to be turned in, that got another joint only because this very place has no room for it."""
@@ -1487,6 +1603,8 @@ class SiteSplitter:
 
     # ---- which joint
     def _queue(self, s: Dict[str, Any], given: Dict[str, int]) -> List[str]:
+        if s.get("own_joint"):                                           # picked by hand for this very place
+            return [s["own_joint"]] + ([q for q in auto_order(s) if q != s["own_joint"] and JOINTS[q]["family"] == "field"] if self.allow_substitute else [])
         if self.mode == "auto":
             return auto_order(s)
         if self.mode == "manual":
@@ -1509,15 +1627,24 @@ class SiteSplitter:
                 bad = two("ten szew nie przesunie się w bok razem z pozostałymi", "this seam cannot slide sideways together with the others")
             if bad is None and way["kind"] == "up" and style == "grown_suture":
                 bad = two("te części łączą się w kilku miejscach i nie ma wspólnego kierunku z boku", "these parts meet in several places and there is no common way in from the side")
+            if bad is not None and style in s.get("no_wedge", {}):       # the wedge was tried here and gave way: that is the reason a person should read
+                bad = s["no_wedge"][style]
             spot = None
             self.look(s, style, way["kind"] == "screw")
             if bad is None and style in sp.GROWN:
-                for _look in range(2):
+                for _look in range(3):
                     try:
                         spot = sp.set_seam(cut.bodies[s["body"]], s, cut.centre3(s), style, way, self.locks, cut.rot)
                         break
                     except sp.NoPlace as exc:
                         bad = exc.why
+                    if s["click"]:                                       # sepals need a longer straight stretch: the older calyx may still have room
+                        self.no_wedge(s, bad)
+                        self.look(s, style, way["kind"] == "screw")
+                        if joint_fits(style, s, s["single"], self.nozzle) is not None:      # the older calyx does not go into every section the wedge goes into; the reason is the one of the wedge
+                            break
+                        bad = None
+                        continue
                     if not s["quiet"]:
                         break
                     self._show(s, style)                                 # hidden petals are a little longer: visible ones may still have room
@@ -1544,6 +1671,14 @@ class SiteSplitter:
     def _show(self, s: Dict[str, Any], style: str) -> None:
         s.setdefault("no_quiet", {})[style] = two("schowane płatki nie mieszczą się w tym miejscu", "hidden petals have no room in this place")
         self.look(s, style)
+
+    @staticmethod
+    def no_wedge(s: Dict[str, Any], reason: Dict[str, str]) -> None:
+        """This place gets the calyx for glue after all."""
+        style = s["style"] if s.get("chosen") and s["style"] in sp.wc.CLICKS else s["queue"][0] if s.get("queue") else s["style"]
+        s.setdefault("no_wedge", {})[style] = reason
+        s.get("need", {}).pop(style, None)
+        s.update({"known": {}, "chosen": False, "spot": None, "grown": None, "swell": None})
 
     @staticmethod
     def _smaller(s: Dict[str, Any]) -> bool:
@@ -1646,7 +1781,7 @@ class SiteSplitter:
                     if not self.fits(now):
                         was = next((p for p in plain["pieces"] if p["side"] == pieces[i]["side"] and k in p["sites"]), None)
                         before = None if was is None else _apply(was["man"], cut.rot.T)
-                        if before is not None and (self.fits(before) or self._estimate(now) > self._estimate(before)):      # petals that make a part taller than the bed would call for one more cut
+                        if before is not None and (self.fits(before) or self.places == [] and self._estimate(now) > self._estimate(before)):      # petals that make a part taller than the bed would call for one more cut
                             sign = 1.0 if pieces[i]["side"] == 0 else -1.0      # petals of the lower part reach up, those of the upper one down
                             far = max((q for q in pieces[i]["sites"] if cut.sites[q].get("grown")), key=lambda q: sign * cut.sites[q]["spot"]["off"])      # the one that made it taller
                             return {"ok": False, "sites": [far if sign * cut.sites[far]["spot"]["off"] > 0.0 else k], "taller": sign, "code": "too_big", "pl": "Część przestałaby mieścić się na stole.", "en": "The part would no longer fit the bed.",
@@ -1820,6 +1955,56 @@ def add_dowels(parts: List[mf.Manifold], seams: List[Dict[str, Any]], direction_
     return total
 
 
+DOT_R, DOT_DEEP, MOST_DOTS = 1.25, 0.8, 5      # mm; the same number of dots on both parts of a pair
+
+
+def add_dots(parts: List[mf.Manifold], seams: List[Dict[str, Any]]) -> float:
+    """Dots on the skin beside every joint that clicks: as many on one part as on the other. They say which parts belong together, and since these joints go in
+    one position only, the dots of a pair stand in one line along the branch. Returns what was taken away, mm3."""
+    taken, pair = 0.0, 0
+    for seam in seams:
+        spot = seam["site"].get("spot") if seam["site"].get("click") else None
+        if spot is None:
+            continue
+        pair += 1
+        seam["dots"] = 0
+        many = (pair - 1) % MOST_DOTS + 1
+        q, axis = np.asarray(seam["center_mm"], dtype=np.float64), np.asarray(seam["normal"], dtype=np.float64)
+        front = np.array([0.0, -1.0, 0.0]) if abs(axis[1]) < 0.9 else np.array([0.0, 0.0, 1.0])
+        front = front - float(front @ axis) * axis
+        front /= np.linalg.norm(front)
+        if seam.get("row") is not None and seam["site"]["long"] > 1.5 * seam["site"]["short"]:      # on the broad side, where there is room
+            broad = np.cross(axis, seam["row"])
+            if float(np.linalg.norm(broad)) > 0.5:
+                front = broad / np.linalg.norm(broad) * (1.0 if float(broad @ front) >= 0.0 else -1.0)
+        side = np.cross(axis, front)
+        r = 0.5 * float(np.mean(seam["size_mm"]))
+        span, done = spot["seam"].span, []
+        for ids, z in zip(seam["among"], (span[0] - 1.6, span[1] + 3.0)):
+            k = _part_at(parts, ids, q + z * axis, 0.4) - 1
+            balls = []
+            if not seam["grown"].get("shape") == "round":                # a wall has no angle round its middle: a row of parallel looks at its skin instead
+                far = 0.5 * float(max(seam["size_mm"])) + 12.0
+                hits = [next(iter(parts[k].ray_cast((q + z * axis + (i - 0.5 * (many - 1)) * 3.6 * side + far * front).tolist(), (q + z * axis + (i - 0.5 * (many - 1)) * 3.6 * side).tolist())), None) for i in range(many)]
+                balls = [mf.Manifold.sphere(DOT_R, 20).translate((np.asarray(h.position) + (DOT_R - DOT_DEEP) * np.asarray(h.normal)).tolist()) for h in hits if h is not None and float(np.dot(h.normal, front)) > 0.6]
+            for i in range(many) if not balls else ():
+                a = (i - 0.5 * (many - 1)) * 3.6 / max(r, 4.0)
+                out = math.cos(a) * front + math.sin(a) * side
+                hit = parts[k].ray_cast((q + z * axis + (r + 9.0) * out).tolist(), (q + z * axis).tolist())
+                if hit and float(np.dot(hit[0].normal, out)) > 0.6:
+                    balls.append(mf.Manifold.sphere(DOT_R, 20).translate((np.asarray(hit[0].position) + (DOT_R - DOT_DEEP) * out).tolist()))
+            if len(balls) == many:
+                marked = parts[k] - mf.Manifold.batch_boolean(balls, mf.OpType.Add)
+                if len(sc.solids(marked, 1.0)) == 1:
+                    done.append((k, marked))
+        if len(done) == 2 and done[0][0] != done[1][0]:
+            for k, marked in done:
+                taken += float(parts[k].volume()) - float(marked.volume())
+                parts[k] = marked
+            seam["dots"] = many
+    return taken
+
+
 def _wall_round_pin(a: mf.Manifold, b: mf.Manifold, p: np.ndarray, d: np.ndarray, radius: float, depth: float, wall: float) -> bool:
     """Is there a full wall all round the hole and behind its ends: pores and openings close by are found with short rays."""
     e = np.cross(d, [0.0, 0.0, 1.0] if abs(d[2]) < 0.9 else [1.0, 0.0, 0.0])
@@ -1930,22 +2115,33 @@ def split_by_sites(man: mf.Manifold, bed_mm: Sequence[float], *, mode: str = "au
     chosen = branch_cuts.read_places(places)
     if chosen and (plane is not None or target_modules is not None):
         raise SplitRefused("Wskazane gałęzie nie łączą się z płaszczyzną cięcia ani z liczbą modułów. Wybierz jedno.", "Cuts across chosen branches do not go together with a plane or a number of modules. Choose one.", "bad_request")
-    avoid, best, work = [], None, 0
+    avoid, tried, best, work, told, found = [], [], None, 0, None, None
+    if mode == "manual" and names[0] in sp.wc.CLICKS and not chosen and plane is None and target_modules is None and not hidden:
+        found, told, upright = _by_branches(man, bed_mm, (clearance_mm, nozzle_mm, mode, names, allow_substitute, field, stress, nodes, max_parts, progress, swell, hidden), (dowels, dowel_radius_mm, dowel_depth_mm, numbers, check))
+        if upright:
+            return found
     for _attempt in range(3):
         eng = SiteSplitter(bed_mm, clearance_mm, nozzle_mm, mode, names, allow_substitute, field, stress, nodes, max_parts, progress, swell, hidden)
         eng.avoid, eng.places = list(avoid), chosen
         try:
             out = _split_once(eng, man, bed_mm, target_modules, plane, dowels, dowel_radius_mm, dowel_depth_mm, numbers, check)
-        except SplitRefused:
+        except SplitRefused as exc:
             if best is None:
-                raise
+                other = _next_layout(man, bed_mm, (clearance_mm, nozzle_mm, mode, names, allow_substitute, field, stress, nodes, max_parts, progress, swell, hidden), (dowels, dowel_radius_mm, dowel_depth_mm, numbers, check), chosen, exc.pl, exc.en)
+                if other is not None:
+                    return other
+                if found is not None:
+                    return found
+                if told is None:
+                    raise
+                raise SplitRefused(f"{exc.pl} {told['pl']}", f"{exc.en} {told['en']}", exc.code, exc.suggest) from exc
             break
         work += eng.work
         report = out["check"]
         thin = [r for r in report["remarks"] if r["code"] == "thin_wall"] if report else []
         cost = (len(report["problems"]) if report else 0, len(thin))
         if best is None or cost < best[0]:
-            best = (cost, out)
+            best, tried = (cost, out), list(avoid)
         # Two seams that meet at a sharp angle leave a knife edge: move the later of the two cuts and look again.
         fresh = []
         for r in thin:
@@ -1962,7 +2158,141 @@ def split_by_sites(man: mf.Manifold, bed_mm: Sequence[float], *, mode: str = "au
             break
         avoid += fresh
     assert best is not None
+    if found is not None and (best[0][0] or any(not s["site"].get("click") for s in best[1]["seams"]) or not (best[1]["layout"] or {"ok": True})["ok"]):
+        return found
+    caught = _caught(best[1]) if best[0][0] and allow_substitute else []
+    if caught:                                                           # the same places once more, with glue where the petals were in the way
+        report_progress("Przy składaniu coś by zahaczało. Zmieniam to łączenie na klejone i dzielę jeszcze raz…", "Something would catch during assembly. Changing that joint to a glued one and dividing once more…")
+        eng = SiteSplitter(bed_mm, clearance_mm, nozzle_mm, mode, names, allow_substitute, field, stress, nodes, max_parts, progress, swell, hidden)
+        eng.avoid, eng.places, eng.glue_at = list(tried), chosen, caught
+        try:
+            out = _split_once(eng, man, bed_mm, target_modules, plane, dowels, dowel_radius_mm, dowel_depth_mm, numbers, check)
+            if len(out["check"]["problems"]) < best[0][0]:
+                best = ((len(out["check"]["problems"]), 0), out)
+        except SplitRefused:
+            pass
+    if chosen and best[0][0]:
+        bad = best[1]["check"]["problems"]
+        other = _next_layout(man, bed_mm, (clearance_mm, nozzle_mm, mode, names, allow_substitute, field, stress, nodes, max_parts, progress, swell, hidden), (dowels, dowel_radius_mm, dowel_depth_mm, numbers, check), chosen, bad[0]["pl"], bad[0]["en"])
+        if other is not None:
+            return other
+    if told is not None and any(not s["site"].get("click") for s in best[1]["seams"]):
+        best[1]["not_by_branches"] = told
     return best[1]
+
+
+def _caught(out: Dict[str, Any]) -> List[np.ndarray]:
+    """Middles of the joints with petals that stand in the way where the check found parts catching: those between the two groups, and those inside either group that lie right at the seam between them."""
+    got: List[np.ndarray] = []
+    for p in out["check"]["problems"]:
+        step = next((st for st in out["steps"] if p["code"] == "blocked" and sorted(st["moving"]) == sorted(p.get("parts") or [])), None)
+        if step is None:
+            continue
+        m, f = set(step["moving"]), set(step["fixed"])
+        between = [s for s in out["seams"] if any(a in m and b in f or a in f and b in m for a, b in s["pairs"])]
+        ends = np.array([q for s in between for q in (s["center_mm"], s["side_a"], s["side_b"], *(e for ends in s["grid"] for e in ends))], dtype=np.float64).reshape(-1, 3)
+        for s in out["seams"]:
+            if s["style"] not in sp.GROWN or s.get("lock_box") is None:
+                continue
+            box_, own = np.asarray(s["lock_box"]), set(s["parts"])
+            near = bool(len(ends)) and bool(np.any(np.all((ends > box_[:3] - 20.0) & (ends < box_[3:] + 20.0), axis=1)))
+            if any(s is q for q in between) or (own <= m or own <= f) and near:
+                got.append(np.asarray(s["center_mm"], dtype=np.float64))
+    return got
+
+
+def _next_layout(man: mf.Manifold, bed_mm: Sequence[float], how: Tuple[Any, ...], rest: Tuple[Any, ...], chosen: Sequence[Dict[str, Any]], pl: str, en: str) -> Optional[Dict[str, Any]]:
+    """The places came from a proposal and the parts do not go together, or do not fit the bed: the next proposal that passes the check, with a word about it in "instead". None when no other one does,
+    or when a person chose the places: then the answer stays as asked, and the check says what is wrong."""
+    from biotopo.print3d.split_proposals import instead_of
+
+    _clearance, nozzle, mode, names, substitute, field = how[:6]
+    if mode != "manual" or not substitute or not chosen:
+        return None
+    for places in instead_of(chosen, man, bed_mm, names[0], field, nozzle):
+        eng = SiteSplitter(bed_mm, *how)
+        eng.places = branch_cuts.read_places(places)
+        report_progress("Ten układ nie przeszedł kontroli. Biorę następny…", "This layout did not pass the check. Taking the next one…")
+        try:
+            out = _split_once(eng, man, bed_mm, None, None, *rest)
+        except SplitRefused:
+            continue
+        if out["check"] is None or out["check"]["ok"]:
+            out["instead"] = two(f"Wybrany układ cięć nie przeszedł kontroli ({pl.rstrip('.')}), więc program podzielił bryłę według następnej propozycji.", f"The chosen layout of cuts did not pass the check ({en.rstrip('.')}), so the program divided the body by the next proposal.")
+            return out
+    return None
+
+
+def _by_branches(man: mf.Manifold, bed_mm: Sequence[float], how: Tuple[Any, ...], rest: Tuple[Any, ...]) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, str]], bool]:
+    """A joint that clicks was asked for and nobody said where: cuts across single branches, where it can click. (split, None, True) with every part printed upright, (split, None, False) when that cannot be,
+    (None, why the model cannot be parted like that, False), and nothing at all when there is nothing to part. The planes that the other joints use run through whatever they meet, and there most of these joints would need glue."""
+    from biotopo.print3d import click_places
+
+    told, lying, none_upright = None, None, False
+    for upright, room in [(True, r) for r in click_places.ROOM] + [(False, click_places.ROOM[0])]:      # best with every joint printed upright; else at least parts that fit and click
+        if upright and none_upright:
+            continue
+        eng = SiteSplitter(bed_mm, *how)
+        if len(_islands([man], [0])) != 1 or eng.fits(man):
+            return None, None, False
+        style = eng.styles[0]
+        try:
+            got = click_places.plan(eng, man, style, room, upright)
+        except (ComputationCancelled, OutOfTime):
+            raise
+        except (ValueError, RuntimeError):                               # the other way of dividing still works
+            logging.getLogger(__name__).warning("Places for joints that click were not found", exc_info=True)
+            return None, None, False
+        if got["left"] is not None:
+            told, none_upright = told or got["left"], True               # more room to spare would not help either
+            continue
+        eng.places = [{"point": p["point"], "axis": p["axis"], "joint": style, "gap": None, "hidden": None, "slide": None, "chosen_by": "program"} for p in got["places"]]
+        try:
+            out = _split_once(eng, man, bed_mm, None, None, *rest)
+        except SplitRefused as exc:
+            told = told or two(exc.pl, exc.en)
+            continue
+        if not all(s["site"].get("click") for s in out["seams"]) or (out["check"] is not None and not out["check"]["ok"]):
+            bad = (out["check"] or {}).get("problems") or []
+            told = told or (two(" ".join(p["pl"] for p in bad), " ".join(p["en"] for p in bad)) if bad else None)
+            continue
+        if upright and (out["layout"] is None or out["layout"]["ok"]):
+            return out, None, True
+        lying = lying or out
+    if lying is not None and told is not None:
+        lying["not_upright"] = told
+    return lying, None if lying is not None else told, False
+
+
+def _limbs_then_planes(eng: SiteSplitter, man: mf.Manifold) -> Dict[str, Any]:
+    """Places without a number are cuts across single branches, made first; the numbered ones are planes through the piece that holds them then. Returns {"parts", "steps"} like `SiteSplitter.split`."""
+    places = eng.places
+    eng.places = [p for p in places if p.get("cut") is None]
+    got = branch_cuts.cut_branches(eng, man, eng.places)
+    eng.places = places
+    eng.locks += [np.asarray(s["lock_box"]) for s in eng.seams if s.get("lock_box") is not None]
+    plans = branch_cuts.planned(man, [p for p in places if p.get("cut") is not None])
+    became: Dict[int, List[int]] = {}
+    steps: List[Dict[str, Any]] = []
+    made = len(eng.cuts)
+    for i in got["parts"]:
+        body = [{"man": eng.parts[i - 1], "origin": 0}]
+        mine = [w for w in plans if eng._crosses(body, w)]
+        if mine:
+            sub = eng.split(body, mine, bed_cuts=False)
+            became[i] = sub["parts"]
+            steps += sub["steps"]
+    if len(eng.cuts) - made < len(plans):
+        raise SplitRefused("Jedno z cięć niczego nie dzieli. Przesuń je albo usuń.", "One of the cuts divides nothing. Move it or remove it.", "not_divided")
+    # The parts that were cut again leave the list, and everything that named them names their pieces.
+    keep = [i for i in range(1, len(eng.parts) + 1) if i not in became]
+    new = {old: k for k, old in enumerate(keep, start=1)}
+    ids = lambda old: [new[q] for i in old for q in became.get(i, [i])]      # noqa: E731
+    eng.parts, eng.origin_of = [eng.parts[i - 1] for i in keep], [eng.origin_of[i - 1] for i in keep]
+    for s in eng.seams:
+        s["among"] = [ids(side) for side in s["among"]]
+    steps = [{**st, "moving": sorted(ids(st["moving"])), "fixed": sorted(ids(st["fixed"]))} for st in [*steps, *got["steps"]]]
+    return {"parts": ids(got["parts"]), "steps": steps}
 
 
 def _without_crumbs(man: mf.Manifold) -> mf.Manifold:
@@ -2026,11 +2356,21 @@ def _split_once(eng: SiteSplitter, man: mf.Manifold, bed_mm: Sequence[float], ta
         joined = [b] + [q for cl in hit for q in cl]
         clusters = [cl for cl in clusters if not any(cl is h for h in hit)] + [joined]
     steps: List[Dict[str, Any]] = []
-    if eng.places:
+    if eng.places and len(start) == 1 and any(p.get("cut") is None for p in eng.places) and any(p.get("cut") is not None for p in eng.places):
+        eng.model = man
+        done = [_limbs_then_planes(eng, start[0]["man"])]
+    elif eng.places and any(p.get("cut") is not None for p in eng.places):
+        eng.model = man
+        plans = branch_cuts.planned(start[0]["man"], eng.places)
+        done = [eng.split(cl, [w for w in plans if eng._crosses(cl, w)], bed_cuts=False) for cl in clusters]
+        if len(eng.cuts) < len(plans):
+            raise SplitRefused("Jedno z cięć niczego nie dzieli. Przesuń je albo usuń.", "One of the cuts divides nothing. Move it or remove it.", "not_divided")
+    elif eng.places:
         if len(start) > 1:
             raise SplitRefused("Model składa się z kilku osobnych brył. Cięcie wskazanej gałęzi działa na jednej bryle.", "The model consists of several separate bodies. A cut across a chosen branch works on one body.", "bad_request")
         done = [branch_cuts.cut_branches(eng, start[0]["man"], eng.places)]
     else:
+        eng.model = man
         done = [eng.split(cl, [w for w in windows or [] if eng._crosses(cl, w)], bed_cuts=plane is None) for cl in clusters]
     for d in done:
         steps += d["steps"]
@@ -2058,9 +2398,11 @@ def _split_once(eng: SiteSplitter, man: mf.Manifold, bed_mm: Sequence[float], ta
                 return None if st["twist"] or (st.get("motion") or {}).get("kind", "straight") != "straight" else np.asarray(st["direction"], dtype=np.float64)
         return None
 
+    report_progress(f"Części: {len(parts)}. Układam je na stole i numeruję…", f"Parts: {len(parts)}. Laying them on the bed and numbering…")
     before = sum(float(p.volume()) for p in parts)
     pins = add_dowels(parts, eng.seams, direction_of, dowel_radius_mm, dowel_depth_mm, max(clearance_mm, 0.02), max(1.2, 3.0 * nozzle_mm)) if dowels and len(parts) > 1 else 0
     drilled = before - sum(float(p.volume()) for p in parts)
+    drilled += add_dots(parts, eng.seams)
     marks: List[Dict[str, Any]] = [{"label": str(i + 1), "engraved": False} for i in range(len(parts))]
     if numbers and len(parts) > 1:
         for i in range(len(parts)):
@@ -2069,7 +2411,12 @@ def _split_once(eng: SiteSplitter, man: mf.Manifold, bed_mm: Sequence[float], ta
             parts[i], marks[i] = engrave_number(parts[i], str(i + 1), np.asarray(away).reshape(-1, 3), nozzle_mm)
     layout, eased, bevelled = None, 0.0, []
     if len(parts) > 1:                                                    # which side goes down is known now: edges of the seams on the bed get a small bevel
-        layout = lay_out(parts, bed_mm)
+        clicks: Dict[int, List[Tuple[int, np.ndarray]]] = {}
+        for k, s in enumerate(eng.seams, start=1):
+            if s["site"].get("click"):
+                for part, sign in zip(s["parts"], (1.0, -1.0)):
+                    clicks.setdefault(int(part), []).append((k, sign * np.asarray(s["normal"], dtype=np.float64), sign < 0.0))
+        layout = lay_out(parts, bed_mm, joints=clicks)
         parts, eased, bevelled = bed_edges.ease(parts, layout, sorted({tuple(m) for s in eng.seams for m in s["pairs"]}), max([clearance_mm, *(s["gap_mm"] for s in eng.seams)]))
     # The seams were cut on a fine grid; a printer cannot follow triangles that close together. 0.01 mm off the surface is all this may cost, less with a tight gap.
     tight = min([clearance_mm, *(s["gap_mm"] for s in eng.seams)])
@@ -2085,8 +2432,9 @@ def _split_once(eng: SiteSplitter, man: mf.Manifold, bed_mm: Sequence[float], ta
     asked: Dict[Any, set] = {}
     for s in eng.seams:
         for m in s["pairs"]:
-            asked.setdefault(frozenset(m), set()).add(s["gap_mm"])
+            asked.setdefault(frozenset(m), set()).update((s["gap_mm"], sp.wc.RESERVE + 0.5) if s["site"].get("click") else (s["gap_mm"],))      # a wedge touches with its flanks and stays away from the floor
+    report_progress(f"Części: {len(parts)}. Sprawdzam, czy dadzą się złożyć…", f"Parts: {len(parts)}. Checking that they go together…")
     report = sc.check_split(man, parts, bed_mm, clearance_mm, steps, eng.entangled, expected_kerf_mm3=planned, joined=[m for s in eng.seams for m in s["pairs"]],
                              gaps={k: (min(v), max(v)) for k, v in asked.items()}) if check else None
     necks = _necks(parts, eng.seams, nozzle_mm)
-    return {"layout": layout, "bevelled": bevelled, "necks": necks, "parts": parts, "seams": eng.seams, "steps": steps, "cuts": eng.cuts, "pins": pins, "marks": marks, "entangled": eng.entangled, "dust_mm3": lost, "added_mm3": added, "check": report, "refusals": eng.refusals}
+    return {"layout": layout, "bevelled": bevelled, "necks": necks, "parts": parts, "seams": eng.seams, "steps": steps, "cuts": eng.cuts, "pins": pins, "marks": marks, "entangled": eng.entangled, "dust_mm3": lost, "added_mm3": added, "swell_asked": eng.swell, "check": report, "refusals": eng.refusals}

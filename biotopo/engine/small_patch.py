@@ -111,7 +111,7 @@ def found(spec: Any, mesh: Any) -> List[Dict[str, Any]]:
         force = np.asarray(z.force_vector if z.role == "load" and z.force_vector is not None else (0, 0, 0), float)
         size = float(np.linalg.norm(force))
         k = _axis(force) if size >= LEAST_FORCE else None
-        if half is None or k is None:
+        if half is None or k is None or (z.shape == "cylinder" and float(z.hole_radius or 0.0) > 0.0):      # a ring around a tube or a bolt is a clamp, whoever holds the other end
             continue
         across = [2.0 * float(half[i]) for i in range(3) if i != k]
         area = across[0] * across[1]

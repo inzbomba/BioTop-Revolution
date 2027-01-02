@@ -62,15 +62,16 @@ function saved() {
 /** The AI gave no design, or the body could not be built: the message waits for the user, who may have gone for a coffee. */
 function failed() {
   const f = st.failed, made = f.kind === 'create';
-  return `<div class="shade"></div><section class="lost sheet" role="alertdialog" aria-labelledby="lost-title"><h2 id="lost-title">${icon('unknown', 'big')}${f.silent ? L('AI nie dało projektu', 'The AI gave no design') : made ? L('Nie udało się zbudować bryły', 'The body could not be built') : f.again ? L('Forma nie powstała', 'The form was not made') : L('Nie udało się zmienić bryły', 'The body could not be changed')}</h2>
-    <p>${esc(f.why ? say(f.why) : f.said)}</p>
+  return `<div class="shade"></div><section class="lost sheet" role="alertdialog" aria-labelledby="lost-title"><h2 id="lost-title">${icon('unknown', 'big')}${f.cutOff ? L('Dostawca AI przerwał odpowiedź', 'The provider of the AI cut its answer off') : f.silent ? L('AI nie dało projektu', 'The AI gave no design') : made ? L('Nie udało się zbudować bryły', 'The body could not be built') : f.again ? L('Forma nie powstała', 'The form was not made') : L('Nie udało się zmienić bryły', 'The body could not be changed')}</h2>
+    <p>${esc(f.cutOff ? L('Zatrzymał ją jego filtr bezpieczeństwa. Przy zwykłych projektach bywa to fałszywy alarm.', 'Its safety filter stopped it. With ordinary designs this can be a false alarm.') : f.why ? say(f.why) : f.said)}</p>
     <p>${made ? L('Twój opis i siły zostały. Nic nie trzeba wpisywać od nowa.', 'Your description and the forces are kept. Nothing has to be written again.') : f.again ? L('Szkic został i czeka.', 'The sketch is still there, waiting.') : L(`Bryła została taka, jaka była. Polecenie: ${quoted(esc(f.words))}.`, `The body stays as it was. The request: ${quoted(esc(f.words))}.`)}</p>
-    <div class="row"><button class="main" data-act="failed-again">${L('Spróbuj jeszcze raz', 'Try once more')}</button><button class="second" data-act="failed-close">${L('Zamknij', 'Close')}</button></div></section>`;
+    <div class="row"><button class="main" data-act="failed-again">${L('Spróbuj jeszcze raz', 'Try once more')}</button>${f.cutOff ? `<button class="second" data-act="failed-ai">${L('Zmień AI', 'Change the AI')}</button>` : ''}<button class="second" data-act="failed-close">${L('Zamknij', 'Close')}</button></div></section>`;
 }
 view(() => (st.gone ? gone() : st.busy ? '' : st.failed ? failed() : st.saved ? saved() : ''));
 
 Object.assign(acts, {
   'failed-close': () => set({ failed: null }),
+  'failed-ai': () => { set({ failed: null }); acts.drawer('ai'); },         // the description and the forces wait behind it
   'failed-again': () => {
     const f = st.failed;
     st.failed = null;

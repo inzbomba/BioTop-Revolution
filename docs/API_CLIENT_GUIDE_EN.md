@@ -55,10 +55,10 @@ export BIOTOPO_API_KEY="my-secret-api-key"
 
 When `BIOTOPO_API_KEY` is set:
 - **`GET /api/health`**, **`GET /help`**, **`GET /llms.txt`**, and **`/static/*`** assets remain open (`/api/health` returns `"auth_enabled": true`).
-- All other `/api/*` endpoints, as well as `/outputs/*`, `/ai_references/*`, `/docs`, `/redoc`, and `/openapi.json`, require the key via one of three mechanisms:
+- All other `/api/*` endpoints, as well as `/outputs/*`, `/ai_references/*`, `/docs`, `/redoc`, and `/openapi.json`, require the key via one of two headers:
   1. Header **`X-API-Key: my-secret-api-key`** (recommended),
-  2. Header **`Authorization: Bearer my-secret-api-key`**,
-  3. Query parameter **`?api_key=my-secret-api-key`** (convenient for direct file downloads).
+  2. Header **`Authorization: Bearer my-secret-api-key`**.
+- A key in the address (`?api_key=...`) is not accepted since 1.8.1: it would stay in the history of the browser and in logs. To download a file: `curl -H "X-API-Key: my-secret-api-key" -O http://127.0.0.1:8080/outputs/latest_bionic.stl`.
 - Missing or invalid keys return **`401 Unauthorized`**.
 
 ### Client Tracking Headers (`X-Biotopo-Client`, `X-Biotopo-Tool`)
@@ -137,6 +137,8 @@ FastAPI automatically generates a full **OpenAPI 3.x** specification from Pydant
 | `POST /api/sketch/{id}/use` | `{variant, how: grow \| body, changes, check}`: when the user wants it: the generator grows the sketch, or a working body is made and goes to the check |
 | `POST /api/sketch/{id}/edit` | `{variant, edits: [...]}`: a targeted correction in seconds, the forces are solved again. `op`: `remove`, `thickness` (`times`), `straight` (by `limbs`: numbers from the picture), `move` (`limb`, `point`, `by` or `to`), `add` (`points`, a new limb that carries), `extra` (`points`, `diameter`, `name`: rail, rim, hook, no forces in the sketch). The result is a new sketch with one variant |
 | `POST /api/sketch/beside` | a sketch for the same supports and loads beside an imported body, with the differences |
+| `POST /api/split/proposals` | `{"printer_profile"?, "split_style"?: "grown_calyx"}` → 1–3 layouts of places to cut: `layouts[]: {key, name, why, parts, plates, chosen, picture_url, places[]}`. Divides nothing. Pass `places` as `cut_places` |
+| `GET /api/split/progress?id=…&wait_s=20` | a split started by `POST /api/stage/print_prep` with `"background": true`: `state` (`running`, `done`, `error`, `cancelled`, `gone`), `pl`/`en` what it does now, `steps`, `elapsed_s`. Finished parts are in `GET /api/state` (`split_report`). The same request sent again gets the same number. `POST /api/split/cancel?id=…` stops it |
 | `GET /api/check/progress` | what the check computes now, `partial` with stresses while buckling or vibration are still computed; `POST /api/pipeline/cancel` stops it and keeps them |
 | `POST /api/split/check` | multipart: `files` (one STL/OBJ/GLB/3MF per part, or one file with all of them, lying where they belong in the model) + `request` JSON (`units`, `clearance_mm`, `bed_mm`, `names`, `assembly`, `seams`, `made_by`) | Checks a split made by your own code with the same check as BioTop's own: closed parts, overlaps, real gap, missing and added material, bed, assembly without collisions. Shows the parts in the window. |
 
@@ -258,13 +260,13 @@ If an external application wants to execute the entire workflow (loading/generat
 | `printer_profile` | `string \| null` | `null` | Printer profile ID (e.g. `"creality_k1"`, `"bambu_x1c"`, `"prusa_xl"`). |
 | `split_for_bed` | `bool` | `false` | Automatically split the model to fit the printer bed in Stage 4. |
 | `add_dowel_pins` | `bool` | `true` | Add `Ø4.2 mm` dowel alignment sockets during splitting. What to put into them is in `split_report.dowels` (count, diameter, length, measured in the finished parts), in the steps and in the guide. |
-| `split_style` | `string` | `"bio_wave_2d"` | Bionic seam geometry style: `"grown_bud" \| "grown_liana" \| "grown_calyx" \| "grown_suture"` (these four only with `split_mode`) \| `"bio_wave_2d" \| "organic_dovetail" \| "cranial_suture" \| "scarf_wave" \| "flat" \| "voussoir_wedge" \| "osteomorphic_tia" \| "tapered_dovetail" \| "branch_bayonet" \| "condyle_tendon" \| "locking_suture"`. |
+| `split_style` | `string` | `"bio_wave_2d"` | Bionic seam geometry style: `"grown_bud" \| "grown_liana" \| "grown_calyx" \| "grown_smooth" \| "grown_suture"` (these four only with `split_mode`) \| `"bio_wave_2d" \| "organic_dovetail" \| "cranial_suture" \| "scarf_wave" \| "flat" \| "voussoir_wedge" \| "osteomorphic_tia" \| "tapered_dovetail" \| "branch_bayonet" \| "condyle_tendon" \| "locking_suture"`. |
 | `split_mode` | `string?` | `null` | 1.6: `"auto"` cuts and joins every branch on its own and explains every seam; `"manual"` uses `split_style` everywhere; `"mix"` shares out `mix_styles`. `null` keeps the split of 1.5. A joint that does not fit gives HTTP 422 with `{pl, en, code, suggest}`. |
 | (result) `assembly_plan[].motion` | `object?` | – | Way in along a screw, an arc or straight from the side: `{kind: "screw"\|"arc"\|"straight", direction, axis, axis_point_mm, lead_mm\|radius_mm, travel_mm, seat_mm, reach_mm}`; the part leaves along `axis`, turning by the right-hand rule. `twist` stays for the bayonet. |
 | `mix_styles` | `string[]?` | `null` | Joints for `"mix"`, at least two. |
 | `allow_substitute` | `bool` | `false` | `manual` / `mix`: a glued joint picked by the program where the chosen one does not fit, instead of a refusal. Such seams have `substituted: true`. It also works for a joint chosen in `cut_places`. |
 | `swell_seams` | `bool` | `false` | Branches get a little thicker round the seams; the added volume is in `notices` (`swollen`). Only `POST /api/stage/print_prep`. |
-| `cut_places` | `object[]?` | `null` | Cuts across single branches instead of cuts of the program: `[{point_mm: [x,y,z], joint?: "auto"\|"grown_bud"\|"grown_liana"\|"grown_calyx"\|"grown_suture"\|"bio_wave_2d"\|"flat", clearance_mm?, look?: "visible"\|"hidden", slide_direction?: [x,y,z]}]`. A branch held at both ends needs two points. Only `POST /api/stage/print_prep`. |
+| `cut_places` | `object[]?` | `null` | Cuts across single branches instead of cuts of the program: `[{point_mm: [x,y,z], normal?: [x,y,z], joint?: "auto"\|"grown_bud"\|"grown_liana"\|"grown_calyx"\|"grown_smooth"\|"grown_suture"\|"bio_wave_2d"\|"flat", clearance_mm?, look?: "visible"\|"hidden", slide_direction?: [x,y,z]}]`. A branch held at both ends needs two points. When a joint that clicks was chosen and the point will not do, the program takes the nearest good place on the same branch (`cut_diagnostics[].moved_mm`, `moved_to_mm`, notice `place_moved`). Only `POST /api/stage/print_prep`. |
 | `allow_deviations` | `bool` | `false` | Without `split_mode`, self-locking styles: return the parts even when they exceed the bed, gain over 5% of material or cannot be assembled. |
 | `seam_clearance_mm` | `float? (0.0..0.6)` | `null` | One gap for every seam [mm]. Without it: the calibration of the printer, and when there is none, `0.10` in `grown_*` joints and `0.20` in the others and in the one-style split. The report gives the gap of every seam (`seams[].clearance_mm`) and a summary (`seam_gaps`). `0.10` comes from one test print: PLA, seams of about 10 mm. |
 | `seam_look` | `"visible" \| "hidden"` | `"visible"` | `hidden`: petals of `grown_bud`, `grown_liana` and `grown_calyx` stay inside, one calm line shows outside, the hook is weaker. Where it cannot be done the seam stays visible and `seams[].visible_because` says why. Only `POST /api/stage/print_prep`. |
@@ -276,6 +278,8 @@ If an external application wants to execute the entire workflow (loading/generat
 | `export_freecad` | `bool` | `false` | Also export `.FCStd` and `.STEP`. |
 | `export_blender` | `bool` | `false` | Also export `.blend`. |
 | `include_full_state` | `bool` | `false` | If `true`, embeds the full `_state_response()` payload under `state`. |
+
+**The Calyx that clicks (v1.8.1).** `split_style: "grown_calyx"` or `"grown_smooth"` (no step on the skin) with `split_mode: "manual"`: a wedge of 4°, pushed straight in. Push until the second click. After the first one it can still be taken apart, after the second one it holds for good. Any solid section from 9 mm (a round rod from 14 mm, smooth 4 mm more), several branches in one cut too. It clicks on branches, legs and thicker beams. Thin boards and plates usually end up glued; at every seam the program says why. Round ones of about 19–27 mm were printed, others are calculated. The answer is in `split_report.seams[]`: `glue` (`drop` = dry, a drop for a large force; `full` = glue the whole face), `dots` (dots of the pair), `grown: {clicks, clicks_not_because, clicks_if, shape, printed, push_n, how_to_push, glue_cm2, glue_times, deeper_mm, press_limit_n}`. Step by step: [`AI_ASSISTANTS_GUIDE_EN.md`](AI_ASSISTANTS_GUIDE_EN.md), “Split into parts and join them with a Calyx”.
 
 ### Response Structure
 ```json
@@ -519,10 +523,10 @@ BIOTOP ships a **Model Context Protocol (`stdio`)** server in [`biotopo/mcp_serv
 }
 ```
 
-### Available MCP Tools (37 tools, the most used ones)
+### Available MCP Tools (39 tools, the most used ones)
 
 0. `biotopo_build_form` — **the main way**: a whole project (`project`) or a correction (`changes`) → generator → a picture, notices and the STL file. Before it `biotopo_get_design_knowledge(task)`, after it `biotopo_final_check`; `biotopo_check_progress` follows or stops a check. As a helper `biotopo_force_sketch`: a preview of the force paths.
-1. `biotopo_get_spec_schema` — `BionicSpec` schema, design rules, material/preset/printer lists, and inbox status.
+1. `biotopo_get_spec_schema` — `BionicSpec` schema in short, materials, printers, presets and inbox status. `part="strokes"` (or another part) gives its full schema, `part="guidelines"` the design prompt, `part="all"` everything (about 100 thousand characters).
 2. `biotopo_get_state` — compact or full Studio project state.
 3. `biotopo_get_pending_task` — fetches a task dispatched from the Web UI to Antigravity.
 4. `biotopo_complete_pending_task` — marks the active inbox task complete.
@@ -543,6 +547,8 @@ BIOTOP ships a **Model Context Protocol (`stdio`)** server in [`biotopo/mcp_serv
 19. `biotopo_final_check` — finished-body check of the current model.
 20. `biotopo_check_body` — the same check for a body made by your own code (file path, supports, loads).
 21. `biotopo_show_view` — sets the view in the open window and returns its picture.
+22. `biotopo_propose_cuts` — where the program would divide the body and why, with a picture, before it divides anything.
+22. `biotopo_split_progress` — result or progress of a split started by `biotopo_run_stage(4, ...)`; `cancel=true` stops it.
 22. `biotopo_check_split` — checks parts divided by your own code against the open body.
 23. `biotopo_strengthen` — rounds in which the program itself thickens the weakest parts, slims those with much to spare and checks again; the best body stays (`POST /api/rounds`).
 23. `biotopo_concept_start`, `biotopo_concept_step` — design procedure with gates, ending with a concept card.

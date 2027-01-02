@@ -319,7 +319,7 @@ export async function work(kind, request, { title = '', undoable = true, other =
       return st.program;
     }
     const told = ['create', 'change'].includes(kind) && !open && !again && !stoppedByUser(e);
-    if (told) st.failed = { kind, again: once, words: title, forces: st.forces, silent: e.detail?.code === 'ai_silent', said: e.message, why: e.detail?.why || null };       // stays until the user closes it (lost.js)
+    if (told) st.failed = { kind, again: once, words: title, forces: st.forces, silent: e.detail?.code === 'ai_silent', cutOff: Boolean(e.detail?.cut_off), said: e.message, why: e.detail?.why || null };       // stays until the user closes it (lost.js)
     if (fresh && !open) { if (st.forces?.ask === false) st.forces = null; st.view = st.forces ? 'forces' : st.fresh ? 'new' : 'start'; if (st.view === 'start') scene.showGallery(st.gallery); }
     render();
     if (again || told) { /* the next build starts by itself, or the message is on the screen already */ } else if (!stoppedByUser(e)) toast(e.message, 9000); else toast(hasBody() ? L('Przerwane. Poprzednia bryła została.', 'Stopped. The former body stays.') : L('Przerwane.', 'Stopped.'));
@@ -386,13 +386,21 @@ let events, whenFresh = () => {};
 /** `fn` runs whenever another window or an agent changed something. */
 export const onFresh = (fn) => { whenFresh = fn; };
 export const stopFollowing = () => events?.close();
+/** What came while the window watched the work of an agent (a view it asked for right after) was passed over: look once more when the work is over. */
+async function caughtUp() {
+  const s = await get('/api/state').catch(() => null);
+  if (!s || st.busy || s.active_operation) return;
+  if (s.state_version > st.program.state_version) { await take(s, ['body', 'lab'].includes(st.view) ? { keep: true } : undefined).catch(() => {}); render(); }
+  whenFresh();
+}
+
 export function followOthers() {
   if (typeof EventSource === 'undefined') return;
   events = new EventSource('/api/events');
   events.addEventListener('version', async (e) => {
     const said = JSON.parse(e.data);
     if (st.busy || !st.program) return;
-    if (said.active_operation && stepOf(said.active_operation) && ['body', 'lab'].includes(st.view)) { quietly(work('watch', untilIdle, { undoable: false })); return; }
+    if (said.active_operation && stepOf(said.active_operation) && ['body', 'lab'].includes(st.view)) { quietly(work('watch', untilIdle, { undoable: false }).then(caughtUp)); return; }
     if (said.state_version > st.program.state_version && !said.active_operation) { await take(null, ['body', 'lab'].includes(st.view) ? { keep: true } : undefined).catch(() => {}); if (!st.busy) render(); whenFresh(); }
   });
 }

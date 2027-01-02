@@ -12,11 +12,12 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import manifold3d as mf
 import numpy as np
 
+from biotopo.engine.cancel import report_progress
 from biotopo.print3d import grown_seams as gs
 from biotopo.print3d import seam_places as sp
 from biotopo.print3d import split_check as sc
 
-STYLES = ("grown_bud", "grown_liana", "grown_calyx", "grown_suture", "bio_wave_2d", "flat")
+STYLES = ("grown_bud", "grown_liana", "grown_calyx", "grown_smooth", "grown_suture", "bio_wave_2d", "flat")
 
 
 class Sheet:
@@ -80,6 +81,7 @@ def read_places(raw: Optional[Sequence[Any]]) -> List[Dict[str, Any]]:
             p = np.asarray(q["point_mm"], dtype=np.float64).reshape(3)
             d = None if q.get("slide_direction") is None else np.asarray(q["slide_direction"], dtype=np.float64).reshape(3)
             gap = None if q.get("clearance_mm") is None else float(q["clearance_mm"])
+            n = None if q.get("normal") is None else np.asarray(q["normal"], dtype=np.float64).reshape(3)
         except (KeyError, TypeError, ValueError) as exc:
             raise _refuse(f"Cięcie {i}: podaj punkt na gałęzi (point_mm: x, y, z).", f"Cut {i}: give a point on the branch (point_mm: x, y, z).", "bad_request") from exc
         joint = str(q.get("joint") or "auto").strip().lower()
@@ -90,9 +92,33 @@ def read_places(raw: Optional[Sequence[Any]]) -> List[Dict[str, Any]]:
         look = q.get("look")
         if look not in (None, "visible", "hidden"):
             raise _refuse(f"Cięcie {i}: wygląd szwu to visible (widoczny) albo hidden (schowany).", f"Cut {i}: the look of a seam is visible or hidden.", "bad_request")
-        out.append({"point": p, "joint": joint, "gap": gap, "hidden": None if look is None else look == "hidden", "slide": None if d is None else d / np.linalg.norm(d)})
-    if len(out) > 24:
-        raise _refuse("Wskaż najwyżej 24 miejsca cięcia.", "Point at no more than 24 places.", "bad_request")
+        if n is not None and not (np.isfinite(n).all() and 1e-6 < float(np.linalg.norm(n)) < 1e6):
+            raise _refuse(f"Cięcie {i}: kierunek gałęzi to trzy liczby.", f"Cut {i}: the direction of the branch is three numbers.", "bad_request")
+        cut = q.get("cut")
+        out.append({"point": p, "cut": None if cut is None else int(cut), "axis": None if n is None else n / np.linalg.norm(n), "joint": joint, "gap": gap, "hidden": None if look is None else look == "hidden", "slide": None if d is None else d / np.linalg.norm(d)})
+    most = 60 if any(q["cut"] is not None for q in out) else 24
+    if len(out) > most:
+        raise _refuse(f"Wskaż najwyżej {most} miejsc cięcia.", f"Point at no more than {most} places.", "bad_request")
+    return out
+
+
+def planned(man: mf.Manifold, places: Sequence[Dict[str, Any]]) -> List[Tuple[int, float, float, List[Dict[str, Any]]]]:
+    """Cuts made one after another, each across the piece that holds its places then (`split_proposals`): [(axis, at, at, places)]. A place added by hand, without a number, becomes the last cut,
+    square to the axis of the model that runs closest to its branch."""
+    size = float(np.linalg.norm(sc.box(man)[3:] - sc.box(man)[:3]))
+    groups: Dict[Any, List[Dict[str, Any]]] = {}
+    for i, p in enumerate(places):
+        groups.setdefault(p["cut"] if p["cut"] is not None else f"own {i}", []).append(p)
+    out = []
+    for key in sorted(groups, key=lambda k: (isinstance(k, str), k if isinstance(k, int) else 0, str(k))):
+        group = groups[key]
+        q = _inside(man, group[0]["point"], size)
+        if q is None:
+            raise _refuse("W jednym ze wskazanych punktów nie ma bryły. Wskaż miejsce na modelu.", "There is no body at one of the points. Point at the model.")
+        along = group[0]["axis"] if group[0]["axis"] is not None else _axis(man, q, size)[0]
+        a = int(np.argmax(np.abs(along)))
+        at = float(np.median([p["point"][a] for p in group])) if isinstance(key, int) else float(q[a])
+        out.append((a, at, at, [{**p, "point": p["point"] if isinstance(key, int) else q} for p in group]))
     return out
 
 
@@ -153,9 +179,28 @@ def _axis(man: mf.Manifold, q: np.ndarray, size: float) -> Tuple[np.ndarray, flo
     return best, least
 
 
+def _where_it_clicks(eng: Any, man: mf.Manifold, i: int, place: Dict[str, Any], q: np.ndarray, axis: np.ndarray) -> Tuple[np.ndarray, np.ndarray, Optional[Dict[str, Any]]]:
+    """A joint that clicks was chosen for this place. Where it cannot click here, the nearest place on the same branch where it can; (point, axis, what was moved and why)."""
+    from biotopo.print3d import click_places as cp
+
+    style = place["joint"] if place["joint"] != "auto" else eng.styles[0] if eng.mode == "manual" and eng.styles else ""
+    hidden = eng.hidden if place["hidden"] is None else place["hidden"]
+    if style not in sp.wc.CLICKS or place["slide"] is not None or place.get("chosen_by") == "program" or hidden and style == "grown_calyx":
+        return q, axis, None
+    report_progress(f"Cięcie {i}: sprawdzam, czy łączenie tu zaskoczy…", f"Cut {i}: seeing whether the joint can click here…")
+    bad, _got = cp.try_place(eng, man, q, axis, style, build=True)
+    if bad is None or not cp.separates(man, q, axis):                    # held at the other end too: several joints close at once, and no shift will make them click
+        return q, axis, None
+    report_progress(f"Cięcie {i}: {bad['pl']}. Szukam lepszego miejsca na tej gałęzi…", f"Cut {i}: {bad['en']}. Looking for a better place on this branch…")
+    got = cp.nearest(eng, man, q, axis, style)
+    if got is None:
+        return q, axis, None
+    return got["point"], got["axis"], {"mm": round(got["far"], 1), "to": [round(float(v), 1) for v in got["point"]], "why": bad}
+
+
 def cut_branches(eng: Any, man: mf.Manifold, places: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     """Cut the model at the given places. Fills parts, seams and cuts of the engine; returns {"parts", "steps"} like `SiteSplitter.split`."""
-    from biotopo.print3d.site_split import JOINTS, SplitRefused, _Cut, _perimeter, joint_fits
+    from biotopo.print3d.site_split import JOINTS, SplitRefused, _Cut, _perimeter, click_facts, joint_fits, row_of
 
     size = float(np.linalg.norm(sc.box(man)[3:] - sc.box(man)[:3]))
     spots: List[Dict[str, Any]] = []
@@ -164,10 +209,11 @@ def cut_branches(eng: Any, man: mf.Manifold, places: Sequence[Dict[str, Any]]) -
         if q is None:
             raise _refuse(f"Cięcie {i}: w tym punkcie nie ma gałęzi. Wskaż miejsce na modelu.", f"Cut {i}: there is no branch at this point. Point at the model.")
         try:
-            axis, _area = _axis(man, q, size)
+            axis = p["axis"] if p.get("axis") is not None else _axis(man, q, size)[0]
         except ValueError as exc:
             raise _refuse(f"Cięcie {i}: w tym punkcie nie ma gałęzi. Wskaż miejsce na modelu.", f"Cut {i}: there is no branch at this point. Point at the model.") from exc
-        spots.append({"i": i, "place": p, "axis": axis if axis[int(np.argmax(np.abs(axis)))] > 0 else -axis, "q": q, "gap": p["gap"] if p["gap"] is not None else eng.g})
+        q, axis, moved = _where_it_clicks(eng, man, i, p, q, axis)
+        spots.append({"i": i, "place": p, "axis": axis if axis[int(np.argmax(np.abs(axis)))] > 0 else -axis, "q": q, "moved": moved, "gap": p["gap"] if p["gap"] is not None else eng.g})
     # Branches that run the same way get one common direction, so that they can go together.
     free = list(spots)
     while free:
@@ -224,9 +270,16 @@ def cut_branches(eng: Any, man: mf.Manifold, places: Sequence[Dict[str, Any]]) -
     while True:
         for s in spots:
             if s["place"]["gap"] is None:
-                s["gap"] = eng.gap(s["style"])
-        if eng.swell:
-            more = [m.transform(np.column_stack([s["rot"].T, np.zeros(3)]).tolist()) for s in spots if s["style"] in sp.GROWN for m in [sp.swell(s["cut"].bodies[0], s["spot"])] if m is not None]
+                s["gap"] = eng.gap(s["style"], s["site"])
+        if eng.swell or any(s["site"]["click"] for s in spots):
+            for s in [q for q in spots if q["site"]["click"]]:            # is there room for the sepals; if not, the calyx for glue
+                try:
+                    sp.swell(s["cut"].bodies[0], s["spot"])
+                except sp.NoPlace as exc:
+                    eng.no_wedge(s["site"], exc.why)
+                    _choose_way(s["pack"], joint_fits, eng)
+                    s["gap"] = eng.gap(s["style"], s["site"]) if s["place"]["gap"] is None else s["place"]["gap"]
+            more = [m.transform(np.column_stack([s["rot"].T, np.zeros(3)]).tolist()) for s in spots if s["style"] in sp.GROWN and (eng.swell or s["site"]["click"]) for m in [sp.swell(s["cut"].bodies[0], s["spot"])] if m is not None]
             if more:
                 man = mf.Manifold.batch_boolean([slim, *more], mf.OpType.Add)
                 for s in spots:
@@ -234,6 +287,7 @@ def cut_branches(eng: Any, man: mf.Manifold, places: Sequence[Dict[str, Any]]) -
         gaps: List[mf.Manifold] = []
         try:
             for s in spots:
+                report_progress(f"Wycinam łączenie {len(gaps) + 1} z {len(spots)}…", f"Cutting joint {len(gaps) + 1} of {len(spots)}…")
                 gaps.append(_grow(s))
             break
         except SplitRefused:                                             # the shape itself had no room: with consent the next joint in the queue, from the start
@@ -277,10 +331,10 @@ def cut_branches(eng: Any, man: mf.Manifold, places: Sequence[Dict[str, Any]]) -
             "style": style, "kind": site["kind"], "load": site["load"], "size_mm": [round(site["long"], 1), round(site["thick"] if site["kind"] in ("plate", "tube", "shell") else site["short"], 1)],
             "center_mm": g["centre"], "normal": g["axis"], "tried": site["tried"], "site": site, "spots": [(q, 0.0) for q in g["skin"]], "cut": s["i"], "grid": [(g["below"], g["above"])], "side_a": g["below"], "side_b": g["above"],
             "ball": min(0.4, 0.15 * site["inscribed"]), "slope_deg": round(math.degrees(math.atan(2.0 * math.pi * seam.cycles * seam.height / max(seam.sec.long, 1e-6))), 1) if isinstance(seam, Sheet) else 0.0, "lean_deg": 0.0, "lock_box": bb, "clearance_mm": s["gap"], "gap_mm": s["gap"], "own_gap": s["place"]["gap"] is not None, "hidden": bool(site["quiet"]), "shows": site["shows"], "among": [[first + 1 + k] for k in s["ends"]],
-            "grown": {"height_mm": round(2.0 * seam.height if isinstance(seam, Sheet) else seam.span[1] - seam.span[0] - 3.0, 1), **({"petals": seam.n} if hasattr(seam, "n") else {"lobes": seam.lobes, "neck_mm": round(seam.neck, 1)} if hasattr(seam, "lobes") else {}), "shifted_mm": s["spot"]["off"]},
-            "holds": bool(JOINTS[style]["holds"]), "swapped": bool(s["asked"]) and style not in s["asked"],
+            "grown": {"height_mm": round(2.0 * seam.height if isinstance(seam, Sheet) else seam.span[1] - seam.span[0] - 3.0, 1), **({"petals": seam.n} if hasattr(seam, "n") else {"lobes": seam.lobes, "neck_mm": round(seam.neck, 1)} if hasattr(seam, "lobes") else {}), "shifted_mm": s["spot"]["off"], **click_facts(site)},
+            **({"row": row_of(s["spot"], back)} if site["click"] else {}), "holds": bool(JOINTS[style]["holds"]), "swapped": bool(s["asked"]) and style not in s["asked"],
         })
-        eng.cuts.append({"axis": "XYZ"[int(np.argmax(np.abs(s["axis"])))], "at_mm": round(float(s["q"][int(np.argmax(np.abs(s["axis"])))]), 2), "seams": [len(eng.seams)], "point_mm": [round(float(v), 2) for v in s["place"]["point"]],
+        eng.cuts.append({"axis": "XYZ"[int(np.argmax(np.abs(s["axis"])))], "at_mm": round(float(s["q"][int(np.argmax(np.abs(s["axis"])))]), 2), "seams": [len(eng.seams)], "point_mm": [round(float(v), 2) for v in s["place"]["point"]], **({"moved_mm": s["moved"]["mm"], "moved_to_mm": s["moved"]["to"], "moved_because": s["moved"]["why"]} if s["moved"] else {}),
                          "normal": [round(float(v), 4) for v in back[:, 2]]})
     steps, there = [], [int(np.argmax(vol))]
     for w, pack in order:
@@ -366,12 +420,28 @@ def _choose_way(pack: List[Dict[str, Any]], joint_fits: Any, eng: Any) -> None:
                         break
                     except sp.NoPlace as exc:
                         bad = exc.why
+                        if site["click"]:                                # sepals need a longer straight stretch: the older calyx may still have room
+                            eng.no_wedge(site, bad)
+                            eng.look(site, style)
+                            old = joint_fits(style, site, site["single"], eng.nozzle)      # the older calyx does not go into every section the wedge goes into
+                            if old is not None:
+                                site["tried"].append((style, bad))      # the reason of the wedge, not of the petals that nobody asked for
+                                continue
+                            try:
+                                s["spot"] = sp.set_seam(cut.bodies[0], site, cut.centre3(site), style, local)
+                                s["style"], s["wished"], site["spot"] = style, None, s["spot"]
+                                break
+                            except sp.NoPlace as again:
+                                bad = again.why
                     except gs.CannotGrow:
                         bad = sp.two("przekrój jest w tym miejscu zbyt nieregularny", "the section is too irregular here")
                 site["tried"].append((style, bad))
             if s["spot"] is None:
                 last = site["tried"][-1][1] if site["tried"] else reason
                 reason = {"pl": f"Cięcie {s['i']}: {last['pl']}", "en": f"Cut {s['i']}: {last['en']}"}
+                if any(q in sp.wc.CLICKS for q in s["asked"]):
+                    fix = sp.click_help(next(q for q in s["asked"] if q in sp.wc.CLICKS), site)
+                    reason = {"pl": f"{reason['pl']}. Pomoże to: {fix['pl']}", "en": f"{reason['en']}. This will help: {fix['en']}"}
                 offer = _offer(s) if not eng.allow_substitute else None
                 done = False
                 break

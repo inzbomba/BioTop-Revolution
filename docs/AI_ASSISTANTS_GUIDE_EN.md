@@ -104,7 +104,7 @@ Alternatively (or alongside the skill), attach the **MCP (`stdio`)** server from
 
 ## 3. Antigravity IDE Integration (`biotopo-studio` MCP & Critic Mode)
 
-**Antigravity IDE** communicates with BIOTOP via the native MCP server (`biotopo-studio`, 20 tools).
+**Antigravity IDE** communicates with BIOTOP via the native MCP server (`biotopo-studio`, 39 tools).
 
 ### First connection (once):
 1. Start BioTop, open **Who makes it** (the word “Change” beside the name of the AI) and press **Connect** at **Antigravity**.
@@ -142,6 +142,29 @@ The agent gets the same design prompt as the AI on the screen of the program and
 5. Hand over `body_file` as it is. The project stays in the program and the user can go on changing it.
 
 The generator makes exact things, too: a flat top (`flat_top`), a flat bottom (`flat_base_cut`), a screw hole (an `anchor` zone with `hole_radius`), a free place (`keep_out`), a cut (`cutout`) and sizes in millimetres. A plate (`plate`) ends half its thickness beyond its first and last point: a board 800 mm long and 18 mm thick has them at -391 and 391.
+
+### Split into parts and join them with a Calyx (v1.8.1)
+
+The person says: “This is larger than my printer. Split it into parts that I can push together without glue”.
+
+1. **Have a body ready.** The project is open at stage 3 (`biotopo_build_form`), or load a body made elsewhere (`biotopo_check_body`). The joint that clicks goes into any solid section from 9 mm thick (a round rod from 14 mm, the smooth calyx 4 mm more): a branch, a flattened limb, a leg, a beam, several branches in one cut. Thin boards and plates usually end up glued, so do not promise a click there: the reason is at the seam in `clicks_not_because`. The program draws the petals for the section. It needs a straight stretch free of forks: about 17 mm to each side on a round branch, about 24 mm on other sections. Not in tubes or openwork.
+2. **Show where to divide.** `biotopo_propose_cuts(printer_profile="creality_k1", split_style="grown_calyx")` gives 1–3 layouts of cuts with a picture and a reason for every place, and divides nothing. Show them to the person or take the first, and pass its `places` as `cut_places`. In the window the same is in the Studio, department “Print”, “Where to divide”.
+   **Split.** `biotopo_run_stage(4, split_for_bed=True, split_mode="manual", split_style="grown_calyx", allow_substitute=True, printer_profile="creality_k1")`. Without a step on the skin: `split_style="grown_smooth"`. You need not give places: the program looks along the branches for points where the joint clicks and the parts fit the bed. When the person points at a place: `cut_places=[{"point_mm": [x, y, z], "joint": "grown_calyx"}]`; if it will not do, the program takes the nearest good place on the same branch and says so in the notice `place_moved`.
+   The split runs in the background. With `split_status: running` ask `biotopo_split_progress(split_id)` for the result; do not start again and do not change the project meanwhile. Without MCP: `POST /api/stage/print_prep` with `"background": true`, then `GET /api/split/progress?id=…&wait_s=20`.
+3. **Check** in `split_report`:
+   - `assembly_verification.ok` is `true` and every step in `assembly` has `ok: true`;
+   - `seams[].grown.clicks`: `true` = printed upright it clicks twice and holds without glue (a joint named in the notice `joint_leans` or `joint_down` may not click: tell the person to have glue ready); `false` = the reason is in `clicks_not_because` and that joint needs glue over its whole face;
+   - `seams[].grown.printed`: `true` only for round branches of about 19–27 mm, whose pairs were printed. When `false`, say plainly: “calculated, not yet printed; print a sample of the seam alone first”;
+   - `seams[].grown.push_n` and `how_to_push`: a rough estimate of the force to push the parts in, and advice (hands, the weight of the body, a carpenter's clamp; a long seam step by step from one end). Nobody has measured this force. `glue_cm2` and `glue_times`: the area for glue and how many times more than in a plain cut;
+   - `seams[].grown.press_limit_n`: a rough calculation of how hard the branch may be pressed along its length; `notices`: read all of them.
+   Where a joint does not click, correct the project as `clicks_if` says (e.g. “make the branch at least 14 mm thick”) or the notice `clicks_need_shape` (which piece is too large and what to change), and split again. Most often a thicker section, a straight stretch at the seam or a base smaller than the bed will do. The surest is a round branch of 19–27 mm, because such pairs were printed.
+4. **Show the result.** A picture of the parts apart: `biotopo_show_view({"exploded": true})` (the window of the program has to be open). Then give the number of parts and plates, the order from `assembly[].text` and `zip_path`. The package holds a guide in PL and EN with a picture of every step.
+5. **Tell the person:** bring the dots into one line (`dots`, as many on both parts) then word for word: “Push until the second click. After the first one it can still be taken apart, after the second one it holds for good.” The part goes in up to about 2 mm deeper than in the picture. So try the fit only up to the first click. Print one pair first: 20% infill and 4 walls are enough to try the click.
+
+6. **Printing.** Give the person the `plates/*.3mf` files of the package, not the bare STL files: there the parts stand with the joint to the top, and under a branch there is a stand added by the program (a cup round the tip, props higher up when the branch is slender). Supports of the slicer: “on build plate only”. The stand is snapped off after printing. The notice `joint_leans` names the joint that could not stand upright and comes out worse: pass it on plainly.
+
+**Do not promise:** nobody has measured the force; pairs of 14, 22 and about 25 mm were printed in PLA on one printer. The wedge does not like being pressed along the branch, so do not propose it where somebody stands or sits.
+**Principle:** force should pass through a large face and many layers of the print, never through a thin tooth in one layer.
 
 ### Helpers: preview of the force paths and the check of a foreign body (v1.6)
 

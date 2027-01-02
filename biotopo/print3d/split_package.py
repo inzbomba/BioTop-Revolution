@@ -26,8 +26,12 @@ def plate_3mf(plate: Dict[str, Any], parts: Dict[int, Any], labels: Dict[int, st
         m = parts[p["part_id"]].to_mesh()
         a = np.asarray(p["matrix"], dtype=np.float64)
         v = np.asarray(m.vert_properties, dtype=np.float64)[:, :3] @ a[:, :3].T + a[:, 3]
+        t = np.asarray(m.tri_verts, dtype=np.int64)
+        if p.get("_stand") is not None:                                    # the part and its stand are one object: they are printed together
+            both = (parts[p["part_id"]].transform(a.tolist()) + p["_stand"]).to_mesh()
+            v, t = np.asarray(both.vert_properties, dtype=np.float64)[:, :3], np.asarray(both.tri_verts, dtype=np.int64)
         v[:, 2] -= v[:, 2].min()                                           # exactly on the bed, whatever the rounding
-        objects.append(_format_mesh_xml(k, labels[p["part_id"]], trimesh.Trimesh(v, np.asarray(m.tri_verts, dtype=np.int64), process=False), digits=6))      # with four digits two corners of a fine seam once fell together and the part was no longer closed
+        objects.append(_format_mesh_xml(k, labels[p["part_id"]], trimesh.Trimesh(v, t, process=False), digits=6))      # with four digits two corners of a fine seam once fell together and the part was no longer closed
     model = (f'<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="{MODEL_NS}">\n  <metadata name="Title">{_xml_escape(title)}</metadata>\n  <resources>\n' + "\n".join(objects)
              + "\n  </resources>\n  <build>\n" + "\n".join(f'    <item objectid="{k}"/>' for k in range(1, len(objects) + 1)) + "\n  </build>\n</model>\n")
     buf = io.BytesIO()

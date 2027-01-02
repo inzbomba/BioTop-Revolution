@@ -953,6 +953,69 @@ _PAID_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "XAI_API_
 _SIGNED_IN: Dict[Tuple[str, str], Tuple[float, Optional[bool]]] = {}       # (provider, program) -> when it was asked, what it said
 
 
+class NotWithoutAI(ValueError):
+    """Without an AI the program has a few ready patterns; a thing that is none of them used to come out as the example bracket with the words of the user under it."""
+
+    pl = ("Bez AI program nie umie zaprojektować tej rzeczy: ma tylko kilka gotowych wzorów (np. wspornik, uchwyt, stojak, lampa, wazon, krzesło, altana). Nic się nie zmieniło. "
+          "Podłącz AI albo wybierz w Atlasie „Mój czat”: program przygotuje polecenie do zwykłego czatu, a Ty wkleisz jego odpowiedź.")
+    en = ("Without an AI the program cannot design this thing: it has only a few ready patterns (e.g. a bracket, a holder, a stand, a lamp, a vase, a chair, a gazebo). Nothing has changed. "
+          "Connect an AI or choose “My chat” in the Atlas: the program prepares the request for an ordinary chat and you paste its answer.")
+
+    def __init__(self) -> None:
+        super().__init__(f"{self.pl} / {self.en}")
+
+
+# the example bracket is a fair answer only to these words
+_BRACKET = re.compile(r"wsporni|podpor|podpór|konsol|półk|polk|ramię|ramie|hak\b|wieszak|kość|kosc|kości|kosci|udow|trabekul|wolff|bracket|cantilever|support|shelf|hook|hanger|\bbone|femur|\barm\b", re.I)
+
+
+class AnswerStopped(RuntimeError):
+    """The provider of the AI cut its own answer off (a safety filter, often a false alarm). There is nothing to repair: what came is not a
+    design, and asking again for the same by itself would only cost the user minutes. He hears it and decides."""
+
+    def __init__(self, why: str = "") -> None:
+        super().__init__("Dostawca AI przerwał odpowiedź" + (f" ({why})" if why else ""))
+
+
+_CUT_OFF = {"refusal", "content_filter", "safety", "prohibited_content", "blocklist", "recitation", "spii"}
+
+
+def _not_cut_off(reason: Any, details: Any = None) -> None:
+    """Raises `AnswerStopped` when the provider says that it stopped the answer itself."""
+    if str(reason or "").strip().lower() in _CUT_OFF:
+        raise AnswerStopped(str((details or {}).get("category") or reason) if isinstance(details, dict) else str(reason))
+
+
+def _has_json(text: str) -> bool:
+    try:
+        return isinstance(json.loads(text[text.index("{"): text.rindex("}") + 1]), dict)
+    except ValueError:
+        return False
+
+
+def claude_answer(out: str) -> str:
+    """The text of `claude -p --output-format=json`. Text that is no such report (an older program) goes on as it is.
+
+    After the filter stopped an answer, Claude Code asks the model once more by itself and ends normally, with a few words instead of a design
+    (1 January 2027: two stops, then "I cannot create the same content again"). Only `safety_stops` tells; without it the program tried to repair these words.
+    """
+    try:
+        said = json.loads(out.strip().splitlines()[-1] if out.strip() else "")
+    except ValueError:
+        return out
+    if isinstance(said, list):                                            # with --verbose: all the messages, the report is the last one
+        said = next((q for q in reversed(said) if isinstance(q, dict) and q.get("type") == "result"), None)
+    if not isinstance(said, dict) or said.get("type") != "result":
+        return out
+    text = str(said.get("result") or "")
+    _not_cut_off(said.get("stop_reason"), said.get("stop_details"))
+    if int(said.get("safety_stops") or 0) > 0 and not _has_json(text):
+        raise AnswerStopped("safety_stops")
+    if said.get("is_error"):
+        raise RuntimeError(text or str(said.get("subtype") or "Claude Code: błąd"))
+    return text
+
+
 def _format_provider_error(exc: Exception) -> str:
     """Format LLM/CLI errors concisely without dumping full SYSTEM_PROMPT command args or the key in the address of a request."""
     if isinstance(exc, subprocess.TimeoutExpired):                    # its own text is the whole command, and the time would be cut off
@@ -1375,6 +1438,7 @@ class AIRouter:
     def _normalize_provider(provider: str) -> str:
         raw = (provider or "").strip()
         aliases = {
+            "heuristic": "heuristic_bionic",                            # the classic Studio and the variants ask under this name
             "subscription_bridge": "antigravity_mcp",
             "codex": "codex_cli",
             "openai_codex": "codex_cli",
@@ -1622,7 +1686,7 @@ class AIRouter:
                 raise RuntimeError("Nie znaleziono binarnego pliku `claude`.")
             model = (model_name or "sonnet").strip()
             # The AI designs, it does not walk the disk: without tools it answers at once; with them it read the source of the program for 10-15 minutes.
-            cmd = [self.claude_bin, "-p", "--tools=Read" if imgs else "--tools=", "--strict-mcp-config"]
+            cmd = [self.claude_bin, "-p", "--tools=Read" if imgs else "--tools=", "--strict-mcp-config", "--output-format=json"]       # as JSON, because the plain text does not say that a filter cut it off
             if model and model != "default":
                 cmd.extend(["--model", model])
             if eff in ("low", "medium", "high", "xhigh", "max"):
@@ -1645,11 +1709,11 @@ class AIRouter:
                 prompt_with_imgs = prompt
             prompt_with_imgs = alone(prompt_with_imgs)
             try:
-                return self._call_cli(cmd, timeout_sec=max(90.0, timeout_sec), stdin_text=prompt_with_imgs)
+                return claude_answer(self._call_cli(cmd, timeout_sec=max(90.0, timeout_sec), stdin_text=prompt_with_imgs))
             except RuntimeError as exc:
                 if "unknown option" not in str(exc) and "argument missing" not in str(exc):
                     raise
-                old = cmd[:2] + cmd[4:]                    # an older Claude Code without these switches
+                old = cmd[:2] + cmd[5:]                    # an older Claude Code without these switches
                 return self._call_cli(old, timeout_sec=max(90.0, timeout_sec), stdin_text=prompt_with_imgs)
 
         if norm_prov == "codex_cli":
@@ -1802,7 +1866,7 @@ class AIRouter:
                 spec = (
                     current_spec.model_copy(deep=True)
                     if (refine and current_spec)
-                    else self._synthesize_bionic_spec(user_prompt, None, design_preferences=design_preferences)
+                    else self._synthesize_bionic_spec(user_prompt, None, design_preferences=design_preferences, any_thing=True)
                 )
                 spec = apply_design_preferences(spec, design_preferences)
                 warn = (
@@ -1862,6 +1926,7 @@ class AIRouter:
             user_prompt,
             current_spec if refine else None,
             design_preferences=design_preferences,
+            any_thing=True,                                       # the warning says that this is not the answer of the model
         )
         return spec, used_label, warning_msg
 
@@ -1962,6 +2027,7 @@ class AIRouter:
                 cwd=empty,
             )
         if proc.returncode != 0:
+            claude_answer(proc.stdout)                                     # a report with its own reason comes before the bare code
             raise RuntimeError(proc.stderr.strip() or proc.stdout.strip()[:400] or f"CLI exit code {proc.returncode}")
         return proc.stdout
 
@@ -2011,6 +2077,7 @@ class AIRouter:
             body["max_tokens"] = 6144
             resp = httpx.post("https://api.anthropic.com/v1/messages", headers=headers, json=body, timeout=timeout_sec)
         resp.raise_for_status()
+        _not_cut_off(resp.json().get("stop_reason"), resp.json().get("stop_details"))
         blocks = resp.json().get("content", [])
         return "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
 
@@ -2051,6 +2118,7 @@ class AIRouter:
             resp = httpx.post(url, headers=headers, json={"contents": [{"parts": parts}], "generationConfig": gen_cfg}, timeout=timeout_sec)
         resp.raise_for_status()
         cands = resp.json().get("candidates", [])
+        _not_cut_off((resp.json().get("promptFeedback") or {}).get("blockReason") or (cands[0].get("finishReason") if cands else None))
         if not cands:
             raise RuntimeError("Gemini API zwróciło pustą listę kandydatów.")
         res_parts = cands[0].get("content", {}).get("parts", [])
@@ -2116,7 +2184,9 @@ class AIRouter:
                 timeout=timeout_sec,
             )
         resp.raise_for_status()
-        return resp.json()["choices"][0]["message"]["content"]
+        choice = resp.json()["choices"][0]
+        _not_cut_off("content_filter" if choice["message"].get("refusal") else choice.get("finish_reason"))
+        return choice["message"]["content"]
 
     def _call_codex_cli(
         self,
@@ -2256,7 +2326,9 @@ class AIRouter:
             body.pop("reasoning_effort", None)
             resp = httpx.post(base_url, headers=headers, json=body, timeout=timeout_sec)
         resp.raise_for_status()
-        return resp.json()["choices"][0]["message"]["content"]
+        choice = resp.json()["choices"][0]
+        _not_cut_off("content_filter" if choice["message"].get("refusal") else choice.get("finish_reason"))
+        return choice["message"]["content"]
 
     @staticmethod
     def extract_json_spec_with_error(text: str) -> Tuple[Optional[BionicSpec], Optional[str]]:
@@ -2353,8 +2425,11 @@ class AIRouter:
         prompt: str,
         current_spec: Optional[BionicSpec] = None,
         design_preferences: Optional[Dict[str, Any]] = None,
+        any_thing: bool = False,
     ) -> BionicSpec:
-        """Rule-based biomimetic parser supporting Character-First prefs, stress/SF keywords & 3D presets."""
+        """Rule-based biomimetic parser supporting Character-First prefs, stress/SF keywords & 3D presets.
+
+        A new thing that no pattern fits raises `NotWithoutAI`; `any_thing`: a stand-in that the caller itself calls a stand-in."""
         p_low = prompt.lower()
         has_existing_geometry = current_spec is not None and bool(current_spec.zones or current_spec.strokes)
 
@@ -2560,8 +2635,10 @@ class AIRouter:
                 )
         elif any(k in p_low for k in ["dron", "pająk", "quad", "silnik"]) or re.search(r"\b(?:4x|cztery\s+silnik\w*)\b", p_low):
             base = PRESETS["arboreal_drone_mount"].model_copy(deep=True)
-        elif any(k in p_low for k in ["gyroid", "most", "symetrycz", "skrzyd", "motyl", "tpms"]):
+        elif any(k in p_low for k in ["gyroid", "most", "symetrycz", "skrzyd", "motyl", "tpms"]) and not re.search(r"mostek|mostk", p_low):       # a stem of a bicycle or a bridge of a guitar is no bridge
             base = PRESETS["gyroid_aero_bridge"].model_copy(deep=True)
+        elif current_spec is None and not any_thing and not _BRACKET.search(p_low):
+            raise NotWithoutAI()
         else:
             base = (current_spec or PRESETS["femur_cantilever"]).model_copy(deep=True)
 

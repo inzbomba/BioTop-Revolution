@@ -105,7 +105,7 @@ Alternatywnie (lub równolegle) możesz podpiąć serwer **MCP (`stdio`)** z [`i
 
 ## 3. Integracja z Antigravity IDE (MCP `biotopo-studio` i tryb Krytyka)
 
-**Antigravity IDE** komunikuje się z BIOTOP przez natywny serwer MCP (`biotopo-studio`, 20 narzędzi).
+**Antigravity IDE** komunikuje się z BIOTOP przez natywny serwer MCP (`biotopo-studio`, 39 narzędzi).
 
 ### Pierwsze połączenie (raz):
 1. Uruchom BioTop, otwórz **Kto tworzy** (napis „Zmień” obok nazwy AI) i przy **Antigravity** naciśnij **Podłącz**.
@@ -143,6 +143,29 @@ Agent dostaje to samo polecenie projektowe co AI na ekranie programu i oddaje br
 5. Oddaj `body_file` bez przeróbek. Projekt zostaje w programie i użytkownik może go dalej zmieniać.
 
 Generator robi też rzeczy dokładne: płaski wierzch (`flat_top`), płaski spód (`flat_base_cut`), otwór na śrubę (strefa `anchor` z `hole_radius`), miejsce wolne (`keep_out`), wycięcie (`cutout`) i wymiary w milimetrach. Płyta (`plate`) kończy się o pół grubości za skrajnymi punktami: deska 800 mm o grubości 18 mm ma punkty w -391 i 391.
+
+### Podziel na części i połącz Kielichem (v1.8.1)
+
+Człowiek mówi: „To jest większe niż moja drukarka. Podziel na części, które się wciska, bez kleju”.
+
+1. **Przygotuj bryłę.** Projekt jest otwarty i ma etap 3 (`biotopo_build_form`) albo wczytaj cudzą bryłę (`biotopo_check_body`). Łączenie na klik działa na dowolnym pełnym przekroju od 9 mm grubości (okrągły pręt od 14 mm, gładki kielich o 4 mm więcej): gałąź, spłaszczony konar, noga, belka, kilka gałęzi w jednym cięciu. Cienkie blaty i płyty wychodzą zwykle na klej, więc nie obiecuj tam kliku: powód jest przy szwie w `clicks_not_because`. Kształt płatków dobiera program. Potrzebny jest prosty odcinek bez rozwidleń: ok. 17 mm w każdą stronę na okrągłej gałęzi, ok. 24 mm na innych przekrojach. Nie działa na rurze i ażurze.
+2. **Pokaż, gdzie podzielić.** `biotopo_propose_cuts(printer_profile="creality_k1", split_style="grown_calyx")` oddaje 1–3 układy cięć z obrazem i powodem każdego miejsca, niczego nie dzieląc. Pokaż je człowiekowi albo weź pierwszy, a jego `places` podaj jako `cut_places` przy podziale. W oknie to samo jest w Studiu, dział „Druk”, „Gdzie podzielić”.
+   **Podziel.** `biotopo_run_stage(4, split_for_bed=True, split_mode="manual", split_style="grown_calyx", allow_substitute=True, printer_profile="creality_k1")`. Bez progu na skórze: `split_style="grown_smooth"`. Miejsc nie musisz podawać: program sam szuka na gałęziach punktów, w których łączenie zaskoczy, a części zmieszczą się na stole. Gdy człowiek wskaże konkretne: `cut_places=[{"point_mm": [x, y, z], "joint": "grown_calyx"}]`; jeśli tam się nie da, program bierze najbliższe dobre miejsce na tej samej gałęzi i mówi o tym w uwadze `place_moved`.
+   Podział liczy się w tle. Przy `split_status: running` pytaj `biotopo_split_progress(split_id)` po wynik; nie zaczynaj od nowa i nie zmieniaj w tym czasie projektu. Bez MCP: `POST /api/stage/print_prep` z `"background": true`, potem `GET /api/split/progress?id=…&wait_s=20`.
+3. **Sprawdź** w `split_report`:
+   - `assembly_verification.ok` jest `true`, każdy krok w `assembly` ma `ok: true`;
+   - `seams[].grown.clicks`: `true` = wydrukowane pionowo klika dwa razy i trzyma bez kleju (łączenie wymienione w uwadze `joint_leans` albo `joint_down` może nie kliknąć: powiedz człowiekowi, żeby miał klej); `false` = powód w `clicks_not_because`, to łączenie trzeba skleić na całej powierzchni;
+   - `seams[].grown.printed`: `true` tylko dla okrągłych gałęzi ok. 19–27 mm, których pary wydrukowano. Przy `false` powiedz wprost: „policzone, jeszcze niewydrukowane, najpierw wydrukuj próbkę samego szwu”;
+   - `seams[].grown.push_n` i `how_to_push`: zgrubny szacunek siły wciskania i rada (ręce, ciężar ciała, ścisk stolarski; długi szew po kolei od jednego końca). Nikt tej siły nie mierzył. `glue_cm2` i `glue_times`: pole na klej i ile razy więcej niż przy płaskim cięciu;
+   - `seams[].grown.press_limit_n`: zgrubny rachunek, ile wolno ścisnąć wzdłuż gałęzi; `notices`: przeczytaj wszystkie.
+   Gdy gdzieś nie klika, popraw projekt tak, jak mówi `clicks_if` (np. „pogrub gałąź do co najmniej 14 mm”) albo uwaga `clicks_need_shape` (który kawałek jest za duży i co zmienić), i podziel jeszcze raz. Najczęściej pomaga grubszy przekrój, prosty odcinek przy szwie albo podstawa mniejsza od stołu. Najpewniejsza jest okrągła gałąź 19–27 mm, bo taką wydrukowano.
+4. **Pokaż wynik.** Obraz części osobno: `biotopo_show_view({"exploded": true})` (okno programu musi być otwarte). Potem podaj liczbę części i stołów, kolejność z `assembly[].text` i ścieżkę `zip_path`. W paczce jest instrukcja PL i EN z obrazkiem każdego kroku.
+5. **Powiedz człowiekowi:** ustaw kropki jedna nad drugą (`dots`, tyle samo na obu częściach), potem dosłownie: „Wciskaj do drugiego kliknięcia. Po pierwszym można jeszcze rozłączyć, po drugim trzyma na stałe.” Część siada do ok. 2 mm głębiej niż na obrazku. Przymierza się więc tylko do pierwszego kliknięcia. Najpierw wydrukuj jedną parę: 20% wypełnienia i 4 obrysy wystarczą do próby kliknięcia.
+
+6. **Druk.** Daj człowiekowi pliki `plates/*.3mf` z paczki, nie gołe STL: części stoją tam łączeniem do góry, a pod gałęzią jest podstawka dodana przez program (kubek na czubku, podpórki wyżej, gdy gałąź jest smukła). Podpory slicera: „tylko ze stołu”. Po druku podstawkę się odłamuje. Uwaga `joint_leans` w `notices` mówi, które łączenie nie mogło stać pionowo i wyjdzie gorzej: przekaż ją wprost.
+
+**Nie obiecuj:** siły nikt nie zmierzył; wydrukowano pary 14, 22 i ok. 25 mm z PLA na jednej drukarce. Klin źle znosi ściskanie wzdłuż gałęzi, więc nie proponuj go tam, gdzie ktoś staje albo siada.
+**Zasada:** siła ma przechodzić dużą powierzchnią przez wiele warstw druku, nigdy przez cienki ząbek w jednej warstwie.
 
 ### Pomocnicze: podgląd dróg sił i kontrola obcej bryły (v1.6)
 

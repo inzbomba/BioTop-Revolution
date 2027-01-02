@@ -78,7 +78,7 @@ def inverse(m: np.ndarray) -> np.ndarray:
 
 def pad_of(sec: "Section") -> float:
     """Free room round the section inside the tool: more for a thick branch, which may widen more along the same seam."""
-    return PAD + 0.2 * max(0.0, sec.d - 20.0)
+    return PAD + 0.2 * max(0.0, sec.d - 20.0) + float(getattr(sec, "inside", 0.0)) + float(getattr(sec, "more", 0.0))      # `inside`: the section is a core that lies this deep under the skin; `more`: a wall may widen more than a branch
 
 
 def _axes(lo: np.ndarray, hi: np.ndarray, h: float) -> List[np.ndarray]:
@@ -610,10 +610,16 @@ def tools(man: mf.Manifold, seam: Any, clearance: float, h: Optional[float] = No
     h = max(h, (volume / 6.0e6) ** (1.0 / 3.0))
     lip = max(LIP if lip is None else lip, 0.05)
     whole, branch = _branch_in(man, lo, hi, sec)
+    if hasattr(seam, "regions"):                                          # a wedge for a section of any shape makes its two places itself, on a grid that is fine only across
+        return _tools(man, sec, whole, branch, *seam.regions(net_lo, net_hi), lo, hi, z0, z1)
     dense = 0.45 if sec.d < 20.0 else 0.6
     c, n = _skin(branch, np.array([lo[0], lo[1], max(lo[2], z0 - 2.0)]), np.array([hi[0], hi[1], min(hi[2], z1 + 2.0)]), dense)
     ax = _axes(net_lo, net_hi, h)
     x, y, z = _net(ax)
+    if hasattr(seam, "walls"):                                            # a wedge has two walls of its own, not one gap everywhere
+        wall_up, wall_low = seam.walls(x, y, z, h)
+        light = min(FINE, 0.08 * clearance)
+        return _tools(man, sec, whole, branch, _solid(wall_up, ax, h).simplify(light), _solid(wall_low, ax, h).simplify(light), lo, hi, z0, z1)
     j = _square_on(np.asarray(seam.field(x, y, z), dtype=np.float32), h)
     # Distance from the skin with a sign: no edge on the skin itself, so the rim comes out smooth. Needed only close to the seam.
     blunt = lip * BLUNT / LIP
@@ -642,6 +648,11 @@ def tools(man: mf.Manifold, seam: Any, clearance: float, h: Optional[float] = No
     # Flat stretches of the seam do not need the triangles of the grid; every later cut would drag them along.
     light = min(FINE, 0.08 * clearance)
     up, low = _solid(j - 0.5 * clearance - rim, ax, h).simplify(light), _solid(-j - 0.5 * clearance - rim, ax, h).simplify(light)
+    return _tools(man, sec, whole, branch, up, low, lo, hi, z0, z1)
+
+
+def _tools(man: mf.Manifold, sec: Section, whole: mf.Manifold, branch: mf.Manifold, up: mf.Manifold, low: mf.Manifold, lo: np.ndarray, hi: np.ndarray, z0: float, z1: float) -> Tools:
+    """From the regions of both parts to what has to be taken away."""
     crate = mf.Manifold.cube((hi - lo).tolist()).translate(lo.tolist())
     wide = [float(hi[0] - lo[0]) + 0.8, float(hi[1] - lo[1]) + 0.8]
     if hi[2] > z1 + 2.1:                                                  # above the seam everything belongs to the upper part, below it to the lower one

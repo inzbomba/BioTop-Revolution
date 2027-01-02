@@ -1688,6 +1688,8 @@ def _check(spec: Any, mesh: Any, asked: Dict[str, Any], out: Dict[str, Any], t0:
     for key, val in (("forces_too_small", small), ("loads_left_out", left), ("forces_left_out", listed)):
         if val:
             out[key] = val
+    if small and asked.get("as_listed") and asked.get("load_cases") is None and load_spec is spec and (larger := force_amounts.as_listed(load_spec, seen, small)) is not None:
+        return {"as_listed": larger}
     if f_snow is not None:                                                        # a thin roof fears one-sided snow more than the full one, asked for or not
         have = {c["kind"] for c in cases}
         rest = sum((v for k, v in by_name.items() if k != "snieg"), np.zeros((n, 6)))

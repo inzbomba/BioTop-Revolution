@@ -1,0 +1,2 @@
+# Makes the strength check about 1.5 times quicker; the numbers are the same without it. The installers try it as a separate step that may fail.
+numba; python_version < "3.15"

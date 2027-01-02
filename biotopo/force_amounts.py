@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+import json
+
 import numpy as np
 
 from biotopo.engine.load_habits import acts_in, direction
@@ -420,6 +422,63 @@ def raised(spec: BionicSpec, seen: Computed) -> BionicSpec:
             for n in names:
                 _scale_one(out, n, want / got)
     return BionicSpec.model_validate(out.model_dump())
+
+
+MOST_RAISED = 3.0                                                    # times: a force missing by more is no matter of the built shape, somebody has to look at it
+
+
+def _only_larger(old: BionicSpec, new: BionicSpec) -> bool:
+    """Do the two projects differ only in the size of forces that are there already, none of them smaller and none in another direction?"""
+    a, b = old.model_dump(mode="json"), new.model_dump(mode="json")
+
+    def grew(p: Any, q: Any) -> bool:
+        p, q = (np.atleast_1d(np.asarray([0.0 if v is None else v for v in np.atleast_1d(np.asarray(x, dtype=object))], float)) for x in (p, q))
+        n0, n1 = float(np.linalg.norm(p)), float(np.linalg.norm(q))
+        return n0 > 0.0 and n0 * (1.0 - 1e-6) <= n1 <= 1.05 * MOST_RAISED * n0 and float(np.dot(p, q)) >= (1.0 - 1e-5) * n0 * n1
+
+    def same(p: Any, q: Any) -> bool:
+        return p == q or grew(p, q)
+
+    for x, y in zip(a["zones"], b["zones"]):
+        if x["role"] == "load":
+            if not same(x.pop("force_vector"), y.pop("force_vector")):
+                return False
+    for x, y in zip(a["strokes"], b["strokes"]):
+        if not same(x.pop("surface_pressure_kpa", 0.0), y.pop("surface_pressure_kpa", 0.0)):
+            return False
+    for x, y in zip(a["loads"]["surface_loads"], b["loads"]["surface_loads"]):
+        if any(not same(x.pop(k, None), y.pop(k, None)) for k in ("kpa", "total_n")):
+            return False
+    return same(a["loads"].pop("snow_kpa"), b["loads"].pop("snow_kpa")) and a == b
+
+
+def as_listed(spec: BionicSpec, seen: Computed, rows: Sequence[Dict[str, Any]]) -> Optional[Tuple[BionicSpec, str, str]]:
+    """After a body is built: the forces of the list that are in their right place and only too small, set to the list; with one sentence about it.
+
+    A pressure drawn for a whole bench presses on less when the built bench is narrower. None when anything else would have to change (another place,
+    direction or load case), when more than `MOST_RAISED` times is missing, or when the designer did not say himself what carries the force: then the
+    button of the notice asks."""
+    if not rows:
+        return None
+    found, by_id = measure(spec, seen), {q.id: q for q in spec.loads.forces}
+    for r in rows:
+        q, m = by_id.get(r["name"]), found.get(r["name"])
+        if q is None or m is None or "only" in r or "back" in r or m.get("together") or q.direction == "any_side" or float(r["share"]) * MOST_RAISED < 1.0 or not m["names"] or not set(m["names"]) <= set(q.carried_by):
+            return None
+    try:
+        done = raised(spec, seen)
+    except ValueError:                                                          # beyond the limits of the project
+        return None
+    if done == spec or not _only_larger(spec, done):
+        return None
+    pl, en = ("; ".join(f"{a}{r['label'][k]}{b}: {r['computed'][k]} → {r['listed'][k]}" for r in rows) for k, a, b in (("pl", "„", "”"), ("en", "“", "”")))
+    return done, f"Po zbudowaniu bryły siła wypadła mniejsza niż na liście, więc program ustawił ją według listy ({pl}).", f"On the built body the force came out smaller than on the list, so the program set it as listed ({en})."
+
+
+def fingerprint(spec: BionicSpec) -> str:
+    """The loads of a project: has anybody changed them since the designer wrote them?"""
+    d = spec.model_dump(mode="json", include={"zones", "strokes", "loads"})
+    return json.dumps([[z for z in d["zones"] if z["role"] == "load"], [[x["name"], x.get("surface_pressure_kpa")] for x in d["strokes"]], d["loads"]], sort_keys=True)
 
 
 def match_list(spec: BionicSpec) -> BionicSpec:

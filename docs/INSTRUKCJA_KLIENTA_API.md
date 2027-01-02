@@ -55,10 +55,10 @@ export BIOTOPO_API_KEY="moj-tajny-klucz-api"
 
 Gdy `BIOTOPO_API_KEY` jest ustawione:
 - **`GET /api/health`**, **`GET /help`**, **`GET /llms.txt`** oraz zasoby **`/static/*`** pozostają otwarte (`/api/health` zwraca `"auth_enabled": true`).
-- Wszystkie pozostałe endpointy `/api/*`, a także `/outputs/*`, `/ai_references/*`, `/docs`, `/redoc` i `/openapi.json` wymagają podania klucza jednym z trzech sposobów:
+- Wszystkie pozostałe endpointy `/api/*`, a także `/outputs/*`, `/ai_references/*`, `/docs`, `/redoc` i `/openapi.json` wymagają podania klucza jednym z dwóch nagłówków:
   1. Nagłówek **`X-API-Key: moj-tajny-klucz-api`** (zalecane),
-  2. Nagłówek **`Authorization: Bearer moj-tajny-klucz-api`**,
-  3. Parametr URL **`?api_key=moj-tajny-klucz-api`** (wygodne przy bezpośrednim pobieraniu plików).
+  2. Nagłówek **`Authorization: Bearer moj-tajny-klucz-api`**.
+- Klucz w adresie (`?api_key=...`) od wersji 1.8.1 nie działa: zostawałby w historii przeglądarki i w logach. Plik pobierzesz tak: `curl -H "X-API-Key: moj-tajny-klucz-api" -O http://127.0.0.1:8080/outputs/latest_bionic.stl`.
 - Brak lub błędny klucz zwraca kod **`401 Unauthorized`**.
 
 ### Nagłówki śledzenia klienta (`X-Biotopo-Client`, `X-Biotopo-Tool`)
@@ -140,6 +140,8 @@ FastAPI generuje automatycznie pełną specyfikację **OpenAPI 3.x** na podstawi
 | `POST /api/sketch/{id}/use` | `{variant, how: grow \| body, changes, check}`: na życzenie użytkownika: generator rozwija szkic albo powstaje bryła robocza i idzie do kontroli |
 | `POST /api/sketch/{id}/edit` | `{variant, edits: [...]}`: celowana poprawka w kilka sekund, siły liczą się od nowa. `op`: `remove`, `thickness` (`times`), `straight` (po `limbs`: numery z obrazu), `move` (`limb`, `point`, `by` albo `to`), `add` (`points`, nowe ramię, które niesie), `extra` (`points`, `diameter`, `name`: poręcz, rant, haczyk, bez sił w szkicu). Wynik to nowy szkic z jednym wariantem |
 | `POST /api/sketch/beside` | szkic dla tych samych podpór i obciążeń obok wczytanej bryły, z różnicami |
+| `POST /api/split/proposals` | `{"printer_profile"?, "split_style"?: "grown_calyx"}` → 1–3 układy miejsc cięcia: `layouts[]: {key, name, why, parts, plates, chosen, picture_url, places[]}`. Niczego nie dzieli. `places` podaj jako `cut_places` |
+| `GET /api/split/progress?id=…&wait_s=20` | podział zaczęty przez `POST /api/stage/print_prep` z `"background": true`: `state` (`running`, `done`, `error`, `cancelled`, `gone`), `pl`/`en` co robi teraz, `steps`, `elapsed_s`. Gotowe części są w `GET /api/state` (`split_report`). To samo zlecenie wysłane drugi raz dostaje ten sam numer. `POST /api/split/cancel?id=…` przerywa |
 | `GET /api/check/progress` | co kontrola teraz liczy, `partial` z naprężeniami, gdy wyboczenie lub drgania jeszcze się liczą; `POST /api/pipeline/cancel` przerywa i je zostawia |
 | `POST /api/split/check` | multipart: `files` (po jednym STL/OBJ/GLB/3MF na część albo jeden plik ze wszystkimi, na swoich miejscach w modelu) + `request` JSON (`units`, `clearance_mm`, `bed_mm`, `names`, `assembly`, `seams`, `made_by`) | Sprawdza podział z własnego kodu tą samą kontrolą, co podziały BioTopu: szczelność, nachodzenie, prawdziwy luz, brakujący i dodany materiał, stół, składanie bez kolizji. Pokazuje części w oknie. |
 | `GET/POST /api/plate_stress_map` | Query lub Body (`PlateStressMapRequest`): `cut_skylights=false`, `stress_threshold_mpa` (`float \| null`), `max_area_pct=25.0`, `recalculate=false` | Generuje/zwraca mapę naprężeń Von Misesa płyty od góry (`latest_plate_stress_top.png`, `latest_plate_stress_grid.json`, `png_base64`, `low_stress_area_pct`); z `cut_skylights=true` i `recalculate=true` włącza i przelicza wycinanie świetlików w strefach niskich naprężeń. |
@@ -259,13 +261,13 @@ Jeśli zewnętrzna aplikacja chce wykonać cały proces (od wczytania/wygenerowa
 | `printer_profile` | `string \| null` | `null` | Profil drukarki (np. `"creality_k1"`, `"bambu_x1c"`, `"prusa_xl"`). |
 | `split_for_bed` | `bool` | `false` | Czy automatycznie ciąć model na części pod stół drukarki w Etapie 4. |
 | `add_dowel_pins` | `bool` | `true` | Czy wycinać gniazda pod kołki `Ø4.2 mm` podczas podziału. Co do nich włożyć, podaje `split_report.dowels` (liczba, średnica, długość, zmierzone w gotowych częściach), kroki składania i instrukcja. |
-| `split_style` | `string` | `"bio_wave_2d"` | Styl szwu bionicznego podziału: `"grown_bud" \| "grown_liana" \| "grown_calyx" \| "grown_suture"` (these four only with `split_mode`) \| `"bio_wave_2d" \| "organic_dovetail" \| "cranial_suture" \| "scarf_wave" \| "flat" \| "voussoir_wedge" \| "osteomorphic_tia" \| "tapered_dovetail" \| "branch_bayonet" \| "condyle_tendon" \| "locking_suture"`. |
+| `split_style` | `string` | `"bio_wave_2d"` | Styl szwu bionicznego podziału: `"grown_bud" \| "grown_liana" \| "grown_calyx" \| "grown_smooth" \| "grown_suture"` (these four only with `split_mode`) \| `"bio_wave_2d" \| "organic_dovetail" \| "cranial_suture" \| "scarf_wave" \| "flat" \| "voussoir_wedge" \| "osteomorphic_tia" \| "tapered_dovetail" \| "branch_bayonet" \| "condyle_tendon" \| "locking_suture"`. |
 | `split_mode` | `string?` | `null` | 1.6: `"auto"` tnie i łączy każdą gałąź osobno i uzasadnia każdy szew; `"manual"` daje `split_style` wszędzie; `"mix"` rozdziela `mix_styles`. `null` zostawia podział z 1.5. Gdy łączenie nie pasuje: HTTP 422 z `{pl, en, code, suggest}`. |
 | (result) `assembly_plan[].motion` | `object?` | – | Way in along a screw, an arc or straight from the side: `{kind: "screw"\|"arc"\|"straight", direction, axis, axis_point_mm, lead_mm\|radius_mm, travel_mm, seat_mm, reach_mm}`; the part leaves along `axis`, turning by the right-hand rule. `twist` stays for the bayonet. |
 | `mix_styles` | `string[]?` | `null` | Łączenia dla `"mix"`, co najmniej dwa. |
 | `allow_substitute` | `bool` | `false` | `manual` / `mix`: łączenie na klej dobrane przez program tam, gdzie wybrane nie pasuje, zamiast odmowy. Takie szwy mają `substituted: true`. Działa też dla łączenia wybranego w `cut_places`. |
 | `swell_seams` | `bool` | `false` | Gałęzie trochę grubsze przy szwach; ile materiału doszło, mówi `notices` (`swollen`). Tylko `POST /api/stage/print_prep`. |
-| `cut_places` | `object[]?` | `null` | Cięcia w poprzek wskazanych gałęzi zamiast cięć programu: `[{point_mm: [x,y,z], joint?: "auto"\|"grown_bud"\|"grown_liana"\|"grown_calyx"\|"grown_suture"\|"bio_wave_2d"\|"flat", clearance_mm?, look?: "visible"\|"hidden", slide_direction?: [x,y,z]}]`. Gałąź trzymana z dwóch stron potrzebuje dwóch punktów. Tylko `POST /api/stage/print_prep`. |
+| `cut_places` | `object[]?` | `null` | Cięcia w poprzek wskazanych gałęzi zamiast cięć programu: `[{point_mm: [x,y,z], normal?: [x,y,z], joint?: "auto"\|"grown_bud"\|"grown_liana"\|"grown_calyx"\|"grown_smooth"\|"grown_suture"\|"bio_wave_2d"\|"flat", clearance_mm?, look?: "visible"\|"hidden", slide_direction?: [x,y,z]}]`. Gałąź trzymana z dwóch stron potrzebuje dwóch punktów. Gdy wybrano łączenie na klik, a punkt się nie nadaje, program bierze najbliższe dobre miejsce na tej samej gałęzi (`cut_diagnostics[].moved_mm`, `moved_to_mm`, uwaga `place_moved`). Tylko `POST /api/stage/print_prep`. |
 | `allow_deviations` | `bool` | `false` | Bez `split_mode`, style samoklinujące: oddaj części także wtedy, gdy nie mieszczą się na stole, dochodzi ponad 5% materiału albo nie dają się złożyć. |
 | `seam_clearance_mm` | `float? (0.0..0.6)` | `null` | Jeden luz dla wszystkich szwów [mm]. Bez niego: kalibracja drukarki, a gdy jej nie ma, `0.10` w łączeniach `grown_*` i `0.20` w pozostałych oraz w podziale jednym stylem. Raport podaje luz przy każdym szwie (`seams[].clearance_mm`) i razem (`seam_gaps`). `0.10` pochodzi z jednej próby: PLA, szwy ok. 10 mm. |
 | `seam_look` | `"visible" \| "hidden"` | `"visible"` | `hidden`: płatki `grown_bud`, `grown_liana` i `grown_calyx` zostają w środku, na zewnątrz jedna spokojna linia, zaczep słabszy. Gdzie się nie da, szew zostaje widoczny, a powód jest w `seams[].visible_because`. Tylko `POST /api/stage/print_prep`. |
@@ -277,6 +279,8 @@ Jeśli zewnętrzna aplikacja chce wykonać cały proces (od wczytania/wygenerowa
 | `export_freecad` | `bool` | `false` | Czy dodatkowo wyeksportować `.FCStd` i `.STEP`. |
 | `export_blender` | `bool` | `false` | Czy dodatkowo wyeksportować `.blend`. |
 | `include_full_state` | `bool` | `false` | Jeśli `true`, dołącza cały obiekt `_state_response()` w polu `state`. |
+
+**Kielich na klik (v1.8.1).** `split_style: "grown_calyx"` albo `"grown_smooth"` (bez progu na skórze) z `split_mode: "manual"`: klin 4°, wciskany prosto. Wciskaj do drugiego kliknięcia. Po pierwszym można jeszcze rozłączyć, po drugim trzyma na stałe. Dowolny pełny przekrój od 9 mm (okrągły pręt od 14 mm, gładki o 4 mm więcej), także kilka gałęzi w jednym cięciu. Klika na gałęziach, nogach i grubszych belkach. Cienkie blaty i płyty wychodzą zwykle na klej; przy każdym szwie program mówi, dlaczego. Okrągłe ok. 19–27 mm wydrukowano, inne są policzone. Odpowiedź w `split_report.seams[]`: `glue` (`drop` = na sucho, kropla przy dużej sile; `full` = sklej całość), `dots` (kropki pary), `grown: {clicks, clicks_not_because, clicks_if, shape, printed, push_n, how_to_push, glue_cm2, glue_times, deeper_mm, press_limit_n}`. Droga krok po kroku: [`INSTRUKCJA_ASYSTENTOW_AI.md`](INSTRUKCJA_ASYSTENTOW_AI.md), „Podziel na części i połącz Kielichem”.
 
 ### Struktura odpowiedzi
 ```json
@@ -520,10 +524,10 @@ BIOTOP zawiera serwer **Model Context Protocol (`stdio`)** w [`biotopo/mcp_serve
 }
 ```
 
-### Dostępne narzędzia MCP (37 narzędzi, najczęściej używane)
+### Dostępne narzędzia MCP (39 narzędzi, najczęściej używane)
 
 0. `biotopo_build_form` — **główna droga**: pełny projekt (`project`) albo poprawka (`changes`) → generator → obraz, uwagi i plik STL. Przed nim `biotopo_get_design_knowledge(task)`, po nim `biotopo_final_check`; `biotopo_check_progress` śledzi albo przerywa kontrolę. Pomocniczo `biotopo_force_sketch`: podgląd dróg sił.
-1. `biotopo_get_spec_schema` — schemat `BionicSpec`, reguły projektowe, lista materiałów, presetów, drukarek i stan skrzynki zadań.
+1. `biotopo_get_spec_schema` — schemat `BionicSpec` w skrócie, materiały, drukarki, presety i stan skrzynki zadań. `part="strokes"` (albo inna część) daje jej pełny schemat, `part="guidelines"` polecenie projektowe, `part="all"` całość (ok. 100 tys. znaków).
 2. `biotopo_get_state` — zwięzły lub pełny stan projektu w Studio.
 3. `biotopo_get_pending_task` — pobiera zlecenie wysłane z Web UI do Antigravity.
 4. `biotopo_complete_pending_task` — oznacza zadanie ze skrzynki jako ukończone.
@@ -544,6 +548,8 @@ BIOTOP zawiera serwer **Model Context Protocol (`stdio`)** w [`biotopo/mcp_serve
 19. `biotopo_final_check` — kontrola gotowej bryły bieżącego modelu.
 20. `biotopo_check_body` — ta sama kontrola dla bryły z własnego kodu (ścieżka pliku, podpory, siły).
 21. `biotopo_show_view` — ustawia widok w otwartym oknie i oddaje jego obraz.
+22. `biotopo_propose_cuts` — gdzie program podzieliłby bryłę i dlaczego, z obrazem, zanim cokolwiek podzieli.
+22. `biotopo_split_progress` — wynik albo postęp podziału zaczętego przez `biotopo_run_stage(4, ...)`; `cancel=true` przerywa.
 22. `biotopo_check_split` — sprawdza części podzielone Twoim kodem na tle otwartej bryły.
 23. `biotopo_strengthen` — rundy, w których program sam pogrubia najsłabsze części, odchudza te z dużym nadmiarem i liczy znowu; zostaje najlepsza bryła (`POST /api/rounds`).
 23. `biotopo_concept_start`, `biotopo_concept_step` — procedura projektowa z bramkami, zakończona kartą koncepcji.

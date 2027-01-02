@@ -195,6 +195,8 @@ $Messages = @{
         UpgradingPip        = "Aktualizacja pip..."
         InstallingReqs      = "Pobieranie i instalacja pakietów z requirements.txt (pierwszy raz trwa ok. 1-3 min)..."
         VerifyingImports    = "Weryfikacja modułów rdzenia BioTop Studio..."
+        InstallingSpeed     = "Instalacja numba (szybsza kontrola wytrzymałości, ok. 200 MB)..."
+        SpeedSkipped        = "Numba się nie zainstalowała. Program działa normalnie i liczy to samo, tylko kontrola trwa dłużej."
         DepsOk              = "Wszystkie zależności są zainstalowane i zweryfikowane."
         DepsFailedTitle     = "Instalacja zależności nie powiodła się."
         DepsFailedHint      = "Wskazówki: sprawdź internet/proxy lub uruchom ponownie z opcją czystej odbudowy (.venv)."
@@ -267,6 +269,8 @@ $Messages = @{
         UpgradingPip        = "Upgrading pip..."
         InstallingReqs      = "Downloading and installing packages from requirements.txt (first run takes 1-3 min)..."
         VerifyingImports    = "Verifying BioTop Studio core modules..."
+        InstallingSpeed     = "Installing numba (a quicker strength check, about 200 MB)..."
+        SpeedSkipped        = "Numba was not installed. The program works and gives the same numbers, only the check takes longer."
         DepsOk              = "All dependencies installed and verified."
         DepsFailedTitle     = "Dependency installation failed."
         DepsFailedHint      = "Tips: check internet/proxy access or retry with clean .venv rebuild."
@@ -881,6 +885,25 @@ function Run-CoreInstallation {
             & $LogFn (T "DepsFailedTitle") "Red"
             & $LogFn (T "DepsFailedHint") "Yellow"
             return $false
+        }
+        # numba only makes the strength check quicker: a failure here never stops the installation
+        $AppSpeedFile = Join-Path $AppDir "requirements-speed.txt"
+        if (Test-Path -LiteralPath $AppSpeedFile) {
+            & $ProgressFn 90 (T "InstallingSpeed")
+            & $LogFn (T "InstallingSpeed") "Cyan"
+            $ecSpeed = 1
+            try {
+                $ecSpeed = Invoke-ProcessStreaming -FilePath $VenvPy -ArgumentList @("-m", "pip", "install", "--prefer-binary", "-r", $AppReqFile, "-r", $AppSpeedFile) -WorkingDirectory $AppDir -LogFn $LogFn -PumpFn $PumpFn
+                if ($ecSpeed -eq 0) {
+                    $ecSpeed = Invoke-ProcessStreaming -FilePath $VenvPy -ArgumentList @("-c", "import importlib.util as u; u.find_spec('numba') is None or __import__('numba')") -WorkingDirectory $AppDir -LogFn $LogFn -PumpFn $PumpFn
+                    if ($ecSpeed -ne 0) {
+                        Invoke-ProcessStreaming -FilePath $VenvPy -ArgumentList @("-m", "pip", "uninstall", "-y", "numba", "llvmlite") -WorkingDirectory $AppDir -LogFn $LogFn -PumpFn $PumpFn | Out-Null
+                    }
+                }
+            } catch {
+                $ecSpeed = 1
+            }
+            if ($ecSpeed -ne 0) { & $LogFn (T "SpeedSkipped") "Yellow" }
         }
         Set-Content -LiteralPath $HashFile -Value $ExpectedHash -Encoding ASCII -NoNewline
         & $LogFn (T "DepsOk") "Green"

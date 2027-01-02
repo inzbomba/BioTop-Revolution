@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ from biotopo.release_info import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+needs_bash = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="scripts for macOS and Linux; `bash` on Windows may be only a door to WSL")
 
 
 def test_version_matches_pyproject() -> None:
@@ -90,6 +92,7 @@ def test_deps_hash_and_semver() -> None:
     assert h1 != h3
 
 
+@needs_bash
 def test_shell_scripts_syntax() -> None:
     scripts = [
         "install_mac_linux.sh",
@@ -103,6 +106,7 @@ def test_shell_scripts_syntax() -> None:
         assert proc.returncode == 0, f"bash -n failed for {rel}: {proc.stderr}"
 
 
+@needs_bash
 def test_install_upgrade_uninstall_mac_linux_isolated(tmp_path: Path) -> None:
     fake_home = tmp_path / "home"
     (fake_home / "Desktop").mkdir(parents=True)
@@ -226,7 +230,7 @@ def test_packaging_configs_and_icons_exist() -> None:
     assert "build_deb.sh" in wf_text
     assert "softprops/action-gh-release" in wf_text
 
-    if shutil.which("dpkg-deb"):
+    if sys.platform != "win32" and shutil.which("dpkg-deb") and shutil.which("bash"):
         # Smoke check build_deb.sh into temp dir
         import tempfile
 
@@ -303,7 +307,7 @@ def test_half_made_environment_is_rebuilt(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(start_mod.subprocess, "check_call", works)
     assert start_mod._ensure_venv("en") == py
     assert not (venv / "old").exists()
-    assert "venv" in calls[0] and "install" in calls[-1]
+    assert "venv" in calls[0] and any("install" in c for c in calls)
 
 
 def test_mark_of_the_windows_installer_is_recognised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

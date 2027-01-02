@@ -11,11 +11,12 @@ import manifold3d as mf
 import numpy as np
 import trimesh
 
-from biotopo.engine.cancel import check_cancelled
+from biotopo.engine.cancel import check_cancelled, report_progress
 from biotopo.engine.precision import manifold_to_trimesh, trimesh_to_manifold
 from biotopo.print3d import dowels as _dowels
 from biotopo.print3d import interlocking as _il
 from biotopo.print3d import site_split as _sites
+from biotopo.print3d import seam_softness
 from biotopo.print3d import split_check as _check
 from biotopo.print3d.assembly_plan import show_plan, steps_from_parts
 from biotopo.print3d.bed_layout import lay_out
@@ -890,7 +891,7 @@ def _motion_text(motion: Dict[str, Any], who: str, where: str, many: bool, sever
             f"{en_who}: slide in from the side{' along an arc,' if bow else ''} {way[1]} into {'the group of parts' if several else 'part'} {where}, until it stops")
 
 
-def _step_text(st: Dict[str, Any], onto: Sequence[int], glue: Optional[bool], names: Optional[Sequence[str]] = None) -> Dict[str, str]:
+def _step_text(st: Dict[str, Any], onto: Sequence[int], glue: Optional[bool], names: Optional[Sequence[str]] = None, clicks: bool = False, dots: int = 0) -> Dict[str, str]:
     """One line of the assembly instruction. `glue`: True = only glue holds it, False = it hooks as well, None = nothing to say."""
     pl_way, en_way = _way(st["direction"])
     who, where = (", ".join(str(names[i - 1]) if names else str(i) for i in sorted(group)) for group in (st["moving"], onto))
@@ -906,9 +907,35 @@ def _step_text(st: Dict[str, Any], onto: Sequence[int], glue: Optional[bool], na
         ang = abs(float(tw["angle_deg"]))
         pl = pl + f" i obróć o {ang:.0f}° w {'prawo' if right else 'lewo'}, patrząc w kierunku wsuwania"
         en = en + f" and turn by {ang:.0f}° to the {'right' if right else 'left'}, looking along the push"
-    if glue is not None:
+    if clicks:
+        n = "kropka" if dots == 1 else "kropki"
+        pl, en = pl + (f", {n} do {'kropki' if dots == 1 else 'kropek'} ({'●' * dots})" if dots else "") + ". Wciskaj prosto do drugiego kliknięcia", en + (f", dot{'' if dots == 1 else 's'} to dot{'' if dots == 1 else 's'} ({'●' * dots})" if dots else "") + ". Push straight until the second click"
+    elif glue is not None:
         pl, en = pl + (", na klej" if glue else ", zaczepia; sklej całą powierzchnię"), en + (", with glue" if glue else ", it hooks in; glue the whole face")
     return {"pl": pl + ".", "en": en + "."}
+
+
+def _stand_notices(layout: Optional[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """What a person has to know about parts that stand on a stand, and which joint comes out worse because it cannot be printed upright."""
+    from biotopo.print3d.bed_layout import WORSE_DEG
+
+    rows = [p for q in (layout or {}).get("plates", []) for p in q["parts"]]
+    out: List[Dict[str, str]] = []
+    on = [str(p["part_id"]) for p in rows if p.get("stand")]
+    if on:
+        out.append({"code": "print_stands", "pl": f"Części {', '.join(on)} stoją na stole łączeniem pionowo, na podstawkach dodanych przez program (są w plikach plates/*.3mf). Po druku odłam podstawkę i podpórki, wygładź ślad, a w łączeniu nie zostawiaj resztek.",
+                    "en": f"Parts {', '.join(on)} stand on the bed with the joint upright, on stands added by the program (they are in the plates/*.3mf files). After printing snap off the stand and the props, smooth the mark and leave nothing in the joint."})
+    bad = [(int(k), p["part_id"], a) for p in rows for k, a in (p.get("joints_tilt_deg") or {}).items() if WORSE_DEG < a < 180.0 - WORSE_DEG]
+    if bad:
+        pl, en = ", ".join(f"łączenie {k} w części {i} (pochylone o {a}°)" for k, i, a in sorted(bad)), ", ".join(f"joint {k} in part {i} (leaning {a}°)" for k, i, a in sorted(bad))
+        out.append({"code": "joint_leans", "pl": f"Ta część ma łączenia w kilku kierunkach, więc nie każde da się wydrukować pionowo. Gorzej wyjdzie {pl}: jego dolna strona wisi w powietrzu. Przymierz je najpierw; gdy nie klika, wygładź nawis albo daj kroplę kleju.",
+                    "en": f"This part has joints in several directions, so not each of them can be printed upright. Worse will come out {en}: its lower side hangs in the air. Try it first; if it does not click, smooth the overhang or add a drop of glue."})
+    down = [(int(k), p["part_id"]) for p in rows if (p.get("stand") or {}).get("on_petals") for k, a in (p.get("joints_tilt_deg") or {}).items() if a > 180.0 - WORSE_DEG]
+    if down:
+        pl, en = ", ".join(f"łączenie {k} w części {i}" for k, i in down), ", ".join(f"joint {k} in part {i}" for k, i in down)
+        out.append({"code": "joint_down", "pl": f"Przeczytaj przed drukiem. Ta część ma łączenia na dwóch końcach, więc jedno drukuje się w dół: {pl}. Podparte są tylko czubki, w gnieździe nie ma podpór i nie włączaj ich w slicerze. Sufity dołków mogą lekko zwisać: po druku przymierz parę, zanim złożysz resztę. Pewniej jest podzielić tak, żeby każda część miała jedno łączenie.",
+                    "en": f"Read before printing. This part has joints at both ends, so one of them is printed facing down: {en}. Only the tips are held; there are no supports in the socket, and do not switch them on in the slicer. The vaults of the pits may sag a little: try the pair before you assemble the rest. It is safer to divide so that every part has one joint."})
+    return out
 
 
 def _finish(parts: Sequence[mf.Manifold], meta: List[Dict[str, Any]], manifest: Optional[Dict[str, Any]], steps: Sequence[Dict[str, Any]], seams: Sequence[Dict[str, Any]], notices: Sequence[Dict[str, str]],
@@ -918,7 +945,7 @@ def _finish(parts: Sequence[mf.Manifold], meta: List[Dict[str, Any]], manifest: 
     printed, middle, picture = make_bone(parts, meta, layout, files, bone, nozzle) if bone else (parts, None, "")
     view = show_plan(steps, {m["index"]: np.asarray(p.bounding_box()).reshape(2, 3).tolist() for m, p in zip(meta, parts)}, part_labels(meta), locked)
     extras = extra_files(parts, meta, project, layout, view, seams, notices, clearance, stl_flat, printed, middle, picture)
-    slim = {**layout, "plates": [{**q, "parts": [{k: v for k, v in p.items() if k != "outline_mm"} for p in q["parts"]]} for q in layout["plates"]]}
+    slim = {**layout, "plates": [{**q, "parts": [{k: v for k, v in p.items() if k != "outline_mm" and not k.startswith("_")} for p in q["parts"]]} for q in layout["plates"]]}
     if manifest is not None:
         manifest.update(bed_layout=slim, assembly_ready=view["ready"], assembly_why_not=None if view["ready"] else view["why"])
         if middle:
@@ -1215,6 +1242,13 @@ def _edge_notice(edges: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]]) -> Dict
 def _gaps_of(seams: Sequence[Dict[str, Any]], asked: Optional[float]) -> Dict[str, Any]:
     """Gaps of a finished split: {"least_mm", "most_mm", "chosen_by", "text"}. `chosen_by`: "you" for one asked for, "program" when each joint took its own."""
     plain = {s["style"] for s in seams} <= {*_sites.sp.GROWN, "bio_wave_2d", "flat"}
+    clicks = sum(1 for s in seams if (s.get("grown") or {}).get("clicks"))      # a wedge has no gap to choose: it closes until it jams
+    if clicks:
+        rest = [s for s in seams if not (s.get("grown") or {}).get("clicks")]
+        if not rest:
+            return {"least_mm": seams[0]["gap_mm"], "most_mm": seams[0]["gap_mm"], "chosen_by": "program", "text": {"pl": "klin dosiada sam, luzu się nie ustawia", "en": "the wedge seats by itself, there is no gap to set"}, "from_test_print": False}
+        out = _gaps_of(rest, asked)
+        return {**out, "text": {"pl": out["text"]["pl"] + "; klin w kielichu dosiada sam", "en": out["text"]["en"] + "; the wedge of a calyx seats by itself"}}
     own = sum(1 for s in seams if s.get("own_gap"))                       # places where somebody gave a gap of their own
     grown = sorted({s["gap_mm"] for s in seams if s["style"] in _sites.sp.GROWN})
     other = sorted({s["gap_mm"] for s in seams if s["style"] not in _sites.sp.GROWN})
@@ -1232,6 +1266,7 @@ def _gaps_of(seams: Sequence[Dict[str, Any]], asked: Optional[float]) -> Dict[st
 def _write_sites(out: Dict[str, Any], mesh: trimesh.Trimesh, output_dir: Path, folder: Path, project_name: str, safe: str, bed_mm: Sequence[float], mode: str, styles: Sequence[str], clearance: Optional[float], nozzle: float,
                  trigger: str, stressed: bool, custom: bool, field: Optional[Dict[str, Any]], bone: Optional[BoneJob] = None) -> Dict[str, Any]:
     parts, seams, steps, check = out["parts"], out["seams"], out["steps"], out["check"]
+    report_progress("Zapisuję pliki części i instrukcję składania…", "Writing the files of the parts and the assembly guide…")
     gaps = _gaps_of(seams, clearance)
     clearance = gaps["least_mm"]
     warnings: List[str] = []
@@ -1269,17 +1304,41 @@ def _write_sites(out: Dict[str, Any], mesh: trimesh.Trimesh, output_dir: Path, f
         first_choice = s["tried"] if mode != "auto" or s.get("swapped") or (s["tried"] and s["tried"][0][0] != s["style"]) else []
         seam_rows.append({
             "seam": k, "parts": s["parts"], "pairs": s["pairs"], "style": s["style"], "name": _sites.seam_name(s["style"], s["site"]), "place": s["kind"], "size_mm": s["size_mm"], "load": s["load"],
-            "why": _sites.why(s["style"], s["site"], first_choice[:1], int(s.get("pins") or 0)), "holds_when_pulled": bool(joint["holds"]) and not s.get("crossed"), "glue": "full", "crossed_by_later_cut": bool(s.get("crossed")),
+            "why": _sites.why(s["style"], s["site"], first_choice[:1], int(s.get("pins") or 0)), "holds_when_pulled": bool(joint["holds"]) and not s.get("crossed"), "glue": "drop" if (s.get("grown") or {}).get("clicks") and not s.get("crossed") else "full", "crossed_by_later_cut": bool(s.get("crossed")),
             "center_mm": [round(float(v), 2) for v in s["center_mm"]], "normal": [round(float(v), 4) for v in s["normal"]], "pins": int(s.get("pins") or 0), "clearance_mm": s["gap_mm"], "look": "hidden" if s.get("hidden") else "visible", **({"visible_because": s["shows"]} if s.get("shows") else {}), "lean_deg": s["lean_deg"], "relief_slope_deg": s["slope_deg"],
-            **({"dowels": _dowels.needed(holes[k - 1])} if holes[k - 1] else {}), "substituted": bool(s["swapped"] if "swapped" in s else mode != "auto" and s["style"] not in styles), **({"lock": s["lock"]} if s.get("lock") else {}), **({"grown": s["grown"]} if s.get("grown") else {}),
+            **({"dowels": _dowels.needed(holes[k - 1])} if holes[k - 1] else {}), "substituted": bool(s["swapped"] if "swapped" in s else mode != "auto" and s["style"] not in styles), **({"lock": s["lock"]} if s.get("lock") else {}), **({"grown": s["grown"]} if s.get("grown") else {}), **({"dots": s["dots"]} if s.get("dots") else {}),
         })
+    for r, s in zip(seam_rows[len(seam_rows) - len(seams):], seams):
+        because = _sites.why_no_click(styles, s["site"])
+        if because is not None:
+            r["grown"] = {**(r.get("grown") or {}), "clicks": False, "clicks_not_because": because, "clicks_if": _sites.sp.click_help(next(q for q in styles if q in _sites.sp.wc.CLICKS), s["site"])}
     for r in seam_rows:
         if r.get("crossed_by_later_cut"):
             r["why"] = {"pl": r["why"]["pl"] + " Późniejsze cięcie przechodzi przez to łączenie, więc sklej całą powierzchnię.", "en": r["why"]["en"] + " A later cut runs through this joint, so glue the whole face."}
     swapped = [r["seam"] for r in seam_rows if r["substituted"]]
     if out.get("added_mm3"):
         cm3 = out["added_mm3"] / 1000.0
-        notices.append({"code": "swollen", "pl": f"Zgrubienie przy szwach dodało {cm3:.1f} cm³ materiału, na Twoje życzenie.".replace(f"{cm3:.1f}", f"{cm3:.1f}".replace(".", ",")), "en": f"The swelling round the seams added {cm3:.1f} cm³ of material, as you asked."})
+        if not out.get("swell_asked", True):
+            notices.append({"code": "sepals", "pl": f"Działki Kielicha leżą na gałęziach i dodały {cm3:.1f} cm³ materiału. Gładki kielich niczego nie dodaje.".replace(f"{cm3:.1f}", f"{cm3:.1f}".replace(".", ",")), "en": f"The sepals of the Calyx lie on the branches and added {cm3:.1f} cm³ of material. The smooth calyx adds nothing."})
+        else:
+            notices.append({"code": "swollen", "pl": f"Zgrubienie przy szwach dodało {cm3:.1f} cm³ materiału, na Twoje życzenie.".replace(f"{cm3:.1f}", f"{cm3:.1f}".replace(".", ",")), "en": f"The swelling round the seams added {cm3:.1f} cm³ of material, as you asked."})
+    for k, c in enumerate(out["cuts"], start=1):
+        if c.get("moved_mm"):
+            to = ", ".join(f"{v:.0f}" for v in c["moved_to_mm"])
+            notices.append({"code": "place_moved", "pl": f"Cięcie {k}: łączenie stoi {c['moved_mm']:.0f} mm dalej na tej samej gałęzi, w punkcie ({to}) mm, bo we wskazanym miejscu by nie zaskoczyło: {c['moved_because']['pl']}.",
+                            "en": f"Cut {k}: the joint stands {c['moved_mm']:.0f} mm further along the same branch, at ({to}) mm, because at the place you pointed at it would not click: {c['moved_because']['en']}."})
+    hard = [(k, s["grown"]["soft"]) for k, s in enumerate(seams, start=1) if (s.get("grown") or {}).get("soft") and not s["grown"]["soft"]["ok"]]
+    if hard:
+        worst = seam_softness.say({k: v for _k, q in hard for k, v in (q.get("short") or {}).items()})
+        who = ", ".join(str(k) for k, _s in hard)
+        notices.append({"code": "seam_hard", "pl": f"Łączenia {who} wyszły gorzej niż okrągły Kielich, choć program poprawiał je dalej: {worst['pl']}. Grubszy albo okrąglejszy przekrój w tym miejscu pomoże.",
+                        "en": f"Joints {who} came out worse than the round Calyx, though the program kept correcting them: {worst['en']}. A thicker or rounder section there will help."})
+    if out.get("instead"):
+        notices.append({"code": "other_layout", **out["instead"]})
+    if out.get("not_upright"):
+        notices.append({"code": "clicks_need_shape", "pl": "Łączenia klikają, ale nie każdą część da się wydrukować łączeniem do góry. " + out["not_upright"]["pl"], "en": "The joints click, but not every part can be printed with its joint to the top. " + out["not_upright"]["en"]})
+    if out.get("not_by_branches"):
+        notices.append({"code": "clicks_need_shape", "pl": "Nie wszystkie łączenia są na klik. " + out["not_by_branches"]["pl"], "en": "Not every joint clicks. " + out["not_by_branches"]["en"]})
     if swapped:
         notices.append({"code": "substituted", "pl": f"Wybrane łączenie nie pasuje przy szwach: {', '.join(map(str, swapped))}. Za Twoją zgodą jest tam łączenie na klej dobrane przez program.",
                         "en": f"The chosen joint does not fit at seams: {', '.join(map(str, swapped))}. With your consent they have a glued joint picked by the program."})
@@ -1311,7 +1370,7 @@ def _write_sites(out: Dict[str, Any], mesh: trimesh.Trimesh, output_dir: Path, f
         joined = [(r, p) for r in seam_rows for p in r.get("pairs") or [r["parts"]] if (p[0] in mv and p[1] in fx) or (p[1] in mv and p[0] in fx)]
         link = [r for k, r in enumerate(seam_rows) if any(q is r for q, _p in joined)]
         onto = sorted({i for _r, p in joined for i in p} & fx) or st["fixed"]
-        plan_rows.append({**st, "seams": [r["seam"] for r in link], "text": _step_text(st, onto, not any(r["holds_when_pulled"] for r in link) if link and link[0]["glue"] else None, out.get("names"))})
+        plan_rows.append({**st, "seams": [r["seam"] for r in link], "text": _step_text(st, onto, not any(r["holds_when_pulled"] for r in link) if link and link[0]["glue"] else None, out.get("names"), bool(link) and all(r["glue"] == "drop" for r in link), max((int(r.get("dots") or 0) for r in link), default=0))})
     _dowels.tell_steps(plan_rows, dowels)
     manifest: Optional[Dict[str, Any]] = None
     manifest_path: Optional[Path] = None
@@ -1324,6 +1383,7 @@ def _write_sites(out: Dict[str, Any], mesh: trimesh.Trimesh, output_dir: Path, f
             "print_positions": {str(m["index"]): m["print_position"] for m in meta}, "numbers": {str(m["index"]): m["number"] for m in meta}, **({"dowels": _dowels.needed(dowels)} if dowels else {})}, kinds)
         for m, row in zip(meta, sorted(manifest["parts"], key=lambda q: q["part_id"])):
             m["role"], m["assembly_step"] = row["role"], row["assembly_step"]
+    notices += _stand_notices(out.get("layout"))                           # before the guide is written: it has to say so too
     zip_path = output_dir / "latest_split_parts.zip"
     shown: Dict[str, Any] = {}
     if manifest is not None or bone:
